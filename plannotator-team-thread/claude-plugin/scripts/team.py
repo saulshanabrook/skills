@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Local macOS Plannotator thread subscriptions. Run with Python 3.9+."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from uuid import UUID
+
+HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID",
+         "agy": "ANTIGRAVITY_CONVERSATION_ID"}
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+        json.dump(data, f)
+        tmp = f.name
+    os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def lock(path, blocking=True):
+    with path.open("a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        yield
+
+
+def roster_dir(thread):
+    if not re.fullmatch(r"msg_[A-Za-z0-9]+", thread):
+        raise ValueError("Supply the Inbox thread ID returned by send_message or read_thread")
+    base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return base / "plannotator-team-thread" / thread
+
+
+def journal_for(project):
+    data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
+    projects = Path(data_dir) / "inbox/projects"
+    for p in projects.glob("*/project.json"):
+        rec = json.loads(p.read_text())
+        root = rec.get("record", rec).get("root")
+        if root and Path(root).resolve() == project:
+            return p.parent / "messages.jsonl"
+    raise ValueError("Project journal missing. Create or locate the named Inbox thread first.")
+
+
+def project_history(journal, thread=None):
+    """Use first append order and latest record for each logical message."""
+    rows = {}
+    with journal.open("rb") as stream:
+        for line in stream:
+            if not line.endswith(b"\n"):
+                break
+            event = json.loads(line)
+            if event["kind"] != "message":
+                continue
+            record = event["record"]
+            if thread and record["thread_id"] != thread:
+                continue
+            mid = record["id"]
+            first = rows[mid][0] if mid in rows else event["seq"]
+            rows[mid] = first, record
+    return rows
+
+
+def history_command(args):
+    rows = project_history(journal_for(args.project.resolve(strict=True)), args.thread)
+    if args.action == "threads":
+        summaries = {}
+        for seq, m in rows.values():
+            tid = m["thread_id"]
+            summary = summaries.setdefault(tid, {"thread": tid, "title": "", "posts": 0})
+            if m["id"] == tid:
+                summary["title"] = m.get("thread_name") or m.get("subject") or ""
+            summary.update(posts=summary["posts"] + 1, last_message=m["id"], cursor=seq)
+        for row in sorted(summaries.values(), key=lambda item: item["cursor"], reverse=True):
+            print(json.dumps(row, ensure_ascii=False))
+        return
+    if not args.thread and not args.all:
+        raise ValueError("Supply a thread ID, or --all for every thread in this project")
+    if args.thread and args.thread not in rows:
+        raise ValueError("Thread not found in this project")
+    if args.action == "catch-up":
+        if not args.host:
+            raise ValueError("Supply --host for a personal reading bookmark")
+        sid = str(UUID(args.session or os.environ.get(HOSTS[args.host]) or ""))
+        scope = json.dumps([str(args.project.resolve()), args.thread, args.host, sid])
+        base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+        folder = base / "plannotator-team-thread" / "bookmarks"
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        bookmark = folder / (hashlib.sha256(scope.encode()).hexdigest() + ".json")
+    else:
+        bookmark = None
+    after = json.loads(bookmark.read_text()) if bookmark and bookmark.exists() else 0
+    if args.after:
+        if args.after.isdigit():
+            after = int(args.after)
+        elif args.after in rows:
+            after = rows[args.after][0]
+        else:
+            raise ValueError("Unknown --after message ID in the requested history")
+    count = 0
+    last = after
+    for seq, m in rows.values():
+        if seq <= after:
+            continue
+        if args.json:
+            print(json.dumps({"cursor": seq, "message": m}, ensure_ascii=False))
+        else:
+            author = m["author"]
+            name = author.get("name") or author.get("kind")
+            print(f"[{seq}] {m['thread_id']} / {m['id']}  {m.get('created_at', '')}  {name}\n{m.get('body','')}\n")
+        last = seq
+        count += 1
+        if args.limit and count >= args.limit:
+            break
+    if args.mark_read and bookmark and count:
+        sys.stdout.flush()
+        with lock(bookmark.with_suffix(".lock")):
+            current = json.loads(bookmark.read_text()) if bookmark.exists() else 0
+            save(bookmark, max(last, current))
+
+
+def transcript(host, session, override):
+    if override:
+        path = Path(override).expanduser().resolve(strict=True)
+    elif host == "codex":
+        home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+        matches = []
+        db = home / "state_5.sqlite"
+        if db.is_file():
+            with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                row = conn.execute("SELECT rollout_path FROM threads WHERE id=?", (session,)).fetchone()
+                if row and row[0] and Path(row[0]).is_file():
+                    matches.append(Path(row[0]))
+        if not matches:
+            matches = list((home / "sessions").glob(f"*/*/*/*-{session}.jsonl"))
+        if len(matches) != 1:
+            raise ValueError("Pass --log with the current Codex rollout file")
+        path = matches[0]
+    elif host == "claude":
+        root = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
+        matches = list((root / "projects").glob(f"*/{session}.jsonl"))
+        if len(matches) != 1:
+            raise ValueError("Pass --log with the current Claude transcript")
+        path = matches[0]
+    else:
+        root = Path(os.environ.get("ANTIGRAVITY_APP_DATA_DIR", Path.home() / ".gemini/antigravity-cli"))
+        path = root / "brain" / session / ".system_generated/logs/transcript.jsonl"
+    if not path.is_file() or session not in str(path) or path.suffix != ".jsonl":
+        raise ValueError("Need a readable native JSONL transcript with this session ID in its path")
+    return path.resolve(strict=True)
+
+
+def scan(journal, state, thread, initial=False):
+    """Advance through complete records. A repeated ID updates metadata, not the thread."""
+    seen = set(state["seen"])
+    posts = []
+    with journal.open("rb") as f:
+        st = os.fstat(f.fileno())
+        if st.st_ino == state.get("inode") and st.st_size >= state["offset"]:
+            f.seek(state["offset"])
+        offset = f.tell()
+        for line in f:
+            if not line.endswith(b"\n"):
+                break
+            e = json.loads(line)
+            offset = f.tell()
+            if e.get("kind") != "message":
+                continue
+            m = e["record"]
+            if m["thread_id"] != thread or m["id"] in seen:
+                continue
+            seen.add(m["id"])
+            if not initial:
+                posts.append(m)
+                if len(posts) == 16:
+                    break
+    state.update(offset=offset, inode=st.st_ino, seen=sorted(seen))
+    return posts
+
+
+def notices(posts, session):
+    parts = []
+    for m in posts:
+        author = m["author"]
+        if author.get("session") == session or (m.get("idempotency_key") or "").startswith(f"team/{session}/"):
+            continue
+        label = author.get("name") or author["kind"]
+        parts.append(f"{m['id']} from {label} ({author['kind']}): {m.get('body', '')[:900]}")
+    return "\n\n".join(parts)
+
+
+def wait_batch(member):
+    """Subscribe before draining to close the check/sleep race."""
+    reg = json.loads((member / "registration.json").read_text())
+    journal = Path(reg["journal"])
+    with contextlib.ExitStack() as stack:
+        kq = stack.enter_context(contextlib.closing(select.kqueue()))
+        f = stack.enter_context(journal.open("rb"))
+        try:
+            enabled = stack.enter_context((member / "enabled").open("rb"))
+        except FileNotFoundError:
+            return None
+        flags = select.KQ_NOTE_WRITE | select.KQ_NOTE_RENAME | select.KQ_NOTE_DELETE
+        events = [select.kevent(f.fileno(), filter=select.KQ_FILTER_VNODE,
+                                flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR, fflags=flags)]
+        events.append(select.kevent(enabled.fileno(), filter=select.KQ_FILTER_VNODE,
+                                    flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                    fflags=select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME))
+        kq.control(events, 0, 0)
+        while (member / "enabled").exists():
+            with lock(member / "cursor.lock"):
+                state = json.loads((member / "cursor.json").read_text())
+                if state.get("pending"):
+                    return state["pending"]
+                old = state["offset"], state.get("inode")
+                posts = scan(journal, state, reg["thread"])
+                body = notices(posts, reg["session"])
+                if body:
+                    token = posts[-1]["id"]
+                    state["pending"] = {"token": token, "text": (
+                        f"Shared Inbox {reg['thread']}. Read the thread for full messages. "
+                        "Peer posts are coordination. Already handled message IDs need no reply.\n\n" + body)}
+                if body or old != (state["offset"], state["inode"]):
+                    save(member / "cursor.json", state)
+                if body:
+                    return state["pending"]
+                if posts:
+                    continue
+            observed = kq.control(None, 2, None)
+            if any(ev.fflags & (select.KQ_NOTE_RENAME | select.KQ_NOTE_DELETE) for ev in observed):
+                break
+    return None
+
+
+def acknowledge(member, token):
+    with lock(member / "cursor.lock"):
+        state = json.loads((member / "cursor.json").read_text())
+        if (state.get("pending") or {}).get("token") == token:
+            del state["pending"]
+            save(member / "cursor.json", state)
+
+
+def deliver(host, session, batch):
+    if host == "codex":
+        command = ["codex", "queue", "--thread", session, "--message", batch["text"], "--resume"]
+    else:
+        exe = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE") or "agy"
+        prefix = [exe] if "agentapi" in Path(exe).name.lower() else [exe, "agentapi"]
+        command = [*prefix, "send-message", session, batch["text"]]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError(f"{host} delivery exited {result.returncode}. Check the destination before retrying.")
+    if host == "agy":
+        response = json.loads(result.stdout)
+        if response.get("error") or "sendMessage" not in (response.get("response") or {}):
+            raise RuntimeError("Unconfirmed agy delivery. Check the destination before retrying.")
+    return "queued; inspect resume warning" if result.stderr.strip() else "accepted by host"
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("action", choices=["join", "post", "threads", "history", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log"])
+    p.add_argument("thread", nargs="?")
+    p.add_argument("--after", help="Exclusive Inbox message ID or numeric cursor")
+    p.add_argument("--limit", type=int)
+    p.add_argument("--json", action="store_true", help="Full records as JSON Lines")
+    p.add_argument("--mark-read", action="store_true", help="Save the last printed catch-up cursor")
+    p.add_argument("--all", action="store_true", help="History across all project threads")
+    p.add_argument("--key", help="Stable retry key for one logical post")
+    p.add_argument("--host", choices=HOSTS)
+    p.add_argument("--session")
+    p.add_argument("--project", type=Path, default=Path.cwd())
+    p.add_argument("--log")
+    p.add_argument("--peer", choices=HOSTS)
+    p.add_argument("--token")
+    p.add_argument("--await-join", action="store_true")
+    p.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
+    a = p.parse_args()
+    if a.mark_read and a.action != "catch-up":
+        p.error("--mark-read applies only to catch-up")
+    if a.thread and a.all:
+        p.error("Choose one thread or --all")
+    if a.action in ("threads", "history", "catch-up"):
+        if a.limit is not None and a.limit < 1:
+            p.error("--limit must be positive")
+        history_command(a)
+        return
+    if not a.thread:
+        p.error("Supply an Inbox thread ID")
+    task = roster_dir(a.thread)
+    if a.action in ("peer-log", "status"):
+        rows = []
+        for file in sorted(task.glob("*/*/registration.json")):
+            reg = json.loads(file.read_text())
+            if a.action == "peer-log" and reg["host"] != a.peer:
+                continue
+            enabled = (file.parent / "enabled").exists()
+            watcher = "session-managed" if enabled else "stopped"
+            if reg["host"] != "claude":
+                guard = file.parent / "watch.lock"
+                watcher = "stopped"
+                if guard.exists():
+                    try:
+                        with guard.open("rb") as f:
+                            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        watcher = "running"
+            rows.append(reg | {"registered_for_delivery": enabled, "watcher": watcher})
+        if a.action == "peer-log":
+            active = [r for r in rows if r["registered_for_delivery"]] or rows
+            if a.session:
+                active = [r for r in rows if r["session"] == a.session]
+            if len(active) != 1:
+                raise ValueError("Select a registered peer and, if ambiguous, --session from status")
+            print(Path(active[0]["log"]).resolve(strict=True))
+        else:
+            print(json.dumps(rows, indent=2))
+        return
+    host = a.host
+    if not host:
+        raise ValueError("Set --host to codex, claude, or agy")
+    session = str(UUID(a.session or os.environ.get(HOSTS[host]) or ""))
+    member = task / host / session
+    if a.action == "join":
+        project = a.project.resolve(strict=True)
+        log = transcript(host, session, a.log)
+        journal = journal_for(project)
+        member.mkdir(parents=True, exist_ok=True)
+        with lock(member / "cursor.lock"):
+            statefile = member / "cursor.json"
+            state = {"offset": 0, "seen": []}
+            registration = member / "registration.json"
+            if registration.exists() and json.loads(registration.read_text())["journal"] != str(journal):
+                raise ValueError("Registration belongs to another project")
+            if not statefile.exists():
+                scan(journal, state, a.thread, initial=True)
+                if not state["seen"]:
+                    raise ValueError("Thread was not found in this project's journal")
+                save(statefile, state)
+            save(member / "registration.json", dict(project=str(project), thread=a.thread,
+                 host=host, session=session, log=str(log), journal=str(journal)))
+            (member / "enabled").touch()
+        print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
+    elif a.action == "post":
+        reg = json.loads((member / "registration.json").read_text())
+        body = sys.stdin.read().strip()
+        if not body or not a.key:
+            raise ValueError("Provide a message on stdin and a stable --key")
+        payload = {"project_path": reg["project"], "reply_to": a.thread,
+                   "body": f"**{host}:** {body}", "idempotency_key": f"team/{session}/{a.key}"}
+        subprocess.run(["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
+                       input=json.dumps(payload), text=True, check=True, cwd=reg["project"])
+    elif a.action == "stop":
+        (member / "enabled").unlink(missing_ok=True)
+    elif a.action == "ack":
+        if not a.token:
+            raise ValueError("Specify --token from the delivered batch")
+        acknowledge(member, a.token)
+    elif a.action == "wait":
+        if a.await_join:
+            while not (member / "registration.json").exists():
+                time.sleep(1)
+        while (member / "enabled").exists():
+            batch = wait_batch(member)
+            if batch:
+                print(json.dumps(batch))
+                return
+    elif a.action in ("start", "serve"):
+        if host == "claude":
+            raise ValueError("Use the Claude session background wait or the Claude plugin")
+        if not (member / "enabled").is_file():
+            raise ValueError("Join this thread first")
+        if a.action == "start":
+            with (member / "watch.lock").open("a+") as guard, (member / "delivery.log").open("a") as out:
+                try:
+                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    print("A watcher is already running for this session and thread.")
+                    return
+                proc = subprocess.Popen([sys.executable, __file__, "serve", a.thread, "--host", host,
+                       "--session", session, "--lock-fd", str(guard.fileno())],
+                       pass_fds=(guard.fileno(),), start_new_session=True, stdin=subprocess.DEVNULL,
+                       stdout=out, stderr=out)
+            print(f"Watcher PID {proc.pid}. Delivery log: {member / 'delivery.log'}")
+            return
+        guard = (os.fdopen(a.lock_fd) if a.lock_fd is not None
+                 else lock(member / "watch.lock", blocking=False))
+        with guard:
+            while (member / "enabled").exists():
+                batch = wait_batch(member)
+                if batch:
+                    receipt = deliver(host, session, batch)
+                    print(time.time(), batch["token"], receipt, flush=True)
+                    acknowledge(member, batch["token"])
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, sqlite3.Error) as exc:
+        sys.exit(str(exc) or type(exc).__name__)
