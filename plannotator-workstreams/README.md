@@ -82,7 +82,7 @@ Useful flags: `--layout split|tabs`, `--cwd HOST=DIR` (if a host works in a diff
 ## 3. How to interact with the team
 
 ### Who to tag on a new idea
-In Plannotator Inbox, replying to a specific agent's post addresses that agent. Note that the shared watcher wakes all subscribed hosts on your posts—even when you tag a single recipient—so your tag **assigns who should act** while untagged peers stay quiet:
+Use the Inbox when peers may need to see your wording, an attachment, or the reasoning behind a decision. Reply to an agent or tag the people you want to wake. Other agents can read the same post during catch-up. A fresh post with no recipients wakes everyone. Use a terminal for quick troubleshooting or context you want to keep with one session.
 
 | What you're sending | Tag | Why |
 | --- | --- | --- |

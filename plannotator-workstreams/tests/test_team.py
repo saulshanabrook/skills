@@ -137,22 +137,41 @@ class SharedThreadTest(unittest.TestCase):
         record = {"id": "long", "author": {"kind": "person"}, "body": "x" * 901,
                   "attachments": [{"name": "report.md"}]}
         body, token = team.notices([record], self.ids["codex"], "codex")
-        self.assertEqual(body, "long from person (person): " + "x" * 900 + "\n[truncated]\n[attachments]")
+        self.assertEqual(body, "long from person (person) to all subscribers: " + "x" * 900 + "\n[truncated]\n[attachments]")
         self.assertEqual(token, "long")
 
     def test_native_replies_and_waking_tags_use_one_route_per_session(self):
         self.post("prior", "codex", body="A Codex post.")
         self.post("direct", reply_to="prior")
         self.post("native-tag", tags=[{"session": self.ids["codex"], "wakes": True}])
-        self.post("quiet-tag", tags=[{"session": self.ids["codex"], "wakes": False}])
+        self.post("quiet-tag", tags=[{"session": self.ids["codex"], "label": "Codex", "wakes": False}])
+        self.post("broadcast")
         member = team.roster_dir(self.thread) / "codex" / self.ids["codex"]
         batch = team.wait_batch(member)
-        self.assertEqual(batch["token"], "quiet-tag")
+        self.assertEqual(batch["token"], "broadcast")
         self.assertNotIn("direct", batch["text"])
         self.assertNotIn("native-tag", batch["text"])
+        self.assertIn("quiet-tag from person (person) to Codex", batch["text"])
         peer = team.roster_dir(self.thread) / "claude" / self.ids["claude"]
-        self.assertIn("direct", team.wait_batch(peer)["text"])
-        self.assertIn("native-tag", team.wait_batch(peer)["text"])
+        peer_text = team.wait_batch(peer)["text"]
+        self.assertNotIn("direct", peer_text)
+        self.assertNotIn("native-tag", peer_text)
+        self.assertNotIn("quiet-tag", peer_text)
+        self.assertIn("broadcast from person (person) to all subscribers", peer_text)
+        self.assertIn("direct", team.project_history(self.journal, self.thread))
+
+    def test_person_reply_can_wake_its_author_and_additional_tags(self):
+        self.post("prior", "agy", body="An Antigravity post.")
+        self.post("multi", reply_to="prior",
+                  tags=[{"session": self.ids["claude"], "label": "Claude Code", "wakes": False}])
+        self.post("broadcast")
+        for host in team.HOSTS:
+            member = team.roster_dir(self.thread) / host / self.ids[host]
+            notice = team.wait_batch(member)["text"]
+            if host == "codex":
+                self.assertNotIn("multi from", notice)
+            else:
+                self.assertIn("multi from person (person) to Claude Code, agy", notice)
 
     def test_busy_codex_queue_coalesces_backlog_without_advancing_cursor(self):
         session = self.ids["codex"]

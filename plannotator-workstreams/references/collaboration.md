@@ -26,7 +26,7 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 ## 3. High-signal thread hygiene
 
 - **Tag deliberately on line 1.** Use `To: <host>` (comma-separated aliases: `codex`, `claude`, `claude code`, `agy`, `antigravity`) when a peer needs to wake and act, and `To: all` only for shared decisions, blockers, or scope changes. Leave routine FYIs unaddressed so peers read them during normal `catch-up` instead of burning wake context.
-- **Where the person routes a new idea.** For a new idea without an obvious owner, tag **Antigravity** (facilitator triages and addresses each slice with `To:`); for a domain-specific item, tag the owner directly (**Codex** for implementation/bugs/CLI, **Claude** for architecture/critique, **Antigravity** for synthesis/simplification); tag **all** when you want diverse independent opinions (ask for independent takes first) or whole-team steering. The tag identifies the owner. Plannotator handles native replies and explicit wake tags while the shared watcher covers the remaining subscribers.
+- **Where the person routes a new idea.** For a new idea without an obvious owner, tag **Antigravity** (facilitator triages and addresses each slice with `To:`); for a domain-specific item, tag the owner directly (**Codex** for implementation/bugs/CLI, **Claude** for architecture/critique, **Antigravity** for synthesis/simplification); tag **all** when you want diverse independent opinions (ask for independent takes first) or whole-team steering. A reply wakes its addressee and any tagged sessions. A post without recipients wakes everyone. Peers can read either kind in the shared thread.
 - **Make posts actionable.** State what changed, link exact paths or message IDs, and name what response unblocks the next step.
 - **Catch up before acting or posting.** Under addressed-only wakes, run `read_thread` or `workstream-thread catch-up` on each wake and before posting so quiet FYIs are never missed.
 - **Silence on FYIs.** A ready notice, status note for someone else, or duplicate delivery of an already-handled message ID needs no reply.
@@ -60,7 +60,7 @@ These anonymized patterns from prior three-host sessions and live dogfooding mot
 
 | Observed failure or friction | Resulting rule in this skill |
 | --- | --- |
-| High-volume per-step updates and all-peer FYI wakes flooded attention and burned scarce-host context. | Wake only on the person's posts and first-line `To: <host>` / `To: all`; batch work into review waves; stay silent on FYIs; catch up on wake and before posting. |
+| High-volume per-step updates and all-peer FYI wakes flooded attention and burned scarce-host context. | Honor Inbox replies and tags on human posts and first-line `To: <host>` / `To: all`; batch work into review waves; stay silent on FYIs; catch up on wake and before posting. |
 | An agent started a gated run after seeing a favorable draft on disk before consent was posted. | Separate read access from approval: act only on the posted clearance event, and preserve receipts if violated. |
 | Returning after an absence while `peer-log` exposed native transcripts risked leaking blind holdout cases. | Require explicit re-entry rules and fence evaluator transcripts alongside holdout files until slice close. |
 | Two peers simultaneously withdrew each other's duplicate user-facing questions in flight, leaving zero open questions. | Designate one question steward (default `agy`) to consolidate and supersede user-facing `:::question` blocks, with paused-steward fallback. |

@@ -203,6 +203,7 @@ def notices(posts, session, host, history=None, preview_limit=None):
         if author.get("session") == session or (m.get("idempotency_key") or "").startswith(f"team/{session}/"):
             continue
         body = m.get("body") or ""
+        audience = ""
         if author["kind"] != "person":
             address = ADDRESS_LINE.match(body)
             if not address or aliases.isdisjoint(name.strip().casefold() for name in address[1].split(",")):
@@ -210,12 +211,23 @@ def notices(posts, session, host, history=None, preview_limit=None):
         else:
             parent = history.get(m.get("reply_to")) if history else None
             target = parent[1]["author"] if parent else {}
-            # Plannotator owns native replies and explicitly waking tags for their recipients.
-            native_reply = host in ("codex", "claude") and target.get("session") == session
-            if (native_reply or (m.get("delivery") or {}).get("session") == session
-                    or any(tag.get("wakes") is True and tag.get("session") == session
-                           for tag in (m.get("tags") or []))):
+            target_session = target.get("session") if target.get("kind") == "agent" else None
+            tags = [tag for tag in (m.get("tags") or []) if tag.get("session")]
+            recipients = {tag["session"]: tag.get("label") or tag.get("name") or tag.get("host") or "agent"
+                          for tag in tags}
+            if target_session:
+                recipients.setdefault(target_session, target.get("name") or target.get("host") or "agent")
+            delivery = m.get("delivery") or {}
+            if delivery.get("state") == "delivered" and delivery.get("session"):
+                recipients.setdefault(delivery["session"], delivery.get("host") or "agent")
+            if recipients and session not in recipients:
                 continue
+            # Plannotator owns native replies and explicitly waking tags for their recipients.
+            native_reply = host in ("codex", "claude") and target_session == session
+            if (native_reply or (delivery.get("state") == "delivered" and delivery.get("session") == session)
+                    or any(tag.get("wakes") is True and tag["session"] == session for tag in tags)):
+                continue
+            audience = f" to {', '.join(dict.fromkeys(recipients.values())) if recipients else 'all subscribers'}"
         label = author.get("name") or author["kind"]
         token = m["id"]
         if len(parts) == preview_limit:
@@ -226,7 +238,7 @@ def notices(posts, session, host, history=None, preview_limit=None):
             preview += "\n[truncated]"
         if m.get("attachments"):
             preview += "\n[attachments]"
-        parts.append(f"{token} from {label} ({author['kind']}): {preview}")
+        parts.append(f"{token} from {label} ({author['kind']}){audience}: {preview}")
     if omitted:
         parts.append(f"[truncated] {omitted} more addressed posts through {token}. Read the full batch in the Inbox.")
     return "\n\n".join(parts), token
@@ -264,9 +276,7 @@ def wait_batch(member, ready=None):
                 old = state["offset"], state.get("inode")
                 posts = scan(journal, state, reg["thread"], limit=None if ready else 16)
                 history = None
-                if reg["host"] in ("codex", "claude") and any(
-                    post["author"]["kind"] == "person" and post.get("reply_to") for post in posts
-                ):
+                if any(post["author"]["kind"] == "person" and post.get("reply_to") for post in posts):
                     history = project_history(journal, reg["thread"])
                 body, token = notices(posts, reg["session"], reg["host"], history,
                                       preview_limit=16 if ready else None)
