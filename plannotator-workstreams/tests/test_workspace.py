@@ -175,3 +175,28 @@ class WorkspaceTest(unittest.TestCase):
             workspace.list_workstreams(second_project)
         self.assertIn("Another workstream", output.getvalue())
         self.assertNotIn(self.title, output.getvalue())
+
+    def test_pause_and_resume_find_registered_thread_without_project(self):
+        project = self.root / "another project"
+        project.mkdir()
+        sid = self.register("agy", self.root, project=project)
+        (workspace.team.roster_dir(self.thread) / "agy" / sid / "enabled").unlink()
+        self.patch(sys, "argv", ["workspace", "pause", self.title])
+        run = self.patch(workspace.subprocess, "run")
+        with contextlib.redirect_stdout(io.StringIO()):
+            workspace.main()
+        run.assert_called_once_with([sys.executable, "-B", workspace.team.__file__, "stop", self.thread,
+                                     "--host", "agy", "--session", sid], check=True)
+        (_, command), = self.plan("resume", thread=self.title, project=None)
+        self.assertIn(f"rejoin Inbox thread {self.thread} in {shlex.quote(str(project))}", shlex.split(command)[-1])
+
+    def test_resume_rejects_ambiguous_names_without_project(self):
+        self.register("codex", self.root)
+        project = self.root / "another project"
+        project.mkdir()
+        self.add_thread("msg_second", self.title)
+        sid = self.register("agy", self.root, thread="msg_second", project=project)
+        with self.assertRaisesRegex(ValueError, "Use a thread ID or --project"):
+            self.plan("resume", thread=self.title, project=None)
+        (_, command), = self.plan("resume", thread="msg_second", project=None)
+        self.assertEqual(shlex.split(command)[-1], sid)

@@ -52,18 +52,29 @@ def host_options(entries):
 
 def selected_members(args, project_path):
     sessions = {host: str(UUID(value)) for host, value in host_options(args.session).items()}
-    project = project_path.resolve(strict=True)
-    rows = team.project_history(team.journal_for(project))
-    thread = args.thread
-    if thread not in rows or rows[thread][1]["thread_id"] != thread:
-        matches = [record["id"] for _, record in rows.values()
-                   if record["id"] == record["thread_id"] and
-                   (record.get("thread_name") or record.get("subject")) == thread]
+    if args.project is None and args.action in ("pause", "resume"):
+        matches = [(title, Path(root), thread) for title, root, _, thread in registered_workstreams()
+                   if args.thread in (thread, title)]
         if len(matches) != 1:
-            raise ValueError(f"Expected one Inbox thread matching {thread!r} in {project}; matches: {matches}")
-        thread = matches[0]
-    record = rows[thread][1]
-    title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
+            if matches:
+                choices = ", ".join(f"{thread} in {root}" for _, root, thread in matches)
+                raise ValueError(f"Multiple registered workstreams match {args.thread!r}. "
+                                 f"Use a thread ID or --project DIR: {choices}")
+            raise ValueError(f"No registered workstream matches {args.thread!r}. Run workstream list.")
+        title, project_path, thread = matches[0]
+    else:
+        project = project_path.resolve(strict=True)
+        rows = team.project_history(team.journal_for(project))
+        thread = args.thread
+        if thread not in rows or rows[thread][1]["thread_id"] != thread:
+            matches = [record["id"] for _, record in rows.values()
+                       if record["id"] == record["thread_id"] and
+                       (record.get("thread_name") or record.get("subject")) == thread]
+            if len(matches) != 1:
+                raise ValueError(f"Expected one Inbox thread matching {thread!r} in {project}; matches: {matches}")
+            thread = matches[0]
+        record = rows[thread][1]
+        title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
     registered = {host: {} for host in team.HOSTS}
     for file in sorted(team.roster_dir(thread).glob("*/*/registration.json")):
         registration = json.loads(file.read_text())
@@ -90,7 +101,7 @@ def selected_members(args, project_path):
             if sid not in candidates:
                 raise ValueError(f"Choose a registered {host} --session {host}=UUID from {list(candidates)}")
             members[host] = candidates[sid]
-    return thread, title, members
+    return thread, title, members, project_path
 
 
 def launch_plan(args):
@@ -99,7 +110,7 @@ def launch_plan(args):
     if shell_pwd.is_absolute() and shell_pwd.resolve() == local_directory:
         local_directory = shell_pwd
     project_path = (args.project or local_directory).expanduser().absolute()
-    thread, title, members = selected_members(args, project_path)
+    thread, title, members, project_path = selected_members(args, project_path)
     directories = host_options(args.cwd)
     if directories.keys() - members.keys():
         raise ValueError("A --cwd was supplied for a host outside the launch")
@@ -156,7 +167,7 @@ def launch_plan(args):
     return panes
 
 
-def list_workstreams(project):
+def registered_workstreams(project=None):
     project = project.expanduser().resolve() if project else None
     histories = {}
     streams = {}
@@ -182,6 +193,11 @@ def list_workstreams(project):
         title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
         joined = ", ".join(host if enabled else f"{host} (paused)" for host, enabled in sorted(hosts.items()))
         rows.append((title, root, joined, thread))
+    return rows
+
+
+def list_workstreams(project):
+    rows = registered_workstreams(project)
     if not rows:
         print("No registered workstreams." if project is None else f"No registered workstreams in {project}.")
         return
@@ -195,7 +211,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("list", "start", "resume", "pause"))
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name (required except for list)")
-    parser.add_argument("--project", type=Path, help="Inbox project directory (all projects for list, current directory otherwise)")
+    parser.add_argument("--project", type=Path, help="Inbox project directory (start defaults to the current directory)")
     parser.add_argument("--host", choices=team.HOSTS, action="append", default=[], help="Repeat to select multiple hosts")
     parser.add_argument("--session", action="append", default=[], metavar="HOST=UUID", help="Choose among multiple registered sessions")
     parser.add_argument("--cwd", action="append", default=[], metavar="HOST=DIR", help="Override this host's launch directory")
@@ -213,7 +229,7 @@ def main():
         if args.action == "pause":
             if args.cwd:
                 parser.error("--cwd applies only to start or resume")
-            thread, _, members = selected_members(args, (args.project or Path.cwd()).expanduser())
+            thread, _, members, _ = selected_members(args, (args.project or Path.cwd()).expanduser())
             for host, registration in members.items():
                 command = [sys.executable, "-B", team.__file__, "stop", thread,
                            "--host", host, "--session", registration["session"]]

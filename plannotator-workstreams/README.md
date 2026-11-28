@@ -55,7 +55,7 @@ Install Plannotator, iTerm2, and the agent CLIs you plan to use, and make sure `
 
 ## 2. Launching, pausing, and resuming a workstream
 
-Ask one agent in your project to open the Inbox thread first. This example starts with Codex. Prompt it with “Use `plannotator-workstreams` to start a thread named ‘My task thread’ in this repo, join, and subscribe.” Then run `workstream` from that directory to open the other hosts. Use the exact thread name or its `msg_…` ID, and pass `--project DIR` when working from elsewhere.
+Ask one agent in your project to open the Inbox thread first. This example starts with Codex. Prompt it with “Use `plannotator-workstreams` to start a thread named ‘My task thread’ in this repo, join, and subscribe.” Then run `workstream` from that directory to open the other hosts. Use the exact thread name or its `msg_…` ID. For `workstream start`, pass `--project DIR` when launching from another directory.
 
 ```sh
 # List registered workstreams across projects (add --project DIR to filter)
@@ -73,6 +73,8 @@ workstream resume 'My task thread'
 ```
 
 Useful flags: `--layout split|tabs`, `--cwd HOST=DIR` (if a host works in a different repo or worktree), `--session HOST=UUID` (if a host has multiple registrations), and `--dry-run` (preview commands without opening iTerm2).
+
+Run `workstream pause` or `workstream resume` from any directory. They look up registered workstreams across projects by name or ID. If two workstreams share a name, use the thread ID or add `--project DIR`.
 
 ### How directories and worktrees work
 A workstream is tied together by its **thread name**, not limited to a single folder:
