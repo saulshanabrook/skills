@@ -269,7 +269,7 @@ def deliver(host, session, batch):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["join", "post", "threads", "history", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log"])
+    p.add_argument("action", choices=["join", "subscriptions", "post", "threads", "history", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log"])
     p.add_argument("thread", nargs="?")
     p.add_argument("--after", help="Exclusive Inbox message ID or numeric cursor")
     p.add_argument("--limit", type=int)
@@ -294,6 +294,14 @@ def main():
         if a.limit is not None and a.limit < 1:
             p.error("--limit must be positive")
         history_command(a)
+        return
+    if a.action == "subscriptions":
+        if not a.host:
+            p.error("Supply --host")
+        session = str(UUID(a.session or os.environ.get(HOSTS[a.host]) or ""))
+        base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+        enabled = (base / "plannotator-team-thread").glob(f"msg_*/{a.host}/{session}/enabled")
+        print(json.dumps(sorted(path.parents[2].name for path in enabled)))
         return
     if not a.thread:
         p.error("Supply an Inbox thread ID")

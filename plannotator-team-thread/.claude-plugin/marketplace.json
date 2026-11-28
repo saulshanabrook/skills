@@ -1,0 +1,5 @@
+{
+  "name": "team-thread-local",
+  "owner": { "name": "saulshanabrook" },
+  "plugins": [{ "name": "plannotator-team-thread", "source": "./claude-plugin" }]
+}

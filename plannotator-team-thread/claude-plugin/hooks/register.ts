@@ -1,18 +1,20 @@
-import type { Register } from 'claude-code'
+import type { CoreEngineInterface, Register } from 'claude-code'
 
-export const register: Register = on => {
-  on('session.start', async ($, event, next) => {
-    const started = await next(event)
-    const thread = await $.env.get('TEAM_INBOX_THREAD')
-    if (!thread || !event.isInteractive) return started
-    const session = await $.session.id()
-    const runner = ['python3', `${$.plugin.root}/scripts/team.py`]
-    const target = [thread, '--host', 'claude', '--session', session]
+async function subscribe($: CoreEngineInterface, running: Set<string>) {
+  const session = await $.session.id()
+  const runner = ['python3', `${$.plugin.root}/scripts/team.py`]
+  const host = ['--host', 'claude', '--session', session]
+  const found = await $.process.run([...runner, 'subscriptions', ...host])
+  if (found.exitCode !== 0) throw new Error(found.stderr)
+  for (const thread of JSON.parse(found.stdout) as string[]) {
+    const key = `${session}/${thread}`
+    if (running.has(key)) continue
+    running.add(key)
+    const target = [thread, ...host]
     void (async () => {
       for (;;) {
         let output = ''
-        const stream = $.process.spawn({ argv: [...runner, 'wait', ...target, '--await-join'], cwd: event.cwd })
-        for await (const piece of stream) {
+        for await (const piece of $.process.spawn({ argv: [...runner, 'wait', ...target] })) {
           if (piece.stream === 'stdout') output += piece.text
           else if (piece.text.trim()) $.ui.log(piece.text, { to: 'debug' })
         }
@@ -23,6 +25,22 @@ export const register: Register = on => {
         if (ack.exitCode !== 0) throw new Error(ack.stderr)
       }
     })().catch(err => $.ui.log(`Shared Inbox watcher stopped: ${err}`, { to: 'debug' }))
+      .finally(() => running.delete(key))
+  }
+}
+
+export const register: Register = on => {
+  const running = new Set<string>()
+  let interactive = false
+
+  on('session.start', async ($, event, next) => {
+    const started = await next(event)
+    interactive = event.isInteractive
+    if (interactive) await subscribe($, running)
     return started
+  })
+  on('turn.complete', async ($, event, next) => {
+    if (interactive && !event.agentId) await subscribe($, running)
+    return next(event)
   })
 }

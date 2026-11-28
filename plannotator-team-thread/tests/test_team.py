@@ -148,3 +148,16 @@ class SharedThreadTest(unittest.TestCase):
                   "idempotency_key": f"team/{session}/retry-key"}
         self.assertEqual(team.notices([record], session), "")
         self.assertIn("msg_anon", team.notices([record], self.ids["claude"]))
+
+    def test_installed_plugin_discovers_only_joined_threads_for_this_session(self):
+        session = self.ids["claude"]
+        def discover(sid):
+            with patch.object(sys, "argv", ["team", "subscriptions", "--host", "claude", "--session", sid]):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    team.main()
+                return json.loads(output.getvalue())
+        self.assertEqual(discover(session), [self.thread])
+        self.assertEqual(discover(self.ids["codex"]), [])
+        self.cli("stop", "--host", "claude", "--session", session)
+        self.assertEqual(discover(session), [])
