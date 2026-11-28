@@ -1,54 +1,72 @@
-# `plannotator-team-thread` — Human Guide
+# `plannotator-workstreams` — Human Guide
 
-Run **Codex**, **Claude Code**, and **Antigravity (`agy`)** together on one local [Plannotator](https://plannotator.ai) Inbox thread—each in its own iTerm2 pane or tab, with clear roles, low chatter, and easy pause/resume as usage limits shift.
+Run **Codex**, **Claude Code**, and **Antigravity (`agy`)** together on one local [Plannotator](https://plannotator.ai) Inbox workstream—each in its own iTerm2 pane or tab, with clear roles, low chatter, and easy pause/resume as usage limits shift.
 
 *(For agent-facing rules and CLI reference, see [SKILL.md](SKILL.md) and [references/collaboration.md](references/collaboration.md).)*
 
 ## Goals
 
-- **See and steer each agent.** Give each host a visible pane or tab named for the workstream, where you can redirect, pause, or resume it.
-- **Keep moving as quotas change.** Pause one host and resume it in its original directory with its saved Inbox cursor. The remaining hosts can keep working.
-- **Use different strengths and perspectives.** Choose hosts for their strengths and mix model families when you want independent critiques. Each host delegates through its own harness.
-- **Spend less time coordinating.** Use consent for shared boundaries such as file ownership and publishing. Let each owner work independently, use task-matched subagents, and address peer notifications with `To:`.
-- **Keep state and lessons across projects.** Store shared notes in `~/p/workstreams`, review long streams against evidence, and send reusable lessons to the skill’s maintenance thread.
+- **Watch and steer each agent transparently:** run each host in its own visible terminal pane or tab under one synced work-stream name so you can observe, redirect, pause, or resume any agent at will.
+- **Smooth usage limits across providers:** stop and restart individual hosts as capacity or weekly quotas shift—without losing cursors, working directories, or blocking the remaining active hosts.
+- **Combine strengths and diversity of opinion:** pair heterogeneous model families for sharper designs and independent adversarial review, while trusting each harness to run its own native subagents, workflows, and swarms cleanly instead of forcing one wrapper over all three.
+- **Maximize throughput, minimize bureaucracy:** use consent only at shared boundaries (file/worktree write sets, interfaces, publishing), keep top-level coordinators thin and responsive with task-matched subagents, and wake peers only when addressed (`To:`).
+- **Keep durable state clean and improve the process over time:** store multi-session state outside project checkouts (`~/p/workstreams`) so git worktrees never strand untracked notes, run brief evidence-grounded stream reviews, and fold recurring lessons back into the skill through its owning maintenance thread.
+
+## What it looks like
+
+All three hosts (`agy`, `codex`, and `claude`) run side by side in one iTerm2 window so you can watch and steer each session directly:
+
+![Antigravity, Codex, and Claude Code running together in a split iTerm2 window](images/iterm-workstream.png)
+
+Decisions, questions, and addressed peer coordination (`To: agy, codex`) flow through one shared Plannotator Inbox thread:
+
+![Shared Plannotator Inbox thread showing an interactive decision card and peer review](images/plannotator-inbox-thread.png)
+
+*(Screenshots captured before the rename from `plannotator-team-thread` to `plannotator-workstreams`.)*
 
 ---
 
 ## 1. One-time setup (new Mac)
 
-Install Plannotator, iTerm2, and the agent CLIs you plan to use. The commands below assume the skills checkout is at `~/p/skills` and `~/.local/bin` is on your `PATH`.
+Install Plannotator, iTerm2, and the agent CLIs you plan to use, and make sure `~/.local/bin` is on your `PATH`.
 
-1. **Install the CLI symlinks** into `~/.local/bin` (must be symlinks, not copies, so sibling imports resolve):
+1. **Install the skill** using the repository's linked-checkout installer (links into `~/.agents/skills/plannotator-workstreams`; pass `--dest PATH` for another agent skill directory):
    ```sh
+   git clone --recurse-submodules https://github.com/saulshanabrook/skills.git ~/p/skills
+   python3 ~/p/skills/scripts/skills.py install plannotator-workstreams
+   ```
+2. **Symlink the CLI commands** into `~/.local/bin` from the installed skill directory (must be symlinks, not copies, so sibling imports resolve):
+   ```sh
+   SKILL_DIR="$HOME/.agents/skills/plannotator-workstreams"
    mkdir -p "$HOME/.local/bin"
-   ln -s "$HOME/p/skills/plannotator-team-thread/claude-plugin/scripts/team.py" "$HOME/.local/bin/team-thread"
-   ln -s "$HOME/p/skills/plannotator-team-thread/claude-plugin/scripts/workspace.py" "$HOME/.local/bin/team-workspace"
+   ln -sf "$SKILL_DIR/claude-plugin/scripts/team.py" "$HOME/.local/bin/workstream-thread"
+   ln -sf "$SKILL_DIR/claude-plugin/scripts/workspace.py" "$HOME/.local/bin/workstream"
    ```
-2. **Install the Claude Code plugin** once so plain `claude` auto-subscribes to joined threads:
+3. **Install the Claude Code plugin** once so plain `claude` auto-subscribes to joined threads (required for Claude's `session.start`/`turn.complete` hook):
    ```sh
-   claude plugin install plannotator-team-thread --marketplace "$HOME/p/skills/plannotator-team-thread" --scope user
+   claude plugin install plannotator-workstreams --marketplace "$SKILL_DIR" --scope user
    ```
-3. **Optional — private workstream repo** for multi-day or multi-repo tasks (keeps notes out of project git checkouts and safe across git worktrees):
+4. **Optional — private workstream repo** for multi-day or multi-repo tasks (keeps notes out of project git checkouts and safe across git worktrees):
    ```sh
    mkdir -p ~/p/workstreams && git -C ~/p/workstreams init
    ```
 
 ---
 
-## 2. Launching, pausing, and resuming a team
+## 2. Launching, pausing, and resuming a workstream
 
-Ask one agent in your project to open the Inbox thread first. This example starts with Codex. Prompt it with “Use `plannotator-team-thread` to start a thread named ‘My task thread’ in this repo, join, and subscribe.” Then run `team-workspace` from that directory to open the other hosts. Use the exact thread name or its `msg_…` ID, and pass `--project DIR` when working from elsewhere.
+Ask one agent in your project to open the Inbox thread first. This example starts with Codex. Prompt it with “Use `plannotator-workstreams` to start a thread named ‘My task thread’ in this repo, join, and subscribe.” Then run `workstream` from that directory to open the other hosts. Use the exact thread name or its `msg_…` ID, and pass `--project DIR` when working from elsewhere.
 
 ```sh
 # Start the remaining hosts in split panes (add --layout tabs for tabs instead)
 # If you created the thread yourself with no running agent yet, include all three --host flags.
-team-workspace start 'My task thread' --host claude --host agy
+workstream start 'My task thread' --host claude --host agy
 
 # Pause one host when conserving quota (stops Inbox wakes, keeps its cursor; close its pane when ready)
-team-workspace pause 'My task thread' --host claude
+workstream pause 'My task thread' --host claude
 
 # Resume any stopped/paused sessions later (skips already-running panes)
-team-workspace resume 'My task thread'
+workstream resume 'My task thread'
 ```
 
 Useful flags: `--layout split|tabs`, `--cwd HOST=DIR` (if a host works in a different repo or worktree), `--session HOST=UUID` (if a host has multiple registrations), and `--dry-run` (preview commands without opening iTerm2).
@@ -64,7 +82,7 @@ Useful flags: `--layout split|tabs`, `--cwd HOST=DIR` (if a host works in a diff
 ## 3. How to interact with the team
 
 ### Who to tag on a new idea
-In Plannotator Inbox, reply to an agent’s post or tag the agent you want to act. Your posts reach subscribed peers through the shared watcher or Plannotator’s native delivery. Codex combines updates while another notification is queued.
+In Plannotator Inbox, replying to a specific agent's post addresses that agent. Note that the shared watcher wakes all subscribed hosts on your posts—even when you tag a single recipient—so your tag **assigns who should act** while untagged peers stay quiet:
 
 | What you're sending | Tag | Why |
 | --- | --- | --- |
@@ -79,8 +97,8 @@ In Plannotator Inbox, reply to an agent’s post or tag the agent you want to ac
 - **Private terminal nudges:** If you narrow scope or add a requirement inside one host's terminal, it will restate that update in the shared thread so the other hosts don't build to stale constraints.
 
 ### Checking and managing capacity
-- **See who is active or paused:** run `team-thread status <THREAD_ID>` (or ask an agent for status).
-- **Pause or resume a host:** run `team-workspace pause 'My task thread' --host HOST` whenever a host nears its usage limit, then close its pane. Its files stay frozen until handed off or resumed, consent never waits on a paused member, and roles pass explicitly to an active peer. Run `team-workspace resume 'My task thread'` when capacity returns.
+- **See who is active or paused:** run `workstream-thread status <THREAD_ID>` (or ask an agent for status).
+- **Pause or resume a host:** run `workstream pause 'My task thread' --host HOST` whenever a host nears its usage limit, then close its pane. Its files stay frozen until handed off or resumed, consent never waits on a paused member, and roles pass explicitly to an active peer. Run `workstream resume 'My task thread'` when capacity returns.
 
 ---
 
@@ -108,12 +126,11 @@ These are defaults—override them on any task when a different split fits bette
 
 ## 6. References and research basis
 
-This workflow draws on sociocracy, published studies of teams and agents, and engineering reports. The sources explain the practices and trade-offs that informed the design. The local runs provide evidence about this setup.
+This workflow adapts ideas from sociocracy, multi-agent engineering literature, empirical team/memory research, and local multi-host runs:
 
 ### Governance, domains, and review terms
-- **Ted J. Rau and Jerry Koch-Gonzalez (2018).** Consent, domain boundaries, feedback loops, and policy and role reviews. [*Many Voices One Song*](https://www.sociocracyforall.org/mvos/)
-- **Ted J. Rau (2021).** Lightweight roles and practices for forming a group. [*Who Decides Who Decides?*](https://www.sociocracyforall.org/who-decides/)
-- **Jerry Koch-Gonzalez and Ted J. Rau (2025).** Establishing domains and adapting governance agreements to an existing organization. [*From Here to There*](https://www.sociocracyforall.org/from-here-to-there/)
+- **Ted J. Rau & Jerry Koch-Gonzalez**, *Many Voices One Song: Shared Power with Sociocracy* (Sociocracy For All, 2018; CC BY-SA 3.0) — consent ("good enough for now, safe enough to try"), domain boundaries, lead–do–measure loops, and scheduled policy/role reviews. *(Concepts applied in original prose; no passages copied.)*
+- **Ted J. Rau**, *Who Decides Who Decides?* (Sociocracy For All) — lightweight operational roles, review terms, and avoiding unnecessary structure.
 - **[Sociocracy For All Governance Agreement](https://www.sociocracyforall.org/sociocracy-for-all-governance-agreement/)** — periodic review of policies and roles against stated aims.
 
 ### Multi-agent orchestration and failure modes
@@ -127,8 +144,8 @@ This workflow draws on sociocracy, published studies of teams and agents, and en
 - **Noah Shinn et al. (NeurIPS 2023)**, [*Reflexion: Language Agents with Verbal Reinforcement Learning*](https://arxiv.org/abs/2303.11366) — storing verbal lessons grounded in external environment feedback across trials.
 - **Joon Sung Park et al. (UIST 2023)**, [*Generative Agents: Interactive Simulacra of Human Behavior*](https://arxiv.org/abs/2304.03442) — periodic reflection synthesizing raw interaction streams into higher-level summaries.
 - **Kevin Lin et al. (2025)**, [*Sleep-time Compute: Beyond Inference Scaling at Test-time*](https://arxiv.org/abs/2504.13171) — offline consolidation of structured context between active turns.
-- **Jie Huang et al. (ICLR 2024)**, [*Large Language Models Cannot Self-Correct Reasoning Yet*](https://arxiv.org/abs/2310.01798) — finds that unaided self-correction can degrade performance on the reasoning tasks studied, motivating reviews grounded in message IDs, commits, or checks.
-- **Zidi Xiong et al. (2025)**, [*How Memory Management Impacts LLM Agents: An Empirical Study of Experience-Following Behavior*](https://arxiv.org/abs/2505.16067) & **Anthropic**, [*The components of agent memory*](https://www.anthropic.com/research/components-of-agent-memory) — document error propagation and examples of correcting memory against source transcripts. The short review section in `STATE.md` is a local design choice.
+- **Jie Huang et al. (ICLR 2024)**, [*Large Language Models Cannot Self-Correct Reasoning Yet*](https://arxiv.org/abs/2310.01798) — demonstrates that ungrounded intrinsic self-reflection fails or degrades reasoning without external feedback, motivating our requirement that every review lesson cite a message ID, commit, or check.
+- **Zidi Xiong et al. (2025)**, [*How Memory Management Impacts LLM Agents: An Empirical Study of Experience-Following Behavior*](https://arxiv.org/abs/2505.16067) & **Anthropic**, [*The components of agent memory*](https://www.anthropic.com/research/components-of-agent-memory) — how errors in stored experience compound and stale notes drift unless verified against primary transcripts and capped by rewriting `STATE.md` rather than appending indefinitely.
 
 ### Local skill lineage and sanitized operational evidence
 - **[references/collaboration.md](references/collaboration.md)** — sanitized design rationale distilled from prior three-host sessions and live dogfooding.

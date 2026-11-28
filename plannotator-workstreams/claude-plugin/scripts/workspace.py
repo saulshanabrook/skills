@@ -137,7 +137,7 @@ def launch_plan(args):
                 if host == "agy":
                     command.append("--prompt-interactive")
                 project_arg = shlex.quote(str(project_path))
-                command.append(f"Use plannotator-team-thread to rejoin Inbox thread {thread} in {project_arg}. "
+                command.append(f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
                                "Restore this session's subscription and catch up from its saved cursor.")
         else:
             if host == "codex":
@@ -147,7 +147,7 @@ def launch_plan(args):
             else:
                 command.extend(["--effort", "medium", "--prompt-interactive"])
             project_arg = shlex.quote(str(project_path))
-            command.append(f"Use plannotator-team-thread to join Inbox thread {thread} in {project_arg}. "
+            command.append(f"Use plannotator-workstreams to join Inbox thread {thread} in {project_arg}. "
                            "Register this session, subscribe, and post a hello. "
                            f"The Inbox thread name is {title}. Use that name for this session if supported.")
         if any(ord(ch) < 32 or ord(ch) == 127 for arg in [name, str(directory), *command] for ch in arg):
@@ -194,7 +194,7 @@ def main():
             for name, command in panes:
                 script = f"printf '\\033]1;%s\\007' {shlex.quote(name)} && {command} || {{ {on_error}; }}"
                 encoded = b64encode(script.encode()).decode()
-                commands.append(shlex.join(["/bin/zsh", "-lc", bootstrap, "team-workspace", encoded]))
+                commands.append(shlex.join(["/bin/zsh", "-lc", bootstrap, "workstream", encoded]))
             subprocess.run(["/usr/bin/osascript", "-e", ITERM, args.layout, *commands], check=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"{exc}\n")

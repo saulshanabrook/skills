@@ -48,6 +48,7 @@ fast-forward leaves local work for you to reconcile.
 | [visualization-design-review](visualization-design-review/SKILL.md) | Design or critique visualizations around reader tasks and evidence. |
 | [jupyter-notebook](jupyter-notebook/SKILL.md) | Create and revise notebooks with appropriate templates. |
 | [sociocracy](sociocracy/SKILL.md) | Coordinate bounded agent roles, decisions, and handoffs. |
+| [plannotator-workstreams](plannotator-workstreams/SKILL.md) | Run Codex, Claude Code, and Antigravity together on one Plannotator Inbox workstream ([human guide](plannotator-workstreams/README.md)). |
 
 `gh-address-comments` has been merged into `respond-to-review`, including its
 GitHub comment collector. If you installed the old skill through a symlink,
