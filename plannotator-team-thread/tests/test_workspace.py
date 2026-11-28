@@ -1,0 +1,148 @@
+import argparse
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "claude-plugin/scripts"))
+import workspace
+
+
+class WorkspaceTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.thread = "msg_first"
+        self.title = "Team's migration"
+        self.journal = self.root / "messages.jsonl"
+        self.add_thread(self.thread, self.title)
+        self.patch(workspace.team, "journal_for", return_value=self.journal)
+        self.patch(workspace.shutil, "which", side_effect=lambda host: f"/bin/{host}")
+        self.patch(workspace, "is_session_live", return_value=False)
+        self.patch(workspace, "launch_directory",
+                   side_effect=lambda reg: Path(reg["cwd"]) if reg.get("cwd") else None)
+        env = patch.dict(os.environ, XDG_STATE_HOME=str(self.root))
+        env.start()
+        self.addCleanup(env.stop)
+
+    def patch(self, *args, **kwargs):
+        mock = patch.object(*args, **kwargs)
+        self.addCleanup(mock.stop)
+        return mock.start()
+
+    def add_thread(self, thread, title):
+        record = {"id": thread, "thread_id": thread, "thread_name": title}
+        with self.journal.open("a") as stream:
+            stream.write(json.dumps({"seq": 1, "kind": "message", "record": record}) + "\n")
+
+    def register(self, host, cwd=None):
+        sid = str(uuid4())
+        folder = workspace.team.roster_dir(self.thread) / host / sid
+        folder.mkdir(parents=True)
+        registration = {"host": host, "session": sid}
+        if cwd:
+            registration["cwd"] = str(cwd)
+        (folder / "registration.json").write_text(json.dumps(registration))
+        (folder / "enabled").touch()
+        return sid
+
+    def plan(self, action, **kwargs):
+        options = dict(thread=self.thread, project=self.root, host=[], session=[], cwd=[], dry_run=False)
+        return workspace.launch_plan(argparse.Namespace(action=action, **(options | kwargs)))
+
+    def test_exact_resume_by_name_and_per_host_directory(self):
+        first_dir = self.root / "one host's checkout"
+        first_dir.mkdir()
+        second_dir = self.root / "override"
+        second_dir.mkdir()
+        codex_id = self.register("codex", first_dir)
+        claude_id = self.register("claude", first_dir)
+        aliased = self.root / "logical checkout"
+        aliased.symlink_to(first_dir)
+        agy_id = self.register("agy", aliased)
+        plan = self.plan("resume", thread=self.title, cwd=[f"claude={second_dir}"])
+        self.assertEqual([(label, shlex.split(cmd)) for label, cmd in plan], [
+            (f"{self.title} (codex)", ["cd", "--", str(first_dir), "&&", "/bin/codex", "resume",
+                                       "--sandbox", "danger-full-access", "--ask-for-approval", "never", codex_id]),
+            (f"{self.title} (claude)", ["cd", "--", str(second_dir), "&&", "/bin/claude",
+                                        "--dangerously-skip-permissions", "--name", self.title,
+                                        "--resume", claude_id]),
+            (f"{self.title} (agy)", ["cd", "--", str(aliased), "&&", "/bin/agy",
+                                     "--dangerously-skip-permissions", "--conversation", agy_id]),
+        ])
+
+    def test_ambiguous_session_requires_explicit_selection(self):
+        self.register("codex", self.root)
+        chosen = self.register("codex", self.root)
+        self.register("claude", self.root)
+        with self.assertRaisesRegex(ValueError, "Choose a registered codex"):
+            self.plan("resume")
+        (_, cmd), = self.plan("resume", session=[f"codex={chosen}"])
+        self.assertEqual(shlex.split(cmd)[-1], chosen)
+
+    def test_new_agents_receive_join_prompt_and_bypass_permissions(self):
+        alias = self.root / "project alias"
+        alias.symlink_to(self.root)
+        plan = self.plan("start", host=["codex", "claude", "agy"], project=alias)
+        for host, (_, cmd) in zip(workspace.team.HOSTS, plan):
+            args = shlex.split(cmd)[4:]
+            self.assertEqual(args[0], f"/bin/{host}")
+            if host == "codex":
+                self.assertEqual(args[1:5], ["--sandbox", "danger-full-access", "--ask-for-approval", "never"])
+                self.assertIn('model_reasoning_effort="medium"', args)
+            else:
+                self.assertIn("--dangerously-skip-permissions", args)
+                self.assertEqual(args[args.index("--effort") + 1], "medium")
+            if host == "claude":
+                self.assertEqual(args[args.index("--model") + 1], "sonnet")
+            self.assertIn(f"join Inbox thread {self.thread} in {shlex.quote(str(alias))}", args[-1])
+        self.assertIn("--prompt-interactive", shlex.split(plan[2][1]))
+
+    def test_ambiguous_title_requires_id(self):
+        self.add_thread("msg_second", self.title)
+        with self.assertRaisesRegex(ValueError, "Expected one Inbox thread"):
+            self.plan("start", thread=self.title, host=["codex"])
+        self.assertEqual(len(self.plan("start", thread="msg_second", host=["codex"])), 1)
+
+    def test_live_session_is_skipped_on_launch_and_visible_in_dry_run(self):
+        codex_id = self.register("codex", self.root)
+        self.register("claude", self.root)
+        workspace.is_session_live.side_effect = lambda reg: reg["host"] == "codex"
+        messages = io.StringIO()
+        with contextlib.redirect_stderr(messages):
+            self.assertEqual([label for label, _ in self.plan("resume")], [f"{self.title} (claude)"])
+        self.assertIn(f"{codex_id} is already active", messages.getvalue())
+        self.assertEqual(len(self.plan("resume", dry_run=True)), 2)
+
+    def test_missing_native_directory_requires_explicit_override(self):
+        self.register("agy")
+        with self.assertRaisesRegex(ValueError, "Supply --cwd agy=DIR"):
+            self.plan("resume")
+        self.assertEqual(len(self.plan("resume", cwd=[f"agy={self.root}"])), 1)
+
+    def test_pause_uses_the_session_selected_by_uuid(self):
+        self.register("claude")
+        chosen = self.register("claude")
+        self.patch(sys, "argv", ["workspace", "pause", self.title, "--project", str(self.root),
+                                 "--session", f"claude={chosen}"])
+        run = self.patch(workspace.subprocess, "run")
+        with contextlib.redirect_stdout(io.StringIO()):
+            workspace.main()
+        run.assert_called_once_with([sys.executable, "-B", workspace.team.__file__, "stop", self.thread,
+                                     "--host", "claude", "--session", chosen], check=True)
+
+    def test_resuming_a_paused_session_restores_its_subscription(self):
+        sid = self.register("agy", self.root)
+        (workspace.team.roster_dir(self.thread) / "agy" / sid / "enabled").unlink()
+        (_, command), = self.plan("resume")
+        args = shlex.split(command)
+        self.assertEqual(args[-3:-1], [sid, "--prompt-interactive"])
+        self.assertIn(f"rejoin Inbox thread {self.thread}", args[-1])

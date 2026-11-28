@@ -8,7 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "claude-plugin/scripts"))
@@ -34,8 +34,11 @@ class SharedThreadTest(unittest.TestCase):
             log = self.root / f"{sid}.jsonl"
             log.write_text(json.dumps({"test_host": h}))
             self.logs[h] = log
-            with patch.object(team, "journal_for", return_value=self.journal):
-                self.cli("join", "--host", h, "--session", sid, "--log", str(log))
+            self.join(h)
+
+    def join(self, host, *args):
+        with patch.object(team, "journal_for", return_value=self.journal):
+            self.cli("join", "--host", host, "--session", self.ids[host], "--log", str(self.logs[host]), *args)
 
     def cli(self, action, *args):
         output = io.StringIO()
@@ -43,9 +46,9 @@ class SharedThreadTest(unittest.TestCase):
             team.main()
         return output.getvalue().strip()
 
-    def post(self, mid, host=None, thread=None):
+    def post(self, mid, host=None, thread=None, *, body=None):
         author = {"kind": "person"} if host is None else {"kind": "agent", "name": host, "session": self.ids[host]}
-        record = dict(id=mid, thread_id=thread or self.thread, body=mid, author=author)
+        record = dict(id=mid, thread_id=thread or self.thread, body=mid if body is None else body, author=author)
         self.seq += 1
         with self.journal.open("a") as f:
             f.write(json.dumps({"seq": self.seq, "kind": "message", "record": record}) + "\n")
@@ -53,7 +56,7 @@ class SharedThreadTest(unittest.TestCase):
     def test_delivery_and_peer_readback(self):
         self.post("elsewhere", thread="msg_other")
         for h in self.ids:
-            self.post("hello-" + h, h)
+            self.post("hello-" + h, h, body=f"To: all\nhello-{h}")
         self.post("addressed-to-one-person-post")
         self.post("hello-agy", "agy")  # journal metadata update
         for h, sid in self.ids.items():
@@ -84,10 +87,76 @@ class SharedThreadTest(unittest.TestCase):
             writer.join()
         self.cli("stop", "--host", "codex", "--session", self.ids["codex"])
         self.post("while-stopped")
-        with patch.object(team, "journal_for", return_value=self.journal):
-            self.cli("join", "--host", "codex", "--session", self.ids["codex"], "--log", str(self.logs["codex"]))
+        self.join("codex")
         team.acknowledge(member, "later")
         self.assertEqual(team.wait_batch(member)["token"], "while-stopped")
+
+    def test_addressed_wake_matches_first_line_and_aliases(self):
+        self.post("several", "agy", body="tO: CoDeX, CLAUDE CODE\r\nPlease review.")
+        self.post("short-alias", "codex", body="To: Claude, AGY\nPlease review.")
+        self.post("long-alias", "claude", body="To: Antigravity\nPlease review.")
+        self.post("different", "agy", body="To: Codex user, Claude Code reviewer\nOther names.")
+        self.post("later-line", "agy", body="FYI\nTo: Codex, Claude, agy")
+        self.post("quoted", "claude", body="> To: Codex")
+        self.post("self", "codex", body="To: Codex\nA note to myself.")
+        self.post("broadcast", "codex", body="TO: somebody, ALL\nPlease read this.")
+        self.post("person", body="To: nobody\nPlease read this.")
+        rows = team.project_history(self.journal, self.thread)
+        posts = [record for _, record in list(rows.values())[1:]]
+        for host, expected in {"codex": ["several", "person"],
+                               "claude": ["several", "short-alias", "broadcast", "person"],
+                               "agy": ["short-alias", "long-alias", "broadcast", "person"]}.items():
+            with self.subTest(host=host):
+                body, token = team.notices(posts, self.ids[host], host)
+                self.assertEqual([part.split()[0] for part in body.split("\n\n")], expected)
+                self.assertEqual(token, expected[-1])
+
+    def test_addressed_wake_preserves_pending_cursor_and_catch_up(self):
+        session = self.ids["codex"]
+        member = team.roster_dir(self.thread) / "codex" / session
+        for n in range(17):  # enough excluded posts to require advancing to another scan batch
+            self.post(f"muted-{n}", "agy")
+        self.post("actionable", "claude", body="To: Codex\nPlease review.")
+        self.post("muted-after", "agy")
+        batch = team.wait_batch(member)
+        self.assertEqual(batch["token"], "actionable")
+        self.assertNotIn("muted-", batch["text"])
+        self.join("codex")
+        self.assertEqual(team.wait_batch(member), batch)
+        team.acknowledge(member, batch["token"])
+        self.post("broadcast", "agy", body="To: all\nA new update.")
+        self.assertEqual(team.wait_batch(member)["token"], "broadcast")
+        with patch.object(team, "journal_for", return_value=self.journal):
+            output = self.cli("catch-up", "--host", "codex", "--session", session, "--json")
+        self.assertEqual([json.loads(line)["message"]["id"] for line in output.splitlines()],
+                         [self.thread, *(f"muted-{n}" for n in range(17)), "actionable", "muted-after", "broadcast"])
+
+    def test_notice_marks_truncated_previews_and_attachments(self):
+        record = {"id": "long", "author": {"kind": "person"}, "body": "x" * 901,
+                  "attachments": [{"name": "report.md"}]}
+        body, token = team.notices([record], self.ids["codex"], "codex")
+        self.assertEqual(body, "long from person (person): " + "x" * 900 + "\n[truncated]\n[attachments]")
+        self.assertEqual(token, "long")
+
+    def test_idle_watcher_saves_cursor_for_unaddressed_posts(self):
+        member = team.roster_dir(self.thread) / "codex" / self.ids["codex"]
+        self.post("muted", "claude", body="To: agy")
+        with contextlib.closing(team.select.kqueue()) as queue:
+            watcher = Mock()
+
+            def control(changes, max_events, timeout):
+                if changes is not None:
+                    return queue.control(changes, max_events, timeout)
+                self.assertIn("muted", json.loads((member / "cursor.json").read_text())["seen"])
+                self.assertEqual(watcher.control.call_count, 2)
+                self.post("after-wait", "agy", body="To: all")
+                events = queue.control(None, max_events, 1)
+                self.assertTrue(events)
+                return events
+
+            watcher.control.side_effect = control
+            with patch.object(team.select, "kqueue", return_value=watcher):
+                self.assertEqual(team.wait_batch(member)["token"], "after-wait")
 
     def test_partial_append(self):
         state = {"offset": 0, "seen": []}
@@ -144,10 +213,18 @@ class SharedThreadTest(unittest.TestCase):
 
     def test_cli_fallback_self_post(self):
         session = self.ids["agy"]
-        record = {"id": "msg_anon", "body": "hello", "author": {"kind": "agent", "session": None},
+        record = {"id": "msg_anon", "body": "To: all\nhello", "author": {"kind": "agent", "session": None},
                   "idempotency_key": f"team/{session}/retry-key"}
-        self.assertEqual(team.notices([record], session), "")
-        self.assertIn("msg_anon", team.notices([record], self.ids["claude"]))
+        self.assertEqual(team.notices([record], session, "agy"), ("", None))
+        self.assertEqual(team.notices([record], self.ids["claude"], "claude")[1], "msg_anon")
+
+    def test_cli_fallback_keeps_address_on_first_line(self):
+        body = "To: Claude Code\n\nPlease review."
+        with patch.object(sys, "stdin", io.StringIO(body)), patch.object(subprocess, "run") as send:
+            self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "addressed")
+        payload = json.loads(send.call_args.kwargs["input"])
+        self.assertEqual(payload["body"], "To: Claude Code\n**agy:**\n\nPlease review.")
+        self.assertEqual(payload["idempotency_key"], f"team/{self.ids['agy']}/addressed")
 
     def test_installed_plugin_discovers_only_joined_threads_for_this_session(self):
         session = self.ids["claude"]

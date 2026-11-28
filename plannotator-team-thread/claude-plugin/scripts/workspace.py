@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Open interactive agent panes for an existing Plannotator Inbox thread."""
+
+import argparse
+from base64 import b64encode
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+from uuid import UUID
+
+import team
+from native_session import launch_directory
+from session_live import is_session_live
+
+
+ITERM = '''
+on run launchArgs
+    tell application id "com.googlecode.iterm2"
+        activate
+        set paneLayout to item 1 of launchArgs
+        set agentWindow to (create window with default profile command (item 2 of launchArgs))
+        set agentPane to current session of agentWindow
+        repeat with i from 3 to (count of launchArgs)
+            set agentCommand to item i of launchArgs
+            if paneLayout is "tabs" then
+                tell agentWindow to create tab with default profile command agentCommand
+            else if i = 3 then
+                set agentPane to (split vertically with default profile of agentPane command agentCommand)
+            else
+                set agentPane to (split horizontally with default profile of agentPane command agentCommand)
+            end if
+        end repeat
+        return id of agentWindow
+    end tell
+end run
+'''
+
+
+def host_options(entries):
+    result = {}
+    for entry in entries:
+        host, sep, value = entry.partition("=")
+        if not sep or host not in team.HOSTS or not value or host in result:
+            raise ValueError(f"Expected one HOST=VALUE per host, got {entry!r}")
+        result[host] = value
+    return result
+
+
+def selected_members(args, project_path):
+    sessions = {host: str(UUID(value)) for host, value in host_options(args.session).items()}
+    project = project_path.resolve(strict=True)
+    rows = team.project_history(team.journal_for(project))
+    thread = args.thread
+    if thread not in rows or rows[thread][1]["thread_id"] != thread:
+        matches = [record["id"] for _, record in rows.values()
+                   if record["id"] == record["thread_id"] and
+                   (record.get("thread_name") or record.get("subject")) == thread]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one Inbox thread matching {thread!r} in {project}; matches: {matches}")
+        thread = matches[0]
+    record = rows[thread][1]
+    title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
+    registered = {host: {} for host in team.HOSTS}
+    for file in sorted(team.roster_dir(thread).glob("*/*/registration.json")):
+        registration = json.loads(file.read_text())
+        registered[registration["host"]][registration["session"]] = registration
+
+    hosts = list(dict.fromkeys(args.host))
+    if not hosts and args.action != "start":
+        hosts = list(sessions) or [host for host in team.HOSTS if registered[host]]
+    if not hosts:
+        raise ValueError("Select at least one --host to start, or join a session before resuming or pausing")
+    if sessions.keys() - set(hosts):
+        raise ValueError("A --session was supplied for a host outside the selection")
+    members = {}
+    for host in hosts:
+        sid = sessions.get(host)
+        candidates = registered[host]
+        if args.action == "start":
+            if sid is not None:
+                raise ValueError("--session applies only to resume or pause")
+            members[host] = None
+        else:
+            if sid is None and len(candidates) == 1:
+                sid = next(iter(candidates))
+            if sid not in candidates:
+                raise ValueError(f"Choose a registered {host} --session {host}=UUID from {list(candidates)}")
+            members[host] = candidates[sid]
+    return thread, title, members
+
+
+def launch_plan(args):
+    local_directory = Path.cwd()
+    shell_pwd = Path(os.environ.get("PWD") or local_directory)
+    if shell_pwd.is_absolute() and shell_pwd.resolve() == local_directory:
+        local_directory = shell_pwd
+    project_path = (args.project or local_directory).expanduser().absolute()
+    thread, title, members = selected_members(args, project_path)
+    directories = host_options(args.cwd)
+    if directories.keys() - members.keys():
+        raise ValueError("A --cwd was supplied for a host outside the launch")
+    panes = []
+    for host, registration in members.items():
+        sid = registration["session"] if registration else None
+        if registration and not args.dry_run and is_session_live(registration):
+            print(f"{host} {sid} is already active. Close it before resuming.", file=sys.stderr)
+            continue
+        cwd = directories.get(host)
+        if cwd:
+            directory = Path(cwd).expanduser().absolute()
+        else:
+            directory = launch_directory(registration) if registration else local_directory
+        if directory is None or not directory.is_dir():
+            raise ValueError(f"No existing launch directory for {host}. Supply --cwd {host}=DIR.")
+        exe = shutil.which(host)
+        if exe is None:
+            raise ValueError(f"Install {host} or add it to PATH")
+        name = f"{title} ({host})"
+        command = [str(Path(exe).absolute())]
+        if host == "codex":
+            if sid:
+                command.append("resume")
+            command.extend(["--sandbox", "danger-full-access", "--ask-for-approval", "never"])
+        else:
+            command.append("--dangerously-skip-permissions")
+            if host == "claude":
+                command.extend(["--name", title])
+        if sid:
+            if host != "codex":
+                command.append("--resume" if host == "claude" else "--conversation")
+            command.append(sid)
+            if not (team.roster_dir(thread) / host / sid / "enabled").exists():
+                if host == "agy":
+                    command.append("--prompt-interactive")
+                project_arg = shlex.quote(str(project_path))
+                command.append(f"Use plannotator-team-thread to rejoin Inbox thread {thread} in {project_arg}. "
+                               "Restore this session's subscription and catch up from its saved cursor.")
+        else:
+            if host == "codex":
+                command.extend(["--config", 'model_reasoning_effort="medium"'])
+            elif host == "claude":
+                command.extend(["--model", "sonnet", "--effort", "medium"])
+            else:
+                command.extend(["--effort", "medium", "--prompt-interactive"])
+            project_arg = shlex.quote(str(project_path))
+            command.append(f"Use plannotator-team-thread to join Inbox thread {thread} in {project_arg}. "
+                           "Register this session, subscribe, and post a hello. "
+                           f"The Inbox thread name is {title}. Use that name for this session if supported.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for arg in [name, str(directory), *command] for ch in arg):
+            raise ValueError("Launch directories and arguments must contain no terminal control characters")
+        panes.append((name, f"cd -- {shlex.quote(str(directory))} && {shlex.join(command)}"))
+    return panes
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("start", "resume", "pause"))
+    parser.add_argument("thread", help="Inbox thread ID or exact name in the Inbox project")
+    parser.add_argument("--project", type=Path, help="Inbox project directory, defaults to the current directory")
+    parser.add_argument("--host", choices=team.HOSTS, action="append", default=[], help="Repeat to select multiple hosts")
+    parser.add_argument("--session", action="append", default=[], metavar="HOST=UUID", help="Choose among multiple registered sessions")
+    parser.add_argument("--cwd", action="append", default=[], metavar="HOST=DIR", help="Override this host's launch directory")
+    parser.add_argument("--layout", choices=("split", "tabs"), default="split", help="Arrange the iTerm2 window as split panes or tabs")
+    parser.add_argument("--dry-run", action="store_true", help="Print the agent commands without opening iTerm2")
+    args = parser.parse_args()
+    try:
+        if args.action == "pause":
+            if args.cwd:
+                parser.error("--cwd applies only to start or resume")
+            thread, _, members = selected_members(args, (args.project or Path.cwd()).expanduser())
+            for host, registration in members.items():
+                command = [sys.executable, "-B", team.__file__, "stop", thread,
+                           "--host", host, "--session", registration["session"]]
+                if args.dry_run:
+                    print(shlex.join(command))
+                else:
+                    subprocess.run(command, check=True)
+                    print(f"Paused {host} Inbox notifications. Quit its terminal session when ready.")
+            return
+        panes = launch_plan(args)
+        if args.dry_run:
+            for name, command in panes:
+                print(f"{name}\n  {command}")
+        elif panes:
+            # OSC 1 supplies the pane name as literal text. Profiles decide how to display it.
+            # Pass the script through iTerm's command parser without a second round of quoting.
+            bootstrap = 'eval "$(printf %s "$1" | /usr/bin/base64 -D)"'
+            on_error = "rc=$?; printf '\\nAgent exited with code %s.\\n' \"$rc\"; exec /bin/zsh -il"
+            commands = []
+            for name, command in panes:
+                script = f"printf '\\033]1;%s\\007' {shlex.quote(name)} && {command} || {{ {on_error}; }}"
+                encoded = b64encode(script.encode()).decode()
+                commands.append(shlex.join(["/bin/zsh", "-lc", bootstrap, "team-workspace", encoded]))
+            subprocess.run(["/usr/bin/osascript", "-e", ITERM, args.layout, *commands], check=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"{exc}\n")
+
+
+if __name__ == "__main__":
+    main()

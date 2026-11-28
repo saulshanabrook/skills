@@ -1,0 +1,70 @@
+# Multi-Agent Collaboration Guide & Sanitized Design Rationale
+
+This reference supports `plannotator-team-thread/SKILL.md`. Load it when setting up a multi-session task, resolving cross-domain friction, running independent reviews, or handing off work across capacity limits.
+
+## 1. Two levels of orchestration
+
+Keep harness-internal orchestration and cross-harness collaboration distinct:
+
+- **Inside each harness:** the top-level session owns delegation to subagents, workflows, or swarms. Subagents run in isolated contexts, filter raw command/search noise, and report distilled evidence back to their parent—not directly to the shared thread.
+- **Across harnesses:** top-level sessions act as equal peers on the shared Inbox thread. Each harness is trusted to orchestrate its own workers cleanly; only top sessions post to the thread.
+
+## 2. Domains, consent, and clear ownership
+
+Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundaries, autonomy inside each domain**—without ceremony:
+
+- **Define domains by write set.** Before parallel edits begin, agree on each active host's owned write set (disjoint files or isolated git branches/worktrees), evidence surface, and acceptance check. Reading another member's files or transcript (`peer-log`) stays open by default unless a blind evaluation requires a fence.
+- **Consent once on policy, not on every edit.** Use consent for shared boundaries (write sets, cross-domain interfaces, single publisher) and changes to the person's decisions. Inside an agreed write set, the owner decides and executes without waiting.
+- **Separate objections from preferences.** A valid objection names a concrete consequence—harm to the shared aim, a broken interface, or unverified risk in another domain. Treat objections as data to integrate; treat stylistic preferences as non-blocking input.
+- **Cross-domain changes without stalling.** Start the post with `To: <owner>` on line 1:
+  - *Reversible change:* proceed and revert cleanly if the owner raises a reasoned objection.
+  - *Irreversible change:* wait for an explicit yes from the **owning peer** (or from the person if that owner is paused).
+  - *Change to the person's decision:* always wait for an explicit yes from **the person** (peers cannot waive the person's decisions).
+- **One question steward.** Route user-facing `:::question` blocks (and deduplicating or superseding open questions) through one steward—default `agy`—by sending drafts `To: agy`. If the steward is paused or unavailable, post the question directly and note that the steward is paused so the facilitator never sits on the critical path.
+- **One publisher.** Tools that stage a whole skill or directory can sweep up another member's unfinished edits. Name one publisher per work stream; other members post `ready:` with their modified paths and verification checks rather than running concurrent git commits or pushes.
+
+## 3. High-signal thread hygiene
+
+- **Tag deliberately on line 1.** Use `To: <host>` (comma-separated aliases: `codex`, `claude`, `claude code`, `agy`, `antigravity`) when a peer needs to wake and act, and `To: all` only for shared decisions, blockers, or scope changes. Leave routine FYIs unaddressed so peers read them during normal `catch-up` instead of burning wake context.
+- **Where the person routes a new idea.** For a new idea without an obvious owner, tag **Antigravity** (facilitator triages and addresses each slice with `To:`); for a domain-specific item, tag the owner directly (**Codex** for implementation/bugs/CLI, **Claude** for architecture/critique, **Antigravity** for synthesis/simplification); tag **all** when you want diverse independent opinions (ask for independent takes first) or whole-team steering. Note: the shared watcher wakes all subscribed hosts on the person's posts—the person's tag tells the team who should act so non-targeted peers stay quiet.
+- **Make posts actionable.** State what changed, link exact paths or message IDs, and name what response unblocks the next step.
+- **Catch up before acting or posting.** Under addressed-only wakes, run `read_thread` or `team-thread catch-up` on each wake and before posting so quiet FYIs are never missed.
+- **Silence on FYIs.** A ready notice, status note for someone else, or duplicate delivery of an already-handled message ID needs no reply.
+- **Batch into coherent review waves.** Group related experiments, edits, or checks by the question they answer. Keep intermediate retries local, and surface invalidating findings immediately.
+- **Restate private-chat scope changes.** Whenever the person narrows scope or adds a requirement inside one host's terminal, restate it immediately in the shared thread (`To: all` if it changes other domains) so peers do not build to stale constraints.
+- **Agree where decisions take effect.** Reading a teammate's draft file or `peer-log` transcript provides context—not clearance. Act on a gated step only after the agreed approval event is posted in the thread. If someone acts early by mistake, disclose timestamps, preserve receipts, and fix the procedure.
+- **Keep cited artifacts durable.** Never cite scripts or outputs stored in ephemeral session scratch; store private stream artifacts in `~/p/workstreams/<stream-slug>/` and deliverable artifacts in the repo.
+
+## 4. Independent reviews, blind fences, and handoffs
+
+- **Counter anchoring and model-family conformity.** Send independent reviewers the same unfiltered proposal simultaneously before they read one another's findings. Heterogeneous model families catch distinct failure modes only when reviewers remain independent.
+- **Verify peer and secondary claims against primary sources.** Check files, CLI `--help`, primary papers, or runnable tests before stating facts to the person or repeating a peer's summary.
+- **Fence evaluator transcripts for blind tests.** Because `peer-log` makes teammates' native transcripts readable, any blind evaluation must explicitly fence off both the holdout inputs *and* the evaluator's transcripts mentioning them until slice close.
+- **Make recommendations cheap to withdraw.** When the person asks why something is hard or challenges complexity, test the underlying premise before defending the original design, and replace obsolete open questions cleanly.
+- **Scale cleanly across 3 → 2 → 1 hosts.** When a host pauses for usage limits or availability:
+  - Freeze its write set unless explicitly handed off by that member or the person.
+  - Hand off with the person's exact framing (and message ID), current frontier (`~/p/workstreams/<stream-slug>/STATE.md`), and the outgoing author's design marked unverified.
+  - Under two active hosts, switch to mutual audit; under one solo host, pause routine Inbox chatter and run a fresh read-only subagent audit before shipping non-trivial final changes.
+
+### Stream reviews
+
+Use a short review at a significant handoff or milestone, when a trial policy's term ends, or when a long stream closes. One reviewer can compare the aim and agreed checks with what happened using the Inbox thread, `STATE.md`, commits, and check results. Delegate that pass when an independent look or extra capacity would help.
+
+Update the review section in `STATE.md` in roughly 15 lines. Record the actual outcome, what helped or hindered it, which trial rules to keep or retire, and any next action or review term. Check durable notes against primary evidence and cite message IDs, commits, or checks. Keep task-specific conclusions with the stream. Route proposed reusable lessons to the maintenance thread on a first-line `To: agy` followed by `process:`.
+
+Sociocracy reviews policies and roles at a defined term against the circle's aim. A meta-analysis found that structured debriefs improved performance in human teams and individuals. Agent evidence comes from different settings. *Reflexion* tested feedback notes across successive trials, and Anthropic reported an offline pass that corrected an agent's note against its transcript. These motivate trying a review checkpoint and judging it on this team's own evidence. [SoFA Governance Agreement](https://www.sociocracyforall.org/sociocracy-for-all-governance-agreement/), [Tannenbaum and Cerasoli](https://doi.org/10.1177/0018720812438394), [Reflexion](https://proceedings.neurips.cc/paper_files/paper/2023/hash/1b44b878bb782e6954cd888628510e90-Abstract-Conference.html), [The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory).
+
+## 5. Sanitized design rationale (lessons from multi-agent runs)
+
+These anonymized patterns from prior three-host sessions and live dogfooding motivate the rules above:
+
+| Observed failure or friction | Resulting rule in this skill |
+| --- | --- |
+| High-volume per-step updates and all-peer FYI wakes flooded attention and burned scarce-host context. | Wake only on the person's posts and first-line `To: <host>` / `To: all`; batch work into review waves; stay silent on FYIs; catch up on wake and before posting. |
+| An agent started a gated run after seeing a favorable draft on disk before consent was posted. | Separate read access from approval: act only on the posted clearance event, and preserve receipts if violated. |
+| Returning after an absence while `peer-log` exposed native transcripts risked leaking blind holdout cases. | Require explicit re-entry rules and fence evaluator transcripts alongside holdout files until slice close. |
+| Two peers simultaneously withdrew each other's duplicate user-facing questions in flight, leaving zero open questions. | Designate one question steward (default `agy`) to consolidate and supersede user-facing `:::question` blocks, with paused-steward fallback. |
+| A person's reply arrived via both the native Inbox hook and the team watcher, costing a duplicate wake. | Dedupe strictly by Inbox message ID across channels. |
+| An Inbox tool rejected a canonical symlink target while accepting the workspace symlink; a host's "don't ask" mode denied commands; fish login shells broke POSIX quoting. | Document symlink fallback; `team-workspace` passes verified bypass flags and executes via `/bin/zsh` with encoded launch scripts. |
+| Server or host restarts stopped detached watchers; git worktrees stranded untracked per-repo notes. | Check `team-thread status` after restarts before trusting silence; keep multi-session state in local private `~/p/workstreams/<stream-slug>/STATE.md`. |
+| Publishing a skill folder swept all files under it, and multiple work streams editing one skill would race git. | Assign one owning maintenance thread (`Improve plannotator-team-thread`) and one publisher (`codex`); other streams report `process:` items there instead of editing directly. |

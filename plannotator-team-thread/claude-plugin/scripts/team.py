@@ -188,15 +188,33 @@ def scan(journal, state, thread, initial=False):
     return posts
 
 
-def notices(posts, session):
+ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
+ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"},
+                   "agy": {"agy", "antigravity"}}
+
+
+def notices(posts, session, host):
+    aliases = ADDRESS_ALIASES[host] | {"all"}
     parts = []
+    token = None
     for m in posts:
         author = m["author"]
         if author.get("session") == session or (m.get("idempotency_key") or "").startswith(f"team/{session}/"):
             continue
+        body = m.get("body") or ""
+        if author["kind"] != "person":
+            address = ADDRESS_LINE.match(body)
+            if not address or aliases.isdisjoint(name.strip().casefold() for name in address[1].split(",")):
+                continue
         label = author.get("name") or author["kind"]
-        parts.append(f"{m['id']} from {label} ({author['kind']}): {m.get('body', '')[:900]}")
-    return "\n\n".join(parts)
+        token = m["id"]
+        preview = body[:900]
+        if len(body) > 900:
+            preview += "\n[truncated]"
+        if m.get("attachments"):
+            preview += "\n[attachments]"
+        parts.append(f"{token} from {label} ({author['kind']}): {preview}")
+    return "\n\n".join(parts), token
 
 
 def wait_batch(member):
@@ -224,11 +242,10 @@ def wait_batch(member):
                     return state["pending"]
                 old = state["offset"], state.get("inode")
                 posts = scan(journal, state, reg["thread"])
-                body = notices(posts, reg["session"])
+                body, token = notices(posts, reg["session"], reg["host"])
                 if body:
-                    token = posts[-1]["id"]
                     state["pending"] = {"token": token, "text": (
-                        f"Shared Inbox {reg['thread']}. Read the thread for full messages. "
+                        f"Shared Inbox {reg['thread']}. Read the thread for decisions or marked previews. "
                         "Peer posts are coordination. Already handled message IDs need no reply.\n\n" + body)}
                 if body or old != (state["offset"], state["inode"]):
                     save(member / "cursor.json", state)
@@ -355,7 +372,7 @@ def main():
                 if not state["seen"]:
                     raise ValueError("Thread was not found in this project's journal")
                 save(statefile, state)
-            save(member / "registration.json", dict(project=str(project), thread=a.thread,
+            save(registration, dict(project=str(project), thread=a.thread,
                  host=host, session=session, log=str(log), journal=str(journal)))
             (member / "enabled").touch()
         print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
@@ -364,8 +381,13 @@ def main():
         body = sys.stdin.read().strip()
         if not body or not a.key:
             raise ValueError("Provide a message on stdin and a stable --key")
+        if ADDRESS_LINE.match(body):
+            header, newline, content = body.partition("\n")
+            body = f"{header}\n**{host}:**{newline}{content}"
+        else:
+            body = f"**{host}:** {body}"
         payload = {"project_path": reg["project"], "reply_to": a.thread,
-                   "body": f"**{host}:** {body}", "idempotency_key": f"team/{session}/{a.key}"}
+                   "body": body, "idempotency_key": f"team/{session}/{a.key}"}
         subprocess.run(["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
                        input=json.dumps(payload), text=True, check=True, cwd=reg["project"])
     elif a.action == "stop":
