@@ -36,7 +36,7 @@ Common circles:
 
 Do not spawn agents for immediate critical-path work, generic "review everything" passes, or coordinator decision avoidance.
 
-Use `reasoning_effort: "ultra"` for `default`, `explorer`, and `worker` agents when the tool supports it. If the selected model does not support `ultra`, use its highest supported reasoning effort. If a full-history fork requires inherited fields to be omitted, rely on the parent session's `ultra` effort.
+Match subagent model and reasoning effort to the brief. Use lower effort for bounded discovery and mechanical checks, medium for ordinary implementation, and high or maximum supported effort for difficult design, debugging, or consequential review. Follow explicit user settings and account for inherited model and effort on full-history forks.
 
 ## Agent Brief
 
