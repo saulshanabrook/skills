@@ -30,14 +30,15 @@ Decisions, questions, and addressed peer coordination (`To: agy, codex`) flow th
 
 Install Plannotator, iTerm2, and the agent CLIs you plan to use, and make sure `~/.local/bin` is on your `PATH`.
 
-1. **Install the skill** using the repository's linked-checkout installer (links into `~/.agents/skills/plannotator-workstreams`; pass `--dest PATH` for another agent skill directory):
+1. **Install only this skill.** With Node.js and npm available, use the [Skills CLI](https://github.com/vercel-labs/skills) to install the skill and its bundled scripts and plugin files in your user skill directory.
    ```sh
-   git clone --recurse-submodules https://github.com/saulshanabrook/skills.git ~/p/skills
-   python3 ~/p/skills/scripts/skills.py install plannotator-workstreams
+   npx skills add saulshanabrook/skills --skill plannotator-workstreams -g
    ```
+   *(Prefer a live git checkout instead? Clone `https://github.com/saulshanabrook/skills.git` and symlink just `plannotator-workstreams/` into `~/.agents/skills/plannotator-workstreams`.)*
 2. **Symlink the CLI commands** into `~/.local/bin` from the installed skill directory (must be symlinks, not copies, so sibling imports resolve):
    ```sh
    SKILL_DIR="$HOME/.agents/skills/plannotator-workstreams"
+   chmod +x "$SKILL_DIR/claude-plugin/scripts/team.py" "$SKILL_DIR/claude-plugin/scripts/workspace.py"
    mkdir -p "$HOME/.local/bin"
    ln -sf "$SKILL_DIR/claude-plugin/scripts/team.py" "$HOME/.local/bin/workstream-thread"
    ln -sf "$SKILL_DIR/claude-plugin/scripts/workspace.py" "$HOME/.local/bin/workstream"
