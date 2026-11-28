@@ -34,11 +34,15 @@ def lock(path, blocking=True):
         yield
 
 
+def workstreams_state_dir():
+    base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return base / "plannotator-workstreams"
+
+
 def roster_dir(thread):
     if not re.fullmatch(r"msg_[A-Za-z0-9]+", thread):
         raise ValueError("Supply the Inbox thread ID returned by send_message or read_thread")
-    base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-    return base / "plannotator-workstreams" / thread
+    return workstreams_state_dir() / thread
 
 
 def journal_for(project):
@@ -93,8 +97,7 @@ def history_command(args):
             raise ValueError("Supply --host for a personal reading bookmark")
         sid = str(UUID(args.session or os.environ.get(HOSTS[args.host]) or ""))
         scope = json.dumps([str(args.project.resolve()), args.thread, args.host, sid])
-        base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-        folder = base / "plannotator-workstreams" / "bookmarks"
+        folder = workstreams_state_dir() / "bookmarks"
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         bookmark = folder / (hashlib.sha256(scope.encode()).hexdigest() + ".json")
     else:
@@ -362,8 +365,7 @@ def main():
         if not a.host:
             p.error("Supply --host")
         session = str(UUID(a.session or os.environ.get(HOSTS[a.host]) or ""))
-        base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-        enabled = (base / "plannotator-workstreams").glob(f"msg_*/{a.host}/{session}/enabled")
+        enabled = workstreams_state_dir().glob(f"msg_*/{a.host}/{session}/enabled")
         print(json.dumps(sorted(path.parents[2].name for path in enabled)))
         return
     if not a.thread:

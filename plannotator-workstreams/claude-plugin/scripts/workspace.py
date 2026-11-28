@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open interactive agent panes for an existing Plannotator Inbox thread."""
+"""List Plannotator workstreams or open agent panes for an Inbox thread."""
 
 import argparse
 from base64 import b64encode
@@ -156,18 +156,60 @@ def launch_plan(args):
     return panes
 
 
+def list_workstreams(project):
+    project = project.expanduser().resolve() if project else None
+    histories = {}
+    streams = {}
+    for path in team.workstreams_state_dir().glob("msg_*/*/*/registration.json"):
+        registration = json.loads(path.read_text())
+        root = Path(registration["project"])
+        if project is not None and root.resolve() != project:
+            continue
+        thread = registration["thread"]
+        entry = streams.setdefault((str(root), thread), (registration["journal"], {}))
+        hosts = entry[1]
+        host = registration["host"]
+        hosts[host] = hosts.get(host, False) or (path.parent / "enabled").is_file()
+
+    rows = []
+    for (root, thread), (journal, hosts) in streams.items():
+        if journal not in histories:
+            try:
+                histories[journal] = team.project_history(Path(journal))
+            except FileNotFoundError:
+                histories[journal] = {}
+        _, record = histories[journal].get(thread, (None, {}))
+        title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
+        joined = ", ".join(host if enabled else f"{host} (paused)" for host, enabled in sorted(hosts.items()))
+        rows.append((title, root, joined, thread))
+    if not rows:
+        print("No registered workstreams." if project is None else f"No registered workstreams in {project}.")
+        return
+    table = [("WORKSTREAM", "INBOX PROJECT", "JOINED HOSTS", "THREAD ID"), *sorted(rows)]
+    widths = [max(map(len, column)) for column in zip(*table)]
+    for row in table:
+        print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("start", "resume", "pause"))
-    parser.add_argument("thread", help="Inbox thread ID or exact name in the Inbox project")
-    parser.add_argument("--project", type=Path, help="Inbox project directory, defaults to the current directory")
+    parser.add_argument("action", choices=("list", "start", "resume", "pause"))
+    parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name (required except for list)")
+    parser.add_argument("--project", type=Path, help="Inbox project directory (all projects for list, current directory otherwise)")
     parser.add_argument("--host", choices=team.HOSTS, action="append", default=[], help="Repeat to select multiple hosts")
     parser.add_argument("--session", action="append", default=[], metavar="HOST=UUID", help="Choose among multiple registered sessions")
     parser.add_argument("--cwd", action="append", default=[], metavar="HOST=DIR", help="Override this host's launch directory")
-    parser.add_argument("--layout", choices=("split", "tabs"), default="split", help="Arrange the iTerm2 window as split panes or tabs")
+    parser.add_argument("--layout", choices=("split", "tabs"), help="Arrange the iTerm2 window (defaults to split panes)")
     parser.add_argument("--dry-run", action="store_true", help="Print the agent commands without opening iTerm2")
     args = parser.parse_args()
     try:
+        if args.action == "list":
+            if args.thread or args.host or args.session or args.cwd or args.layout or args.dry_run:
+                parser.error("list accepts only --project DIR")
+            list_workstreams(args.project)
+            return
+        if not args.thread:
+            parser.error(f"{args.action} requires a thread name or ID")
         if args.action == "pause":
             if args.cwd:
                 parser.error("--cwd applies only to start or resume")
@@ -195,7 +237,7 @@ def main():
                 script = f"printf '\\033]1;%s\\007' {shlex.quote(name)} && {command} || {{ {on_error}; }}"
                 encoded = b64encode(script.encode()).decode()
                 commands.append(shlex.join(["/bin/zsh", "-lc", bootstrap, "workstream", encoded]))
-            subprocess.run(["/usr/bin/osascript", "-e", ITERM, args.layout, *commands], check=True)
+            subprocess.run(["/usr/bin/osascript", "-e", ITERM, args.layout or "split", *commands], check=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"{exc}\n")
 

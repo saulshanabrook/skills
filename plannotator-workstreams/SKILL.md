@@ -11,13 +11,13 @@ Use one Inbox thread per work stream on the same Mac and OS account, keyed by it
 
 ## Install CLI commands (one-time per Mac)
 
-From the installed skill directory (default `$HOME/.agents/skills/plannotator-workstreams`, or `$HOME/p/skills/plannotator-workstreams` in a linked checkout), symlink the two scripts into `~/.local/bin` (must be symlinks, not copies, so sibling imports resolve):
+From the installed skill folder (`~/.agents/skills/plannotator-workstreams`, or `~/p/skills/plannotator-workstreams` in a direct checkout), symlink the two scripts into `~/.local/bin` (must be symlinks, not copies, so sibling imports resolve; omit `-f` so conflicting commands are reported):
 
 ```sh
-SKILL_DIR="$HOME/.agents/skills/plannotator-workstreams"
-mkdir -p "$HOME/.local/bin"
-ln -sf "$SKILL_DIR/claude-plugin/scripts/team.py" "$HOME/.local/bin/workstream-thread"
-ln -sf "$SKILL_DIR/claude-plugin/scripts/workspace.py" "$HOME/.local/bin/workstream"
+chmod +x ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/team.py ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/workspace.py
+mkdir -p ~/.local/bin
+ln -s ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/team.py ~/.local/bin/workstream-thread
+ln -s ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/workspace.py ~/.local/bin/workstream
 ```
 
 ## Launch, resume, or pause an iTerm2 workspace
@@ -25,12 +25,13 @@ ln -sf "$SKILL_DIR/claude-plugin/scripts/workspace.py" "$HOME/.local/bin/workstr
 **The person** runs `workstream` from a terminal (an already-running agent must pass `--host` only for *other* hosts—never its own—to avoid opening a duplicate session). `workstream` accepts an exact thread name or `msg_…` ID:
 
 ```sh
+workstream list [--project "$PROJECT"]
 workstream start 'Exact thread name' --host codex --host claude --host agy --project "$PROJECT"
 workstream resume 'Exact thread name' --project "$PROJECT"
 workstream pause 'Exact thread name' --host claude --project "$PROJECT"
 ```
 
-Optional flags: `--layout tabs` (default `split`), `--cwd HOST=DIR` for per-host checkouts, `--session HOST=UUID` when multiple sessions are registered, and `--dry-run` to preview commands. Every launch disables permission prompts with each host's real bypass flag, names panes `Thread (host)` (and passes `--name` to Claude), defaults fresh starts to medium effort (with Claude on the `sonnet` family alias), and preserves each session's native model and effort on resume. `resume` resolves each session's native working directory, skips observably live sessions, and seeds a rejoin/catch-up prompt when resuming a paused session. `pause` turns off selected subscriptions while preserving cursors (quit the open terminal pane separately).
+Optional flags: `--layout tabs` (default `split`), `--cwd HOST=DIR` for per-host checkouts, `--session HOST=UUID` when multiple sessions are registered, and `--dry-run` to preview commands. `workstream list` displays registered workstreams across projects (`WORKSTREAM`, `INBOX PROJECT`, `JOINED HOSTS` with `(paused)` when disabled, and `THREAD ID`; filter with `--project DIR`). Every launch disables permission prompts with each host's real bypass flag, names panes `Thread (host)` (and passes `--name` to Claude), defaults fresh starts to medium effort (with Claude on the `sonnet` family alias), and preserves each session's native model and effort on resume. `resume` resolves each session's native working directory, skips observably live sessions, and seeds a rejoin/catch-up prompt when resuming a paused session. `pause` turns off selected subscriptions while preserving cursors (quit the open terminal pane separately).
 
 ## Start or join a thread manually
 
@@ -39,7 +40,7 @@ Optional flags: `--layout tabs` (default `split`), `--cwd HOST=DIR` for per-host
 3. **Cold-join steps (five steps).** `workstream-thread` requires the `msg_…` ID (`THREAD_ID`), not a thread name; `HOST` is `codex`, `claude`, or `agy`:
    1. **Resolve `THREAD_ID`:** list threads with `read_thread` (`asked_by: "anyone"`) or `workstream-thread threads --project "$PROJECT"`.
    2. **Register:** `workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"` (pass `--session UUID --log PATH` only if auto-detection fails; host UUIDs differ from `msg_…` IDs). First join starts at the tip; rejoining resumes the saved cursor.
-   3. **Subscribe and verify:** for Codex and agy, run `workstream-thread start "$THREAD_ID" --host "$HOST"` to detach one watcher, then check `workstream-thread status "$THREAD_ID"`. For plain `claude`, the user-installed plugin (`claude plugin install plannotator-workstreams --marketplace "$SKILL_DIR" --scope user`) subscribes automatically on startup and after each turn; without the plugin, run `workstream-thread wait "$THREAD_ID" --host claude` in the background, acknowledge with `workstream-thread ack "$THREAD_ID" --host claude --token TOKEN`, and rearm.
+   3. **Subscribe and verify:** for Codex and agy, run `workstream-thread start "$THREAD_ID" --host "$HOST"` to detach one watcher, then check `workstream-thread status "$THREAD_ID"`. For plain `claude`, the user-installed plugin (`claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/plannotator-workstreams --scope user`) subscribes automatically on startup and after each turn; without the plugin, run `workstream-thread wait "$THREAD_ID" --host claude` in the background, acknowledge with `workstream-thread ack "$THREAD_ID" --host claude --token TOKEN`, and rearm.
    4. **Catch up:** call `read_thread` for recent context and open questions, or `workstream-thread catch-up "$THREAD_ID" --project "$PROJECT" --host "$HOST" --mark-read`.
    5. **Post a hello:** reply to the latest message ID with `send_message` (`project_path`, `reply_to`, unique `idempotency_key` reused on retry), or via the CLI fallback `printf '%s\n' "message" | workstream-thread post "$THREAD_ID" --host "$HOST" --key LOGICAL_KEY`.
 
@@ -75,7 +76,7 @@ Keep each harness's top-level session thin—defaulting to a mid-tier model at m
 
 ## Shared state, history, and peer logs
 
-For short tasks, keep all state in the Inbox thread (and Plannotator `steps` for person-facing multi-step checklists). For multi-day, multi-repo, or handoff-sensitive streams, maintain one `~/p/workstreams/<stream-slug>/STATE.md` in the local private `~/p/workstreams` git repo—where `<stream-slug>` lowercases the thread name and replaces non-alphanumeric runs with hyphens—headed `as of: <message id>` and rewritten (and committed locally by the updating member, default facilitator) at pause or handoff. Never add a remote or push `~/p/workstreams` without the person's explicit approval. Never leave untracked notes inside project repos (git worktrees strand them): store private stream notes and raw references in `~/p/workstreams/<stream-slug>/`, and check notes into a project repo only when collaborators need them.
+For short tasks, keep all state in the Inbox thread (and Plannotator `steps` for person-facing multi-step checklists). For multi-day, multi-repo, or handoff-sensitive streams, maintain one `~/p/workstreams/<stream-slug>/STATE.md` in the local private `~/p/workstreams` git repo—where `<stream-slug>` lowercases the thread name and replaces non-alphanumeric runs with hyphens—headed `as of: <message id>`, listing each host's checkout/worktree and write set, and rewritten (and committed locally by the updating member, default facilitator) at pause or handoff. Never add a remote or push `~/p/workstreams` without the person's explicit approval. Never leave untracked notes inside project repos (git worktrees strand them): store private stream notes and raw references in `~/p/workstreams/<stream-slug>/`, and check notes into a project repo only when collaborators need them.
 
 Read the local journal offline or inspect peer JSONL transcripts (`transcript_full.jsonl` alongside `transcript.jsonl` for agy when present):
 

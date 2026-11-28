@@ -43,11 +43,13 @@ class WorkspaceTest(unittest.TestCase):
         with self.journal.open("a") as stream:
             stream.write(json.dumps({"seq": 1, "kind": "message", "record": record}) + "\n")
 
-    def register(self, host, cwd=None):
+    def register(self, host, cwd=None, *, thread=None, project=None):
         sid = str(uuid4())
-        folder = workspace.team.roster_dir(self.thread) / host / sid
+        thread = thread or self.thread
+        folder = workspace.team.roster_dir(thread) / host / sid
         folder.mkdir(parents=True)
-        registration = {"host": host, "session": sid}
+        registration = {"host": host, "session": sid, "thread": thread,
+                        "project": str(project or self.root), "journal": str(self.journal)}
         if cwd:
             registration["cwd"] = str(cwd)
         (folder / "registration.json").write_text(json.dumps(registration))
@@ -146,3 +148,30 @@ class WorkspaceTest(unittest.TestCase):
         args = shlex.split(command)
         self.assertEqual(args[-3:-1], [sid, "--prompt-interactive"])
         self.assertIn(f"rejoin Inbox thread {self.thread}", args[-1])
+
+    def test_list_shows_only_registered_threads_across_projects(self):
+        self.register("codex")
+        paused = self.register("claude")
+        (workspace.team.roster_dir(self.thread) / "claude" / paused / "enabled").unlink()
+        second_project = self.root / "another project"
+        second_project.mkdir()
+        self.add_thread("msg_second", "Another workstream")
+        self.register("agy", thread="msg_second", project=second_project)
+        self.add_thread("msg_unjoined", "Unjoined discussion")
+        self.patch(sys, "argv", ["workspace", "list"])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            workspace.main()
+        rows = output.getvalue().splitlines()
+        self.assertEqual(len(rows), 3)
+        self.assertIn("Another workstream", rows[1])
+        self.assertIn(str(second_project), rows[1])
+        self.assertIn(self.title, rows[2])
+        self.assertIn("claude (paused), codex", rows[2])
+        self.assertIn(self.thread, rows[2])
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            workspace.list_workstreams(second_project)
+        self.assertIn("Another workstream", output.getvalue())
+        self.assertNotIn(self.title, output.getvalue())

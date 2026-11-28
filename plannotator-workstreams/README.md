@@ -28,24 +28,23 @@ Decisions, questions, and addressed peer coordination (`To: agy, codex`) flow th
 
 ## 1. One-time setup (new Mac)
 
-Install Plannotator, iTerm2, and the agent CLIs you plan to use, and make sure `~/.local/bin` is on your `PATH`.
+Install Plannotator, iTerm2, and the agent CLIs you plan to use, and make sure `~/.local/bin` is on your `PATH`. Each block below works independently in fish, zsh, and bash.
 
-1. **Install only this skill.** With Node.js and npm available, use the [Skills CLI](https://github.com/vercel-labs/skills) to install the skill and its bundled scripts and plugin files in your user skill directory.
+1. **Install only this skill.** With Node.js and npm available, use the [Skills CLI](https://github.com/vercel-labs/skills) to install this skill (plus its bundled scripts and Claude plugin) into `~/.agents/skills/plannotator-workstreams`—the shared user skill folder read by Codex, Claude Code, and Antigravity, unrelated to the repositories your agents work in:
    ```sh
    npx skills add saulshanabrook/skills --skill plannotator-workstreams -g
    ```
-   *(Prefer a live git checkout instead? Clone `https://github.com/saulshanabrook/skills.git` and symlink just `plannotator-workstreams/` into `~/.agents/skills/plannotator-workstreams`.)*
-2. **Symlink the CLI commands** into `~/.local/bin` from the installed skill directory (must be symlinks, not copies, so sibling imports resolve):
+   *(To update later, run `npx skills update` and re-run the `chmod +x` line below if needed. Prefer a live git checkout instead? Clone `https://github.com/saulshanabrook/skills.git` and symlink just `plannotator-workstreams/` into `~/.agents/skills/plannotator-workstreams`.)*
+2. **Symlink the CLI commands** into `~/.local/bin` (must be symlinks, not copies, so sibling imports resolve; omits `-f` so a conflicting command is reported rather than overwritten):
    ```sh
-   SKILL_DIR="$HOME/.agents/skills/plannotator-workstreams"
-   chmod +x "$SKILL_DIR/claude-plugin/scripts/team.py" "$SKILL_DIR/claude-plugin/scripts/workspace.py"
-   mkdir -p "$HOME/.local/bin"
-   ln -sf "$SKILL_DIR/claude-plugin/scripts/team.py" "$HOME/.local/bin/workstream-thread"
-   ln -sf "$SKILL_DIR/claude-plugin/scripts/workspace.py" "$HOME/.local/bin/workstream"
+   chmod +x ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/team.py ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/workspace.py
+   mkdir -p ~/.local/bin
+   ln -s ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/team.py ~/.local/bin/workstream-thread
+   ln -s ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/workspace.py ~/.local/bin/workstream
    ```
 3. **Install the Claude Code plugin** once so plain `claude` auto-subscribes to joined threads (required for Claude's `session.start`/`turn.complete` hook):
    ```sh
-   claude plugin install plannotator-workstreams --marketplace "$SKILL_DIR" --scope user
+   claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/plannotator-workstreams --scope user
    ```
 4. **Optional — private workstream repo** for multi-day or multi-repo tasks (keeps notes out of project git checkouts and safe across git worktrees):
    ```sh
@@ -59,6 +58,9 @@ Install Plannotator, iTerm2, and the agent CLIs you plan to use, and make sure `
 Ask one agent in your project to open the Inbox thread first. This example starts with Codex. Prompt it with “Use `plannotator-workstreams` to start a thread named ‘My task thread’ in this repo, join, and subscribe.” Then run `workstream` from that directory to open the other hosts. Use the exact thread name or its `msg_…` ID, and pass `--project DIR` when working from elsewhere.
 
 ```sh
+# List registered workstreams across projects (add --project DIR to filter)
+workstream list
+
 # Start the remaining hosts in split panes (add --layout tabs for tabs instead)
 # If you created the thread yourself with no running agent yet, include all three --host flags.
 workstream start 'My task thread' --host claude --host agy
@@ -71,6 +73,15 @@ workstream resume 'My task thread'
 ```
 
 Useful flags: `--layout split|tabs`, `--cwd HOST=DIR` (if a host works in a different repo or worktree), `--session HOST=UUID` (if a host has multiple registrations), and `--dry-run` (preview commands without opening iTerm2).
+
+### How directories and worktrees work
+A workstream is tied together by its **thread name**, not limited to a single folder:
+- **Inbox project (`--project DIR`, default current directory):** the folder where the Inbox thread was created—used by Plannotator and `workstream` to locate the thread's journal.
+- **Per-host working directory (`--cwd HOST=DIR`):** on `workstream start`, each newly launched host starts in your current directory unless you override it for that host. For example, to look up a thread in `~/p/repo-a` while starting Claude in a separate worktree or repo:
+  ```sh
+  workstream start 'My task thread' --project ~/p/repo-a --host claude --cwd claude=~/p/repo-b
+  ```
+- **Resuming later:** `workstream resume` reads each host's native session metadata and reopens every pane in its own saved checkout or worktree automatically. For multi-day or multi-repo streams, `~/p/workstreams/<stream-slug>/STATE.md` records each host's checkout/worktree and write set so resumed agents know where to work without guessing.
 
 **What the launcher handles automatically:**
 - Starts every host with permission prompts disabled (using each host's real bypass flag).
@@ -98,7 +109,7 @@ Use the Inbox when peers may need to see your wording, an attachment, or the rea
 - **Private terminal nudges:** If you narrow scope or add a requirement inside one host's terminal, it will restate that update in the shared thread so the other hosts don't build to stale constraints.
 
 ### Checking and managing capacity
-- **See who is active or paused:** run `workstream-thread status <THREAD_ID>` (or ask an agent for status).
+- **See registered workstreams.** Run `workstream list` for names, Inbox projects, joined hosts, and thread IDs. Add `--project DIR` to filter the list. A host marked `(paused)` has notifications disabled. Run `workstream-thread status THREAD_ID` for per-session details.
 - **Pause or resume a host:** run `workstream pause 'My task thread' --host HOST` whenever a host nears its usage limit, then close its pane. Its files stay frozen until handed off or resumed, consent never waits on a paused member, and roles pass explicitly to an active peer. Run `workstream resume 'My task thread'` when capacity returns.
 
 ---
