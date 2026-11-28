@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -46,9 +47,10 @@ class SharedThreadTest(unittest.TestCase):
             team.main()
         return output.getvalue().strip()
 
-    def post(self, mid, host=None, thread=None, *, body=None):
+    def post(self, mid, host=None, thread=None, *, body=None, **routing):
         author = {"kind": "person"} if host is None else {"kind": "agent", "name": host, "session": self.ids[host]}
-        record = dict(id=mid, thread_id=thread or self.thread, body=mid if body is None else body, author=author)
+        record = dict(id=mid, thread_id=thread or self.thread, body=mid if body is None else body, author=author,
+                      **routing)
         self.seq += 1
         with self.journal.open("a") as f:
             f.write(json.dumps({"seq": self.seq, "kind": "message", "record": record}) + "\n")
@@ -137,6 +139,50 @@ class SharedThreadTest(unittest.TestCase):
         body, token = team.notices([record], self.ids["codex"], "codex")
         self.assertEqual(body, "long from person (person): " + "x" * 900 + "\n[truncated]\n[attachments]")
         self.assertEqual(token, "long")
+
+    def test_native_replies_and_waking_tags_use_one_route_per_session(self):
+        self.post("prior", "codex", body="A Codex post.")
+        self.post("direct", reply_to="prior")
+        self.post("native-tag", tags=[{"session": self.ids["codex"], "wakes": True}])
+        self.post("quiet-tag", tags=[{"session": self.ids["codex"], "wakes": False}])
+        member = team.roster_dir(self.thread) / "codex" / self.ids["codex"]
+        batch = team.wait_batch(member)
+        self.assertEqual(batch["token"], "quiet-tag")
+        self.assertNotIn("direct", batch["text"])
+        self.assertNotIn("native-tag", batch["text"])
+        peer = team.roster_dir(self.thread) / "claude" / self.ids["claude"]
+        self.assertIn("direct", team.wait_batch(peer)["text"])
+        self.assertIn("native-tag", team.wait_batch(peer)["text"])
+
+    def test_busy_codex_queue_coalesces_backlog_without_advancing_cursor(self):
+        session = self.ids["codex"]
+        member = team.roster_dir(self.thread) / "codex" / session
+        before = (member / "cursor.json").read_text()
+        with contextlib.closing(sqlite3.connect(self.root / "queue_1.sqlite")) as db:
+            db.execute("CREATE TABLE queued_items (thread_id TEXT)")
+            db.executemany("INSERT INTO queued_items VALUES (?)", [(session,), (self.ids["claude"],)])
+            db.commit()
+            with patch.dict(os.environ, CODEX_HOME=str(self.root)), patch.object(team.select, "kqueue") as kqueue:
+                watcher = kqueue.return_value
+                watcher.control.return_value = []
+
+                def drain(changes, max_events, timeout):
+                    if changes is None:
+                        self.assertEqual(timeout, 1)
+                        self.assertEqual((member / "cursor.json").read_text(), before)
+                        for i in range(20):
+                            self.post(f"burst{i}", "agy", body="To: codex")
+                        db.execute("DELETE FROM queued_items WHERE thread_id = ?", (session,))
+                        db.commit()
+                    return []
+
+                watcher.control.side_effect = drain
+                self.post("first", "agy", body="To: codex")
+                batch = team.wait_batch(member, lambda: team.codex_queue_available(session))
+                self.assertEqual(watcher.control.call_count, 2)
+        self.assertEqual(batch["token"], "burst19")
+        self.assertIn("[truncated] 5 more addressed posts", batch["text"])
+        self.assertIn("burst19", json.loads((member / "cursor.json").read_text())["seen"])
 
     def test_idle_watcher_saves_cursor_for_unaddressed_posts(self):
         member = team.roster_dir(self.thread) / "codex" / self.ids["codex"]

@@ -47,10 +47,10 @@ Host or server restarts stop detached Codex/agy watchers—check `team-thread st
 ## Addressing, wakes, and catch-up
 
 Every subscribed member wakes **only** on:
-- **Posts from the person** (always wake all subscribed members), or
+- **Posts from the person** (the shared watcher covers subscribers whose session is outside native delivery), or
 - **Peer posts whose very first line starts with `To:`** followed **only** by comma-separated names from `codex`, `claude`, `claude code`, `agy`, `antigravity`, or `all` (for example, `To: codex, claude` or `To: all`).
 
-Any other format—a leading blank line, bold markdown (`**Claude to Codex:**`), `To: claude (cc codex)`, `To: Codex and Claude`, or no `To:` line—posts quietly as an FYI without waking anyone. Reserve `To: all` for shared decisions, blockers, and scope changes affecting every host. Catch up via `read_thread` or `team-thread catch-up` on each wake and before posting so quiet FYIs are never missed. Dedupe by Inbox message ID if a native Plannotator notification also arrives. Previews carry up to 900 characters and append `[truncated]` or `[attachments]` when fuller content exists: handle unmarked, self-contained FYIs directly without replying, and call `read_thread` for decisions, marked previews, or scope changes.
+Any other format—a leading blank line, bold markdown (`**Claude to Codex:**`), `To: claude (cc codex)`, `To: Codex and Claude`, or no `To:` line—posts quietly as an FYI without waking anyone. Reserve `To: all` for shared decisions, blockers, and scope changes affecting every host. Catch up via `read_thread` or `team-thread catch-up` on each wake and before posting so quiet FYIs are never missed. Plannotator delivers native Codex and Claude replies and explicit wake tags to their recipients. The watcher skips those destinations for the same post. Codex waits while its input queue is occupied and combines the backlog into one wake. Deduplicate by Inbox message ID if a repeated notification still arrives. Previews carry up to 900 characters and append `[truncated]` or `[attachments]` when fuller content exists: handle unmarked, self-contained FYIs directly without replying, and call `read_thread` for decisions, marked previews, or scope changes.
 
 ## Coordinate domains, roles, and capacity
 

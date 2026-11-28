@@ -160,7 +160,7 @@ def transcript(host, session, override):
     return path.resolve(strict=True)
 
 
-def scan(journal, state, thread, initial=False):
+def scan(journal, state, thread, initial=False, limit=16):
     """Advance through complete records. A repeated ID updates metadata, not the thread."""
     seen = set(state["seen"])
     posts = []
@@ -182,7 +182,7 @@ def scan(journal, state, thread, initial=False):
             seen.add(m["id"])
             if not initial:
                 posts.append(m)
-                if len(posts) == 16:
+                if len(posts) == limit:
                     break
     state.update(offset=offset, inode=st.st_ino, seen=sorted(seen))
     return posts
@@ -193,10 +193,11 @@ ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"},
                    "agy": {"agy", "antigravity"}}
 
 
-def notices(posts, session, host):
+def notices(posts, session, host, history=None, preview_limit=None):
     aliases = ADDRESS_ALIASES[host] | {"all"}
     parts = []
     token = None
+    omitted = 0
     for m in posts:
         author = m["author"]
         if author.get("session") == session or (m.get("idempotency_key") or "").startswith(f"team/{session}/"):
@@ -206,18 +207,32 @@ def notices(posts, session, host):
             address = ADDRESS_LINE.match(body)
             if not address or aliases.isdisjoint(name.strip().casefold() for name in address[1].split(",")):
                 continue
+        else:
+            parent = history.get(m.get("reply_to")) if history else None
+            target = parent[1]["author"] if parent else {}
+            # Plannotator owns native replies and explicitly waking tags for their recipients.
+            native_reply = host in ("codex", "claude") and target.get("session") == session
+            if (native_reply or (m.get("delivery") or {}).get("session") == session
+                    or any(tag.get("wakes") is True and tag.get("session") == session
+                           for tag in (m.get("tags") or []))):
+                continue
         label = author.get("name") or author["kind"]
         token = m["id"]
+        if len(parts) == preview_limit:
+            omitted += 1
+            continue
         preview = body[:900]
         if len(body) > 900:
             preview += "\n[truncated]"
         if m.get("attachments"):
             preview += "\n[attachments]"
         parts.append(f"{token} from {label} ({author['kind']}): {preview}")
+    if omitted:
+        parts.append(f"[truncated] {omitted} more addressed posts through {token}. Read the full batch in the Inbox.")
     return "\n\n".join(parts), token
 
 
-def wait_batch(member):
+def wait_batch(member, ready=None):
     """Subscribe before draining to close the check/sleep race."""
     reg = json.loads((member / "registration.json").read_text())
     journal = Path(reg["journal"])
@@ -236,13 +251,25 @@ def wait_batch(member):
                                     fflags=select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME))
         kq.control(events, 0, 0)
         while (member / "enabled").exists():
+            if ready is not None and not ready():
+                # The host queue changes independently of the Inbox journal.
+                observed = kq.control(None, 2, 1)
+                if any(ev.fflags & (select.KQ_NOTE_RENAME | select.KQ_NOTE_DELETE) for ev in observed):
+                    break
+                continue
             with lock(member / "cursor.lock"):
                 state = json.loads((member / "cursor.json").read_text())
                 if state.get("pending"):
                     return state["pending"]
                 old = state["offset"], state.get("inode")
-                posts = scan(journal, state, reg["thread"])
-                body, token = notices(posts, reg["session"], reg["host"])
+                posts = scan(journal, state, reg["thread"], limit=None if ready else 16)
+                history = None
+                if reg["host"] in ("codex", "claude") and any(
+                    post["author"]["kind"] == "person" and post.get("reply_to") for post in posts
+                ):
+                    history = project_history(journal, reg["thread"])
+                body, token = notices(posts, reg["session"], reg["host"], history,
+                                      preview_limit=16 if ready else None)
                 if body:
                     state["pending"] = {"token": token, "text": (
                         f"Shared Inbox {reg['thread']}. Read the thread for decisions or marked previews. "
@@ -265,6 +292,15 @@ def acknowledge(member, token):
         if (state.get("pending") or {}).get("token") == token:
             del state["pending"]
             save(member / "cursor.json", state)
+
+
+def codex_queue_available(session):
+    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    db = home / "queue_1.sqlite"
+    if not db.is_file():
+        return True
+    with contextlib.closing(sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
+        return conn.execute("SELECT 1 FROM queued_items WHERE thread_id = ? LIMIT 1", (session,)).fetchone() is None
 
 
 def deliver(host, session, batch):
@@ -426,12 +462,19 @@ def main():
         guard = (os.fdopen(a.lock_fd) if a.lock_fd is not None
                  else lock(member / "watch.lock", blocking=False))
         with guard:
+            ready = (lambda: codex_queue_available(session)) if host == "codex" else None
             while (member / "enabled").exists():
-                batch = wait_batch(member)
+                batch = wait_batch(member, ready)
                 if batch:
-                    receipt = deliver(host, session, batch)
-                    print(time.time(), batch["token"], receipt, flush=True)
-                    acknowledge(member, batch["token"])
+                    gate = lock(task.parent / f"codex-{session}.lock") if ready else contextlib.nullcontext()
+                    with gate:
+                        if not (member / "enabled").exists():
+                            break
+                        if ready is not None and not ready():
+                            continue
+                        receipt = deliver(host, session, batch)
+                        print(time.time(), batch["token"], receipt, flush=True)
+                        acknowledge(member, batch["token"])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,14 @@ Run **Codex**, **Claude Code**, and **Antigravity (`agy`)** together on one loca
 
 *(For agent-facing rules and CLI reference, see [SKILL.md](SKILL.md) and [references/collaboration.md](references/collaboration.md).)*
 
+## Goals
+
+- **See and steer each agent.** Give each host a visible pane or tab named for the workstream, where you can redirect, pause, or resume it.
+- **Keep moving as quotas change.** Pause one host and resume it in its original directory with its saved Inbox cursor. The remaining hosts can keep working.
+- **Use different strengths and perspectives.** Choose hosts for their strengths and mix model families when you want independent critiques. Each host delegates through its own harness.
+- **Spend less time coordinating.** Use consent for shared boundaries such as file ownership and publishing. Let each owner work independently, use task-matched subagents, and address peer notifications with `To:`.
+- **Keep state and lessons across projects.** Store shared notes in `~/p/workstreams`, review long streams against evidence, and send reusable lessons to the skill’s maintenance thread.
+
 ---
 
 ## 1. One-time setup (new Mac)
@@ -56,7 +64,7 @@ Useful flags: `--layout split|tabs`, `--cwd HOST=DIR` (if a host works in a diff
 ## 3. How to interact with the team
 
 ### Who to tag on a new idea
-In Plannotator Inbox, replying to a specific agent's post addresses that agent. Note that the shared watcher wakes all subscribed hosts on your posts—even when you tag a single recipient—so your tag **assigns who should act** while untagged peers stay quiet:
+In Plannotator Inbox, reply to an agent’s post or tag the agent you want to act. Your posts reach subscribed peers through the shared watcher or Plannotator’s native delivery. Codex combines updates while another notification is queued.
 
 | What you're sending | Tag | Why |
 | --- | --- | --- |
@@ -95,3 +103,33 @@ These are defaults—override them on any task when a different split fits bette
 - **Short tasks:** Everything stays in the Plannotator Inbox thread (and its `steps` checklist).
 - **Multi-day or multi-repo work:** The team maintains one `~/p/workstreams/<stream-slug>/STATE.md` (committed locally in your private `~/p/workstreams` repo) plus short grounded review checkpoints at major milestones or stream close. Repo-local notes are checked into a project only when other collaborators need them.
 - **Improving this skill over time:** The `Improve plannotator-team-thread` thread in `~/p/skills` owns this skill. When you give coordination feedback on any other project (*"split it this way, not that"*) or a team hits the same friction twice, agents fix their active task and report the generalized lesson (`To: agy` / `process:`) back to that owning thread rather than editing the skill directly.
+
+---
+
+## 6. References and research basis
+
+This workflow draws on sociocracy, published studies of teams and agents, and engineering reports. The sources explain the practices and trade-offs that informed the design. The local runs provide evidence about this setup.
+
+### Governance, domains, and review terms
+- **Ted J. Rau and Jerry Koch-Gonzalez (2018).** Consent, domain boundaries, feedback loops, and policy and role reviews. [*Many Voices One Song*](https://www.sociocracyforall.org/mvos/)
+- **Ted J. Rau (2021).** Lightweight roles and practices for forming a group. [*Who Decides Who Decides?*](https://www.sociocracyforall.org/who-decides/)
+- **Jerry Koch-Gonzalez and Ted J. Rau (2025).** Establishing domains and adapting governance agreements to an existing organization. [*From Here to There*](https://www.sociocracyforall.org/from-here-to-there/)
+- **[Sociocracy For All Governance Agreement](https://www.sociocracyforall.org/sociocracy-for-all-governance-agreement/)** — periodic review of policies and roles against stated aims.
+
+### Multi-agent orchestration and failure modes
+- **Anthropic**, [*Building effective AI agents*](https://www.anthropic.com/research/building-effective-agents) — favoring simple, composable patterns and explicit boundaries before complex multi-agent orchestration.
+- **Anthropic**, [*How we built our multi-agent research system*](https://www.anthropic.com/research/multi-agent-research-system) — orchestrator-subagent context isolation, compression, effort scaling, and the ~15× token multiplier of multi-agent runs relative to single-turn chat.
+- **Anthropic**, [*Patterns and problems in multiagent systems*](https://www.anthropic.com/research/multiagent-systems) — homogeneity/conformity, peer credulity, and contention failure modes motivating heterogeneous reviewers, simultaneous unfiltered review packets, and disjoint write sets.
+
+### Grounded reviews, memory consolidation, and reflection limits
+- **Scott I. Tannenbaum & Christopher P. Cerasoli (2013)**, [*Do Team and Individual Debriefs Enhance Performance? A Meta-Analysis*](https://pubmed.ncbi.nlm.nih.gov/23516804/), *Human Factors* 55(1) — meta-analysis across 46 samples showing structured, work-tied debriefs improve team effectiveness.
+- **Google SRE Book**, [*Postmortem Culture: Learning from Failure*](https://sre.google/sre-book/postmortem-culture/) — trigger-based, blameless reviews tied to concrete follow-up actions rather than ritual.
+- **Noah Shinn et al. (NeurIPS 2023)**, [*Reflexion: Language Agents with Verbal Reinforcement Learning*](https://arxiv.org/abs/2303.11366) — storing verbal lessons grounded in external environment feedback across trials.
+- **Joon Sung Park et al. (UIST 2023)**, [*Generative Agents: Interactive Simulacra of Human Behavior*](https://arxiv.org/abs/2304.03442) — periodic reflection synthesizing raw interaction streams into higher-level summaries.
+- **Kevin Lin et al. (2025)**, [*Sleep-time Compute: Beyond Inference Scaling at Test-time*](https://arxiv.org/abs/2504.13171) — offline consolidation of structured context between active turns.
+- **Jie Huang et al. (ICLR 2024)**, [*Large Language Models Cannot Self-Correct Reasoning Yet*](https://arxiv.org/abs/2310.01798) — finds that unaided self-correction can degrade performance on the reasoning tasks studied, motivating reviews grounded in message IDs, commits, or checks.
+- **Zidi Xiong et al. (2025)**, [*How Memory Management Impacts LLM Agents: An Empirical Study of Experience-Following Behavior*](https://arxiv.org/abs/2505.16067) & **Anthropic**, [*The components of agent memory*](https://www.anthropic.com/research/components-of-agent-memory) — document error propagation and examples of correcting memory against source transcripts. The short review section in `STATE.md` is a local design choice.
+
+### Local skill lineage and sanitized operational evidence
+- **[references/collaboration.md](references/collaboration.md)** — sanitized design rationale distilled from prior three-host sessions and live dogfooding.
+- Sibling skills in this repository: [`sociocracy`](../sociocracy/SKILL.md) (domain/steering framing) and the feedback-generalization loop from [`write-pl-related-work`](../write-pl-related-work/SKILL.md) and [`write-research-paper`](../write-research-paper/SKILL.md).
