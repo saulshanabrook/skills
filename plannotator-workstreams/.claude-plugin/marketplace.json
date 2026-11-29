@@ -1,5 +1,5 @@
 {
   "name": "workstreams-local",
   "owner": { "name": "saulshanabrook" },
-  "plugins": [{ "name": "plannotator-workstreams", "source": "./claude-plugin" }]
+  "plugins": [{ "name": "plannotator-workstreams", "source": "./" }]
 }

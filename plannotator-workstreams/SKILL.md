@@ -14,10 +14,10 @@ Use one Inbox thread per work stream on the same Mac and OS account, keyed by it
 From the installed skill folder (`~/.agents/skills/plannotator-workstreams`, or `~/p/skills/plannotator-workstreams` in a direct checkout), symlink the two scripts into `~/.local/bin` (must be symlinks, not copies, so sibling imports resolve; omit `-f` so conflicting commands are reported):
 
 ```sh
-chmod +x ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/team.py ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/workspace.py
+chmod +x ~/.agents/skills/plannotator-workstreams/scripts/team.py ~/.agents/skills/plannotator-workstreams/scripts/workspace.py
 mkdir -p ~/.local/bin
-ln -s ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/team.py ~/.local/bin/workstream-thread
-ln -s ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/workspace.py ~/.local/bin/workstream
+ln -s ~/.agents/skills/plannotator-workstreams/scripts/team.py ~/.local/bin/workstream-thread
+ln -s ~/.agents/skills/plannotator-workstreams/scripts/workspace.py ~/.local/bin/workstream
 ```
 
 ## Launch, resume, or pause an iTerm2 workspace
@@ -59,7 +59,7 @@ Any other format—a leading blank line, bold markdown (`**Claude to Codex:**`),
 Read [references/collaboration.md](references/collaboration.md) for detailed practices, blind-review/transcript fences, and sanitized design rationale. Core rules:
 
 - **Standing default roles under equal consent.** Members govern shared policy as equals and start from strength-matched defaults—override for any task where another split fits better, or propose an edit to this skill if defaults shift:
-  - **Antigravity (`agy`):** facilitator, synthesis, broad research via light subagents, human-facing clarity, and **sole question steward**.
+  - **Antigravity (`agy`):** facilitator, synthesis, broad research via light subagents, human-facing clarity, **sole question steward**, and owner of the thread's Plannotator `steps` checklist.
   - **Codex:** precision implementation, debugging, verification, and **sole publisher** for committing and pushing shared changes.
   - **Claude Code:** creative architecture, framing, and independent adversarial review (conserve quota for high-leverage upfront critique and final review rather than routine prep).
   - **The facilitator is never on anyone's critical path.** Members execute inside their own domains without waiting on facilitator turns.
@@ -76,7 +76,7 @@ Keep each harness's top-level session thin—defaulting to a mid-tier model at m
 
 ## Shared state, history, and peer logs
 
-For short tasks, keep all state in the Inbox thread (and Plannotator `steps` for person-facing multi-step checklists). For multi-day, multi-repo, or handoff-sensitive streams, maintain one `~/p/workstreams/<stream-slug>/STATE.md` in the local private `~/p/workstreams` git repo—where `<stream-slug>` lowercases the thread name and replaces non-alphanumeric runs with hyphens—headed `as of: <message id>`, listing each host's checkout/worktree and write set, and rewritten (and committed locally by the updating member, default facilitator) at pause or handoff. Never add a remote or push `~/p/workstreams` without the person's explicit approval. Never leave untracked notes inside project repos (git worktrees strand them): store private stream notes and raw references in `~/p/workstreams/<stream-slug>/`, and check notes into a project repo only when collaborators need them.
+Any thread that more than one agent works on gets one tiny `~/p/workstreams/<stream-slug>/STATE.md` in the local private `~/p/workstreams` git repo (ordinary one-off single-agent Inbox questions do not need one). `<stream-slug>` lowercases the thread name and replaces non-alphanumeric runs with hyphens; the facilitator creates it at thread start, heads it `as of: <message id>`, lists each host's checkout/worktree and write set, and rewrites (and commits locally) only at domain splits, pauses, handoffs, or close. Maintain the thread's Plannotator `steps` checklist through the facilitator (single owner, so the person sees one live checklist of open vs. finished items). Never add a remote or push `~/p/workstreams` without the person's explicit approval. Never leave untracked notes inside project repos (git worktrees strand them): store private stream notes and raw references in `~/p/workstreams/<stream-slug>/`, and check notes into a project repo only when collaborators need them.
 
 Read the local journal offline or inspect peer JSONL transcripts (`transcript_full.jsonl` alongside `transcript.jsonl` for agy when present):
 

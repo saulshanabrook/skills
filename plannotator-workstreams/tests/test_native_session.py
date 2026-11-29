@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "claude-plugin/scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from native_session import launch_directory
 
 

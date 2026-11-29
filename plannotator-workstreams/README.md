@@ -10,46 +10,48 @@ Run **Codex**, **Claude Code**, and **Antigravity (`agy`)** together on one loca
 - **Smooth usage limits across providers:** stop and restart individual hosts as capacity or weekly quotas shift—without losing cursors, working directories, or blocking the remaining active hosts.
 - **Combine strengths and diversity of opinion:** pair heterogeneous model families for sharper designs and independent adversarial review, while trusting each harness to run its own native subagents, workflows, and swarms cleanly instead of forcing one wrapper over all three.
 - **Maximize throughput, minimize bureaucracy:** use consent only at shared boundaries (file/worktree write sets, interfaces, publishing), keep top-level coordinators thin and responsive with task-matched subagents, and wake peers only when addressed (`To:`).
+- **Reuse [Plannotator](https://plannotator.ai)'s built-in collaboration UI:** instead of inventing a custom dashboard, build directly on Plannotator Inbox—interactive decision cards (`:::question`) with recommendations, live per-thread `steps` checklists so you can see what's done versus open at a glance, inline text/code/file annotations, recipient-targeted replies, and global Board cards across projects.
 - **Keep durable state clean and improve the process over time:** store multi-session state outside project checkouts (`~/p/workstreams`) so git worktrees never strand untracked notes, run brief evidence-grounded stream reviews, and fold recurring lessons back into the skill through its owning maintenance thread.
 
 ## What it looks like
 
-All three hosts (`agy`, `codex`, and `claude`) run side by side in one iTerm2 window so you can watch and steer each session directly:
+| Split iTerm2 workspace (`agy`, `codex`, `claude`) | Shared Plannotator Inbox thread (decisions, `To:` wakes & live checklist) |
+| --- | --- |
+| ![Antigravity, Codex, and Claude Code running together in a split iTerm2 window](assets/iterm-workstream.png) | ![Shared Plannotator Inbox thread showing an answered decision card, To: peer coordination, and the live steps checklist](assets/plannotator-inbox-thread.png) |
 
-![Antigravity, Codex, and Claude Code running together in a split iTerm2 window](images/iterm-workstream.png)
-
-Decisions, questions, and addressed peer coordination (`To: agy, codex`) flow through one shared Plannotator Inbox thread:
-
-![Shared Plannotator Inbox thread showing an interactive decision card and peer review](images/plannotator-inbox-thread.png)
-
-*(Screenshots captured before the rename from `plannotator-team-thread` to `plannotator-workstreams`.)*
+The maintenance thread still uses its original name, **Improve plannotator-team-thread**.
 
 ---
 
 ## 1. One-time setup (new Mac)
 
-Install Plannotator, iTerm2, and the agent CLIs you plan to use, and make sure `~/.local/bin` is on your `PATH`. Each block below works independently in fish, zsh, and bash.
+Install Plannotator, iTerm2, Python 3.9 or later, and the agent CLIs you plan to use. The Skills CLI uses Node.js and npm. Make sure `~/.local/bin` is on your `PATH`. Each block below works independently in fish, zsh, and bash.
 
-1. **Install only this skill.** With Node.js and npm available, use the [Skills CLI](https://github.com/vercel-labs/skills) to install this skill (plus its bundled scripts and Claude plugin) into `~/.agents/skills/plannotator-workstreams`—the shared user skill folder read by Codex, Claude Code, and Antigravity, unrelated to the repositories your agents work in:
+1. **Install the skill for Codex and Antigravity.** The [Skills CLI](https://github.com/vercel-labs/skills) stores the files in `~/.agents/skills/plannotator-workstreams` for Codex and links them into Antigravity's global skill directory, `~/.gemini/config/skills/`. Claude Code gets its copy in step 3.
    ```sh
-   npx skills add saulshanabrook/skills --skill plannotator-workstreams -g
+   # Install only this skill for Codex and Antigravity (Claude gets both the skill and hook via the plugin below)
+   npx skills add saulshanabrook/skills --skill plannotator-workstreams -a codex -a antigravity -g
    ```
-   *(To update later, run `npx skills update` and re-run the `chmod +x` line below if needed. Prefer a live git checkout instead? Clone `https://github.com/saulshanabrook/skills.git` and symlink just `plannotator-workstreams/` into `~/.agents/skills/plannotator-workstreams`.)*
+   For a live git checkout, clone [the skills collection](https://github.com/saulshanabrook/skills) and link the `plannotator-workstreams/` folder into the skill directories above.
 2. **Symlink the CLI commands** into `~/.local/bin` (must be symlinks, not copies, so sibling imports resolve; omits `-f` so a conflicting command is reported rather than overwritten):
    ```sh
-   chmod +x ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/team.py ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/workspace.py
+   # Expose workstream and workstream-thread on PATH (npx skills installs skill folders, not binaries)
+   chmod +x ~/.agents/skills/plannotator-workstreams/scripts/team.py ~/.agents/skills/plannotator-workstreams/scripts/workspace.py
    mkdir -p ~/.local/bin
-   ln -s ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/team.py ~/.local/bin/workstream-thread
-   ln -s ~/.agents/skills/plannotator-workstreams/claude-plugin/scripts/workspace.py ~/.local/bin/workstream
+   ln -s ~/.agents/skills/plannotator-workstreams/scripts/team.py ~/.local/bin/workstream-thread
+   ln -s ~/.agents/skills/plannotator-workstreams/scripts/workspace.py ~/.local/bin/workstream
    ```
-3. **Install the Claude Code plugin** once so plain `claude` auto-subscribes to joined threads (required for Claude's `session.start`/`turn.complete` hook):
+3. **Install the Claude Code plugin** once so plain `claude` loads both `SKILL.md` and the auto-subscribe hook:
    ```sh
+   # Register Claude Code's auto-subscribe hook and skill (npx skills installs skills, not Claude plugins)
    claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/plannotator-workstreams --scope user
    ```
-4. **Optional — private workstream repo** for multi-day or multi-repo tasks (keeps notes out of project git checkouts and safe across git worktrees):
+4. **Optional — private workstream repo** for per-workstream `STATE.md` files (keeps notes out of project git checkouts and safe across git worktrees):
    ```sh
    mkdir -p ~/p/workstreams && git -C ~/p/workstreams init
    ```
+
+To update this skill later, run `npx skills update plannotator-workstreams -g`, then run `claude plugin update plannotator-workstreams@workstreams-local --scope user` if you use Claude Code. If your existing command links point into `claude-plugin/scripts/`, replace those links with the `scripts/` paths in step 2. Re-run `chmod +x` if needed.
 
 ---
 
@@ -130,10 +132,10 @@ These are defaults—override them on any task when a different split fits bette
 
 ---
 
-## 5. State and improving this skill
+## 5. State, checklists, and improving this skill
 
-- **Short tasks:** Everything stays in the Plannotator Inbox thread (and its `steps` checklist).
-- **Multi-day or multi-repo work:** The team maintains one `~/p/workstreams/<stream-slug>/STATE.md` (committed locally in your private `~/p/workstreams` repo) plus short grounded review checkpoints at major milestones or stream close. Repo-local notes are checked into a project only when other collaborators need them.
+- **Live checklist in Plannotator:** The facilitator (default Antigravity) keeps the thread's built-in Plannotator `steps` checklist current as your feedback arrives, so you always have one live view of what's done versus still open (and optional Board `card` entries track whole workstreams across repos).
+- **One state folder per workstream:** Any thread that more than one agent works on gets a small `~/p/workstreams/<stream-slug>/STATE.md` (committed locally in your private `~/p/workstreams` repo—ordinary one-off single-agent Inbox questions don't need one), created at thread start and rewritten only at domain splits, pauses, handoffs, or grounded milestone/close reviews. Repo-local notes are checked into a project only when other collaborators need them.
 - **Improving this skill over time:** The `Improve plannotator-team-thread` thread in `~/p/skills` owns this skill. When you give coordination feedback on any other project (*"split it this way, not that"*) or a team hits the same friction twice, agents fix their active task and report the generalized lesson (`To: agy` / `process:`) back to that owning thread rather than editing the skill directly.
 
 ---
