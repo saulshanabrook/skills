@@ -115,26 +115,6 @@ def selected_members(args, project_path):
     return thread, title, members, project_path
 
 
-def read_host_settings(thread):
-    path = team.roster_dir(thread) / "config.json"
-    try:
-        config = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except ValueError as exc:
-        raise ValueError(f"Invalid JSON in {path}: {exc}") from exc
-    if not isinstance(config, dict) or config.keys() - {"hosts"} or not isinstance(config.get("hosts", {}), dict):
-        raise ValueError(f"{path} must be a JSON object with an optional hosts object")
-    hosts = config.get("hosts", {})
-    for host, settings in hosts.items():
-        if host not in team.HOSTS or not isinstance(settings, dict) or settings.keys() - {"model", "effort"}:
-            raise ValueError(f"Invalid host settings for {host!r} in {path}. Use model and effort for codex, claude, or agy.")
-        for name, value in settings.items():
-            if not isinstance(value, str) or not value.strip() or value.startswith("-"):
-                raise ValueError(f"{host}.{name} in {path} must be a nonempty setting value")
-    return hosts
-
-
 def launch_plan(args):
     local_directory = Path.cwd()
     shell_pwd = Path(os.environ.get("PWD") or local_directory)
@@ -142,7 +122,6 @@ def launch_plan(args):
         local_directory = shell_pwd
     project_path = (args.project or local_directory).expanduser().absolute()
     thread, title, members, project_path = selected_members(args, project_path)
-    host_settings = read_host_settings(thread)
     directories = host_options(args.cwd)
     if directories.keys() - members.keys():
         raise ValueError("A --cwd was supplied for a host outside the launch")
@@ -175,25 +154,11 @@ def launch_plan(args):
             if sid:
                 command.append("resume")
             command.extend(["--sandbox", "danger-full-access", "--ask-for-approval", "never"])
+            command.extend(["--config", 'model_reasoning_effort="medium"'])
         else:
-            command.append("--dangerously-skip-permissions")
+            command.extend(["--dangerously-skip-permissions", "--effort", "medium"])
             if host == "claude":
-                command.extend(["--name", title])
-        settings = host_settings.get(host, {})
-        model = settings.get("model")
-        effort = settings.get("effort")
-        if args.action == "start":
-            if host == "claude" and model is None:
-                model = "sonnet"
-            if effort is None:
-                effort = "medium"
-        if model:
-            command.extend(["--model", model])
-        if effort:
-            if host == "codex":
-                command.extend(["--config", f"model_reasoning_effort={json.dumps(effort, ensure_ascii=False)}"])
-            else:
-                command.extend(["--effort", effort])
+                command.extend(["--name", title, "--model", "sonnet"])
         if sid:
             if host != "codex":
                 command.append("--resume" if host == "claude" else "--conversation")

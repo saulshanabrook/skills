@@ -33,7 +33,7 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 - **Batch into coherent review waves.** Group related experiments, edits, or checks by the question they answer. Keep intermediate retries local, and surface invalidating findings immediately.
 - **Restate private-chat scope changes.** Whenever the person narrows scope or adds a requirement inside one host's terminal, restate it immediately in the shared thread (`To: all` if it changes other domains) so peers do not build to stale constraints.
 - **Agree where decisions take effect.** Reading a teammate's draft file or `peer-log` transcript provides context—not clearance. Act on a gated step only after the agreed approval event is posted in the thread. If someone acts early by mistake, disclose timestamps, preserve receipts, and fix the procedure.
-- **Keep cited artifacts durable.** Never cite scripts or outputs stored in ephemeral session scratch; store private stream artifacts in `~/p/workstreams/<stream-slug>/` and deliverable artifacts in the repo.
+- **Keep cited artifacts durable.** Never cite scripts or outputs stored in ephemeral session scratch; store deliverable artifacts in the repo, and keep private non-repo files in an optional `~/p/workstreams/<stream-slug>/` folder (or attach static snapshots to Inbox).
 
 ### Idea intake
 
@@ -52,13 +52,13 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 
 **Guardrails.** One round max: unresolved conflicts go to the person, not a second round. Keep pieces short; Claude's ordinary pass can be one bounded subagent. (`review-after:` 3 intakes, or earlier on a concrete authority conflict or stall.)
 
-**Example.** The person wants workstreams to remember intentional changes to model and effort. The team explores where to store them, when launcher defaults apply, and how a change reaches an open pane. The facilitator proposes one design with an owner, tests, and a review term. Peers raise concrete objections before implementation.
+**Example.** The person asks whether decisions should live in structured data or loose chat. The team explores existing Inbox primitives, cold-reader legibility, and ledger drift. The facilitator proposes one design with an owner, checks, and a review term. Peers raise concrete objections before implementation.
 
 Adapted from [Sociocracy For All participatory proposal writing](https://www.sociocracyforall.org/participatory-proposal-writing/) (our one-wake time box and lazy consent are local adaptations).
 
 ### Decision records
 
-Keep the Inbox thread as the **single store**—do not maintain a separate decision ledger or classify routine messages (instructions, reviews, handoffs, and FYIs stay loose; `STATE.md` stays focused on ownership, write sets, pauses, and stream reviews).
+Keep the Inbox thread as the **single store**—do not maintain a separate decision ledger or classify routine messages (instructions, reviews, handoffs, and FYIs stay loose).
 
 - **In-domain choices and questions the person answers directly:** write nothing extra (`:::question` cards are already indexed natively).
 - **Durable consent decisions.** For a cross-domain choice, policy, intake close, or reversal, start the closing post after any line-1 `To:` with `decision: <one-line outcome>`. Plain or backticked markers work. Keep the post focused on the decision (avoid mixing `ready:` handoffs into it), add a brief rationale, and cite pieces or approvals that shaped the choice—especially any sitting outside the reply branch. When replacing an earlier recorded decision, put `Supersedes: msg_…` immediately below the outcome on its own line.
@@ -74,14 +74,14 @@ Keep the Inbox thread as the **single store**—do not maintain a separate decis
 - **Make recommendations cheap to withdraw.** When the person asks why something is hard or challenges complexity, test the underlying premise before defending the original design, and replace obsolete open questions cleanly.
 - **Scale cleanly across 3 → 2 → 1 hosts.** When a host pauses for usage limits or availability:
   - Freeze its write set unless explicitly handed off by that member or the person.
-  - Hand off with the person's exact framing (and message ID), current frontier (`~/p/workstreams/<stream-slug>/STATE.md`), and the outgoing author's design marked unverified.
+  - Hand off in the Inbox thread with the person's exact framing (and message ID), current frontier and write sets (plus a `~/p/workstreams/<stream-slug>/` path if the stream keeps private artifacts), and the outgoing author's design marked unverified.
   - Under two active hosts, switch to mutual audit; under one solo host, pause routine Inbox chatter and run a fresh read-only subagent audit before shipping non-trivial final changes.
 
 ### Stream reviews
 
-Use a short review at a significant handoff or milestone, when a trial policy's term ends, or when a long stream closes. Run a short (≤10-line) root-cause post-mortem only when a decision is reversed or caught on a false premise, or when a `review-after:` term lands—not after every decision. One reviewer can compare the aim and agreed checks with what happened using the Inbox thread, `STATE.md`, commits, and check results. Delegate that pass when an independent look or extra capacity would help.
+Use a short review at a significant handoff or milestone, when a trial policy's term ends, or when a long stream closes. Run a short (≤10-line) root-cause post-mortem only when a decision is reversed or caught on a false premise, or when a `review-after:` term lands—not after every decision. One reviewer can compare the aim and agreed checks with what happened using the Inbox thread (`workstream decisions`), commits, and check results (plus `STATE.md` if the stream keeps one). Delegate that pass when an independent look or extra capacity would help.
 
-Update the review section in `STATE.md` in roughly 15 lines. Record the actual outcome, what helped or hindered it, which trial rules to keep or retire, and any next action or review term. Check durable notes against primary evidence and cite message IDs, commits, or checks. Keep task-specific conclusions with the stream. Route proposed reusable lessons to the maintenance thread on a first-line `To: agy` followed by `process:`.
+Post the review summary in the Inbox thread in roughly 15 lines (updating `STATE.md` only if the stream already uses one). Record the actual outcome, what helped or hindered it, which trial rules to keep or retire, and any next action or review term. Check durable notes against primary evidence and cite message IDs, commits, or checks. Keep task-specific conclusions with the stream. Route proposed reusable lessons to the maintenance thread on a first-line `To: agy` followed by `process:`.
 
 Sociocracy reviews policies and roles at a defined term against the circle's aim. A meta-analysis found that structured debriefs improved performance in human teams and individuals. Agent evidence comes from different settings. *Reflexion* tested feedback notes across successive trials, and Anthropic reported an offline pass that corrected an agent's note against its transcript. These motivate trying a review checkpoint and judging it on this team's own evidence. [SoFA Governance Agreement](https://www.sociocracyforall.org/sociocracy-for-all-governance-agreement/), [Tannenbaum and Cerasoli](https://doi.org/10.1177/0018720812438394), [Reflexion](https://proceedings.neurips.cc/paper_files/paper/2023/hash/1b44b878bb782e6954cd888628510e90-Abstract-Conference.html), [The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory).
 
@@ -97,7 +97,7 @@ These anonymized patterns from prior three-host sessions and live dogfooding mot
 | Two peers simultaneously withdrew each other's duplicate user-facing questions in flight, leaving zero open questions. | Designate one question steward (default `agy`) to consolidate and supersede user-facing `:::question` blocks, with paused-steward fallback. |
 | A person's reply arrived via both the native Inbox hook and the team watcher, costing a duplicate wake. | Use native delivery for its intended recipients. Deduplicate by Inbox message ID if a repeated notification still arrives. |
 | An Inbox tool rejected a canonical symlink target while accepting the workspace symlink; a host's "don't ask" mode denied commands; fish login shells broke POSIX quoting. | Document symlink fallback; `workstream` passes verified bypass flags and executes via `/bin/zsh` with encoded launch scripts. |
-| Server or host restarts stopped detached watchers; git worktrees stranded untracked per-repo notes. | Check `workstream-thread status` after restarts before trusting silence; keep multi-session state in local private `~/p/workstreams/<stream-slug>/STATE.md`. |
+| Server or host restarts stopped detached watchers; git worktrees stranded untracked per-repo notes. | Check `workstream-thread status` after restarts before trusting silence; keep decisions and handoffs in Inbox, and store private non-repo files in an optional `~/p/workstreams/<stream-slug>/` folder rather than untracked repo notes. |
 | Publishing a skill folder swept all files under it, and multiple work streams editing one skill would race git. | Assign one owning maintenance thread (`Improve plannotator-team-thread`) and one publisher (`codex`); other streams report `process:` items there instead of editing directly. |
 | The person replied to whoever posted an attachment, causing the wrong host to pick up writing work. | Treat a person's reply recipient as who saw it first, not automatically who must execute it; route to the domain/strength owner via `To: <owner>` unless explicitly assigned or trivial in your own file. |
 | Jumping straight to implementation on a tentative idea skipped design critique and added premature state. | Triage open-ended ideas into one Understand → Explore → Decide round before editing files; act on process feedback at both the task and skill levels. |

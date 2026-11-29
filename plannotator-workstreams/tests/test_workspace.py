@@ -75,12 +75,14 @@ class WorkspaceTest(unittest.TestCase):
         plan = self.plan("resume", thread=self.title, cwd=[f"claude={second_dir}"])
         self.assertEqual([(label, shlex.split(cmd)) for label, cmd in plan], [
             (f"{self.title} (codex)", ["cd", "--", str(first_dir), "&&", "/bin/codex", "resume",
-                                       "--sandbox", "danger-full-access", "--ask-for-approval", "never", codex_id]),
+                                       "--sandbox", "danger-full-access", "--ask-for-approval", "never",
+                                       "--config", 'model_reasoning_effort="medium"', codex_id]),
             (f"{self.title} (claude)", ["cd", "--", str(second_dir), "&&", "/bin/claude",
-                                        "--dangerously-skip-permissions", "--name", self.title,
-                                        "--resume", claude_id]),
+                                        "--dangerously-skip-permissions", "--effort", "medium",
+                                        "--name", self.title, "--model", "sonnet", "--resume", claude_id]),
             (f"{self.title} (agy)", ["cd", "--", str(aliased), "&&", "/bin/agy",
-                                     "--dangerously-skip-permissions", "--conversation", agy_id]),
+                                     "--dangerously-skip-permissions", "--effort", "medium",
+                                     "--conversation", agy_id]),
         ])
 
     def test_ambiguous_session_requires_explicit_selection(self):
@@ -160,44 +162,6 @@ class WorkspaceTest(unittest.TestCase):
         with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.root)):
             with self.assertRaisesRegex(ValueError, f"Cannot find a unique native claude session {sid}"):
                 self.plan("start", session=[f"claude={sid}"], cwd=[f"claude={self.root}"])
-
-    def test_per_host_settings_apply_on_start_and_resume(self):
-        for host in workspace.team.HOSTS:
-            self.register(host, self.root)
-        config = workspace.team.roster_dir(self.thread) / "config.json"
-        config.write_text(json.dumps({"hosts": {
-            "codex": {"model": "codex-model", "effort": "high"},
-            "claude": {"model": "opus"},
-            "agy": {"effort": "low"},
-        }}))
-        for action in ("start", "resume"):
-            with self.subTest(action=action):
-                plan = self.plan(action, host=list(workspace.team.HOSTS))
-                codex, claude, agy = [shlex.split(cmd) for _, cmd in plan]
-                self.assertEqual(codex[codex.index("--model") + 1], "codex-model")
-                self.assertEqual(codex[codex.index("--config") + 1], 'model_reasoning_effort="high"')
-                self.assertEqual(claude[claude.index("--model") + 1], "opus")
-                if action == "start":
-                    self.assertEqual(claude[claude.index("--effort") + 1], "medium")
-                else:
-                    self.assertNotIn("--effort", claude)
-                self.assertEqual(agy[agy.index("--effort") + 1], "low")
-                self.assertNotIn("--model", agy)
-
-    def test_invalid_workstream_config_stops_before_opening_panes(self):
-        roster = workspace.team.roster_dir(self.thread)
-        roster.mkdir(parents=True)
-        config = roster / "config.json"
-        for value, error in [
-            ("{", "Invalid JSON"),
-            ('{"hosts":[]}', "optional hosts object"),
-            ('{"hosts":{"claude":{"tier":"high"}}}', "Invalid host settings"),
-            ('{"hosts":{"claude":{"effort":5}}}', "claude.effort"),
-        ]:
-            with self.subTest(value=value):
-                config.write_text(value)
-                with self.assertRaisesRegex(ValueError, error):
-                    self.plan("start", host=["claude"])
 
     def test_ambiguous_title_requires_id(self):
         self.add_thread("msg_second", self.title)

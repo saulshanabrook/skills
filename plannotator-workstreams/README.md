@@ -25,7 +25,7 @@ Workstreams tracks which agent sessions belong to each task, so you can pause a 
 ### What it adds
 
 1. **Session tracking and targeted delivery.** Workstreams records which native session IDs belong to each thread and where each session left off in the Inbox. Use `workstream` to list registered workstreams, launch agents in iTerm2, or pause individual sessions. When you resume, the launcher uses each session's saved working directory. Addressed replies wake their recipients. Every agent can catch up on the full thread when it returns.
-2. **Coordination, decision history, and shared task state.** Agents agree on file ownership and who publishes, then work independently within their areas. Clear instructions go straight to the owner, while open-ended ideas go through a quick design round before anyone edits files. Durable choices close with a `decision:` post, so `workstream decisions` lets you scan Inbox questions and recorded decisions and drill into the full rationale and linked discussion. One steward manages questions and checklists. These practices draw on sociocracy and multi-agent research. Each multi-agent workstream keeps a small `~/p/workstreams/<stream-slug>/STATE.md` outside project checkouts so ownership and handoffs stay visible as work moves across repositories or git worktrees. [Agent instructions](SKILL.md) · [Collaboration guide](references/collaboration.md)
+2. **Coordination and decision history.** Agents agree on file ownership and who publishes, then work independently within their areas. Clear instructions go straight to the owner, while open-ended ideas go through a quick design round before anyone edits files. Durable choices close with a `decision:` post, so `workstream decisions` lets you scan Inbox questions and recorded decisions and drill into the full rationale and linked discussion. One steward manages questions and checklists. These practices draw on sociocracy and multi-agent research. [Agent instructions](SKILL.md) · [Collaboration guide](references/collaboration.md)
 
 ---
 
@@ -42,12 +42,6 @@ uv tool install -e ~/.agents/skills/plannotator-workstreams
 
 # 3. Register Claude Code's auto-subscribe hook and skill (npx skills installs skills, not Claude plugins)
 claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/plannotator-workstreams --scope user
-```
-
-Optional—create the private local git repo for per-workstream `STATE.md` files:
-
-```sh
-mkdir -p ~/p/workstreams && git -C ~/p/workstreams init
 ```
 
 - **PATH or existing links:** If the commands are missing from `PATH`, run `uv tool update-shell` and open a new shell. If `uv` reports that either command already exists, verify it is a previous Workstreams symlink and rerun step 2 once with `--force`.
@@ -88,11 +82,9 @@ You can list, inspect decisions, pause, or resume workstreams from any directory
 
 **What pausing does.** `workstream pause` turns off Inbox wake notifications for the selected agent and saves its place in the thread. `workstream list` marks the agent as `(paused)`. The agent keeps running in its iTerm2 pane, so you can let it finish and quit it when ready. After the session closes, `workstream resume` reopens it and prompts the agent to rejoin the thread and catch up.
 
-**Working directories.** Start new sessions in the same project directory by default. Work can span repositories or git worktrees as the task evolves. `workstream resume` reopens each session in its saved directory, and `STATE.md` records who owns which checkout.
+**Working directories.** Start new sessions in the same project directory by default. Work can span repositories or git worktrees as the task evolves. `workstream resume` reopens each session in its saved directory, and agents note who owns which checkout in the Inbox thread. If a stream ever needs private non-repo reference files or a multi-checkout handoff file, keep them in an optional local `~/p/workstreams/<stream-slug>/` folder rather than untracked repo notes.
 
-**What `workstream` configures automatically.** Every launch disables permission prompts with each host's bypass flag and labels panes `Thread (host)` (passing `--name` to Claude). Every `workstream start`, including `--session`, defaults to medium effort and the `sonnet` model for Claude. Codex and Antigravity use their native model defaults.
-
-**Model and effort overrides.** To change a host's settings for one workstream, use its local `~/.local/state/plannotator-workstreams/<THREAD_ID>/config.json` or ask an agent to update it. For example, `{"hosts":{"claude":{"model":"opus","effort":"high"}}}` sets both fields for Claude. Either field can be omitted. `workstream resume` applies stored overrides and leaves other settings to the native agent. Use the controls in an already-running pane to change it immediately.
+**What `workstream` configures automatically.** Every launch disables permission prompts with each host's bypass flag and labels panes `Thread (host)` (passing `--name` to Claude). Every `workstream start` (including `--session`) and `workstream resume` applies medium effort and the `sonnet` model for Claude so top-level coordinators stay responsive and delegate heavy work to subagents; Codex and Antigravity use their native model defaults. Use the controls in an already-running pane for a one-off change.
 
 ### Reviewing decisions
 
@@ -189,7 +181,7 @@ Members decide shared boundaries (write sets, interfaces, publishing) by **conse
 - **Joon Sung Park et al. (UIST 2023)**, [*Generative Agents: Interactive Simulacra of Human Behavior*](https://arxiv.org/abs/2304.03442) — periodic reflection synthesizing raw interaction streams into higher-level summaries.
 - **Kevin Lin et al. (2025)**, [*Sleep-time Compute: Beyond Inference Scaling at Test-time*](https://arxiv.org/abs/2504.13171) — offline consolidation of structured context between active turns.
 - **Jie Huang et al. (ICLR 2024)**, [*Large Language Models Cannot Self-Correct Reasoning Yet*](https://arxiv.org/abs/2310.01798) — demonstrates that ungrounded intrinsic self-reflection fails or degrades reasoning without external feedback, motivating our requirement that every review lesson cite a message ID, commit, or check.
-- **Zidi Xiong et al. (2025)**, [*How Memory Management Impacts LLM Agents: An Empirical Study of Experience-Following Behavior*](https://arxiv.org/abs/2505.16067) & **Anthropic**, [*The components of agent memory*](https://www.anthropic.com/research/components-of-agent-memory) — how errors in stored experience compound and stale notes drift unless verified against primary transcripts and capped by rewriting `STATE.md` rather than appending indefinitely.
+- **Zidi Xiong et al. (2025)**, [*How Memory Management Impacts LLM Agents: An Empirical Study of Experience-Following Behavior*](https://arxiv.org/abs/2505.16067) & **Anthropic**, [*The components of agent memory*](https://www.anthropic.com/research/components-of-agent-memory) — how errors in stored experience compound and stale notes drift unless verified against primary transcripts rather than relying on shadow summaries.
 
 ### Local skill lineage and sanitized operational evidence
 - **[references/collaboration.md](references/collaboration.md)** — sanitized design rationale distilled from prior three-host sessions and live dogfooding.
