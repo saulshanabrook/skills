@@ -124,7 +124,7 @@ Recorded · Antigravity · 2026-11-28 17:44 · `msg_example03`
 Render the table with Rich inside `workstream` so the watcher hook can stay on system Python.
 ```
 
-- **How it works.** The text after `decision:` becomes the table outcome and the detail title. Put `Supersedes: msg_…` immediately below it to mark an earlier decision superseded. The detail view shows the rationale, followed by earlier cited messages and the discussion it can trace through Inbox replies.
+- **How it works.** The text after `decision:` becomes the table outcome and the detail title. Put `Supersedes: msg_…` immediately below it to mark an earlier decision superseded. Open a `decision:` row to see the rationale, cited messages, and traced Inbox replies. Open a `:::question` row to see its context, options with the answer marked, recommendation rationale, any note, and the row number of any linked closing decision.
 - **Terminal and piped output.** `workstream` uses Rich in a terminal. Piped tables use plain text and piped item details use Markdown. Use `workstream-thread decisions THREAD_ID` for the full chronological Markdown report.
 
 ---

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Optional
 from uuid import UUID
 
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID",
@@ -211,6 +212,7 @@ class DecisionEntry:
     outcome: str = ""
     question_key: str = ""
     replaced_by: str = ""
+    question: Optional[dict] = None
 
 
 def decision_entries(thread):
@@ -258,10 +260,9 @@ def decision_entries(thread):
                     details.append(outcome)
                 if answer.get("note"):
                     details.append(f"**Note**  {answer['note']}")
-            if state == "sent" and question.get("sent_reply_id"):
-                details.append(f"Reply `{question['sent_reply_id']}`")
             entries.append(DecisionEntry(mid, date, name, prompt, status, "\n\n".join(details),
-                                         outcome=outcome, question_key=question["key"]))
+                                         outcome=outcome, question_key=question["key"],
+                                         question=question))
     return entries
 
 
@@ -280,6 +281,8 @@ def render_decisions(thread, entries):
         lines.extend((f"## {entry.date} · {entry.title}", "", f"**{status}** · {entry.author} · {source}", ""))
         if entry.details:
             lines.extend((entry.details, ""))
+        if entry.status == "Answered" and entry.question and entry.question.get("sent_reply_id"):
+            lines.extend((f"Reply `{entry.question['sent_reply_id']}`", ""))
     return "\n".join(lines).rstrip()
 
 

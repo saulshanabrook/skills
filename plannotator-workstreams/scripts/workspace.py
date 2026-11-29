@@ -243,6 +243,10 @@ def decision_label(entry):
     return "".join(ch for ch in label if ch.isprintable())
 
 
+DECISION_STATUS_STYLES = {"Answered": "green", "Recorded": "cyan", "Open": "yellow",
+                          "Pending": "yellow", "Superseded": "dim"}
+
+
 def render_decision_overview(thread, entries, columns):
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
@@ -255,12 +259,10 @@ def render_decision_overview(thread, entries, columns):
     table.add_column("STATUS", width=max(6, *(len(entry.status.split(" (")[0]) for entry in entries)),
                      no_wrap=True)
     table.add_column("OUTCOME / QUESTION", ratio=1, no_wrap=True, overflow="ellipsis")
-    styles = {"Answered": "green", "Recorded": "cyan", "Open": "yellow",
-              "Pending": "yellow", "Superseded": "dim"}
     for index, entry in enumerate(entries, 1):
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         status = entry.status.split(" (")[0]
-        table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", Text(status, style=styles.get(status, "")),
+        table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", Text(status, style=DECISION_STATUS_STYLES.get(status, "")),
                       Text(decision_label(entry)))
     with console.capture() as output:
         console.print(Text(f"Decisions for {title}", style="bold"))
@@ -299,30 +301,82 @@ def decision_discussion(thread, entry):
     return [source for mid, source in messages.items() if mid in linked and source.get("body")]
 
 
-def render_decision_detail(thread, entries):
-    sections = []
-    for entry in entries:
-        timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
-        sections.extend((f"# {decision_label(entry)}", "",
-                         f"{entry.status} · {entry.author} · {timestamp:%Y-%m-%d %H:%M} · `{entry.message_id}`", ""))
+def decision_detail_sections(thread, entries, selected, *, terminal):
+    by_id = {message["id"]: message for message in thread["messages"]}
+    for entry in selected:
+        sections = []
+        sources = []
         if entry.outcome and entry.title != entry.outcome:
-            sections.extend((f"**Question**  {entry.title}", ""))
+            sections.append(f"**Question**  {entry.title}")
+        if entry.question:
+            question = entry.question
+            if question.get("context"):
+                sections.extend(("**Context**", question["context"]))
+            answer = (question.get("answer") or {}) if entry.status == "Answered" else {}
+            picked = answer.get("selected") or []
+            choices = []
+            for choice in question.get("choices") or []:
+                label = choice["label"]
+                marker = ""
+                if label in picked:
+                    marker = "**Selected:** "
+                elif label == question.get("recommendation"):
+                    marker = "**Recommended:** "
+                description = f" — {choice['description']}" if choice.get("description") else ""
+                choices.append(f"- {marker}{label}{description}")
+            if choices:
+                sections.extend(("**Options**", "\n".join(choices)))
+            if question.get("why"):
+                sections.extend(("**Why it was recommended**", question["why"]))
+            if entry.status == "Answered" and (reply := question.get("sent_reply_id")):
+                sources.append(("Reply", reply))
+                for index, candidate in enumerate(entries, 1):
+                    if candidate.question_key:
+                        continue
+                    parent = by_id[candidate.message_id].get("reply_to")
+                    if parent == reply or reply in re.findall(r"\bmsg_[A-Za-z0-9]+\b", candidate.details):
+                        sources.append((f"Related decision · row {index}", candidate.message_id))
         if entry.replaced_by:
-            sections.extend((f"Superseded by `{entry.replaced_by}`", ""))
+            sections.append(f"Superseded by `{entry.replaced_by}`")
         details = entry.details
         if entry.question_key and entry.outcome:
             details = details.removeprefix(entry.outcome).lstrip()
         if details:
-            sections.extend((details, ""))
-        if entry.question_key:
-            continue
-        discussion = decision_discussion(thread, entry)
+            sections.append(details)
+        discussion = [] if entry.question_key else decision_discussion(thread, entry)
         if discussion:
-            sections.extend(("## Linked discussion", ""))
+            sections.append("**Linked discussion**" if terminal else "## Linked discussion")
         for source in discussion:
             author = source["author"].get("name") or source["author"]["kind"].capitalize()
-            sections.extend((f"### {author} · `{source['id']}`", "", source["body"], ""))
-    return "\n".join(sections).rstrip()
+            label = f"**{author}** · {source['id']}" if terminal else f"### {author} · `{source['id']}`"
+            sections.extend((label, source["body"]))
+        yield entry, "\n\n".join(sections), sources
+
+
+def print_decision_detail(thread, entries, selected):
+    terminal = sys.stdout.isatty()
+    console = Console(width=min(shutil.get_terminal_size().columns, 96), highlight=False) if terminal else None
+    for index, (entry, body, sources) in enumerate(decision_detail_sections(thread, entries, selected, terminal=terminal)):
+        title = decision_label(entry)
+        timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
+        metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
+        if index:
+            print()
+        if console is None:
+            footer = "\n\n".join(f"{label} `{mid}`" for label, mid in sources)
+            print(f"# {title}\n\n{entry.status} · {metadata} · `{entry.message_id}`\n\n{body}\n\n{footer}".rstrip())
+        else:
+            console.print(Text(title, style="bold", justify="left"))
+            color = DECISION_STATUS_STYLES.get(entry.status.split(" (")[0], "")
+            status = Text().append(entry.status, style=color)
+            status.append(f" · {metadata} · {entry.message_id}", style="dim")
+            console.print(status)
+            if body:
+                console.print()
+                console.print(Markdown(body, justify="left"))
+            if sources:
+                console.print()
+                console.print(Text("\n".join(f"{label} {mid}" for label, mid in sources), style="dim"))
 
 
 def main():
@@ -372,11 +426,7 @@ def main():
                 selected = [entry for entry in entries if entry.message_id == args.item]
             if not selected:
                 raise ValueError(f"No decision record matches {args.item!r}. Run workstream decisions THREAD to see the rows.")
-            report = render_decision_detail(record, selected)
-            if sys.stdout.isatty():
-                Console().print(Markdown(report))
-            else:
-                print(report)
+            print_decision_detail(record, entries, selected)
             return
         if args.action == "pause":
             if args.cwd:

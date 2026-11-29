@@ -37,7 +37,8 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 
 ### Idea intake
 
-**Triage.** The router (default `agy`) classifies the person's post in one posted line (so anyone can reclassify it in one line):
+**Triage.** Before replying to a post that mixes several items, the router (default `agy`) splits it into numbered items, keeps the source and any dependencies, and selects the next action for each. Queue overlapping intakes on `steps` when they share a decision or reviewers. For open-ended visual feedback, name the reader's task and the design dimensions to examine before recommending a layout. [SoFA facilitation guide](https://www.sociocracyforall.org/facilitation/) · [Kunz and Rittel on issue-based information systems](https://escholarship.org/uc/item/5cj786v8)
+- *Factual question:* verify and answer directly.
 - *Clear instruction, bug, or feedback on an existing thing:* route straight to the owner.
 - *Routine reversible change within agreed scope:* the owner acts directly.
 - *Open-ended idea or "I'm not sure":* run one time-boxed round (one wake per member; the router synthesizes without waiting on a late piece).

@@ -268,8 +268,13 @@ class WorkspaceTest(unittest.TestCase):
         record = {"thread_id": self.thread, "subject": self.title, "messages": [
             {"id": "msg_question", "created_at": "2026-11-28T01:00:00Z", "author": author,
              "questions": [{"key": "q-sent", "prompt": "Which option?", "state": "sent",
-                            "answer": {"selected": ["Option A"]}}]},
-            {"id": "msg_outcome", "created_at": "2026-11-28T02:00:00Z", "author": author,
+                            "context": "Option A avoids a second store.",
+                            "choices": [{"label": "Option A"}, {"label": "Option B"}],
+                            "why": "It is easier to maintain.", "sent_reply_id": "msg_answer",
+                            "answer": {"selected": ["Option A"], "note": "Use it for this stream."}},
+                           {"key": "q-other", "prompt": "Which renderer?", "state": "open",
+                            "context": "This is the renderer context."}]},
+            {"id": "msg_outcome", "created_at": "2026-11-28T02:00:00Z", "author": author, "reply_to": "msg_answer",
              "body": "decision: " + "Use the Inbox " * 10 + "\n\nWhy: The reasoning is available in details."},
         ]}
         entries = workspace.team.decision_entries(record)
@@ -281,10 +286,19 @@ class WorkspaceTest(unittest.TestCase):
         self.assertNotIn("The reasoning is available", overview)
         self.assertTrue(all(len(line) <= 80 for line in overview.splitlines()))
 
-        args = ["workspace", "decisions", self.thread, "2"]
+        args = ["workspace", "decisions", self.thread, "1"]
         self.patch(sys, "argv", args)
         self.patch(workspace.team, "read_decision_thread", return_value=record)
-        for item in ("2", "msg_outcome"):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace.main()
+        self.assertTrue(output.getvalue().startswith("# Option A\n"))
+        self.assertIn("Option A avoids a second store.", output.getvalue())
+        self.assertIn("- **Selected:** Option A", output.getvalue())
+        self.assertIn("It is easier to maintain.", output.getvalue())
+        self.assertIn("Use it for this stream.", output.getvalue())
+        self.assertIn("Related decision · row 3 `msg_outcome`", output.getvalue())
+        self.assertNotIn("This is the renderer context.", output.getvalue())
+        for item in ("3", "msg_outcome"):
             args[3] = item
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 workspace.main()
@@ -310,7 +324,10 @@ class WorkspaceTest(unittest.TestCase):
             post("msg_close", "msg_approach1", agent, "decision: Use the first approach\nSee `msg_evidence`."),
             post("msg_later", "msg_request", person, "Later follow-up"),
         ]}
-        report = workspace.render_decision_detail(record, workspace.team.decision_entries(record))
+        entries = workspace.team.decision_entries(record)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace.print_decision_detail(record, entries, entries)
+        report = output.getvalue()
         self.assertTrue(report.startswith("# Use the first approach\n"))
         self.assertIn("### Claude Code · `msg_approach2`", report)
         for body in ("Earlier evidence", "Find the need", "First approach", "Second approach"):
