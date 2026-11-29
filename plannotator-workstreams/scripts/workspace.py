@@ -13,6 +13,11 @@ import subprocess
 import sys
 from uuid import UUID
 
+from rich.console import Console
+from rich.markdown import Markdown
+from rich.table import Table
+from rich.text import Text
+
 import team
 from native_session import launch_directory
 from session_live import is_session_live
@@ -244,26 +249,30 @@ def registered_workstreams(project=None, *, include_resolved=True):
 
 
 def list_workstreams(project, *, include_resolved=False):
-    rows = registered_workstreams(project, include_resolved=include_resolved)
+    rows = sorted(registered_workstreams(project, include_resolved=include_resolved))
     if not rows:
         print("No registered workstreams." if project is None else f"No registered workstreams in {project}.")
         return
-    table = [("WORKSTREAM", "INBOX PROJECT", "JOINED HOSTS", "THREAD ID"), *sorted(rows)]
+    if sys.stdout.isatty():
+        table = Table(box=None, pad_edge=False, expand=True)
+        table.add_column("WORKSTREAM", ratio=2, overflow="fold")
+        table.add_column("INBOX PROJECT", ratio=2, overflow="fold")
+        table.add_column("JOINED HOSTS", ratio=1, overflow="fold")
+        for title, project_path, hosts, thread in rows:
+            label = Text(title, style="bold")
+            label.append(f"\n{thread}", style="dim")
+            joined = Text(", ").join(Text(host, style="yellow" if host.endswith(" (paused)") else "")
+                                      for host in hosts.split(", "))
+            table.add_row(label, Text(project_path), joined)
+        Console(highlight=False).print(table)
+        return
+    table = [("WORKSTREAM", "INBOX PROJECT", "JOINED HOSTS", "THREAD ID"), *rows]
     widths = [max(map(len, column)) for column in zip(*table)]
     for row in table:
         print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
 
 
 def render_decision_overview(thread, entries, columns):
-    try:
-        from rich.console import Console
-        from rich.table import Table
-        from rich.text import Text
-    except ModuleNotFoundError as exc:
-        if exc.name != "rich":
-            raise
-        raise ValueError("Install or reinstall Workstreams with uv tool install -e to use the decision table.") from exc
-
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
     if not entries:
@@ -340,7 +349,11 @@ def main():
                 selected = [entry for entry in entries if entry.message_id == args.item]
             if not selected:
                 raise ValueError(f"No decision record matches {args.item!r}. Run workstream decisions THREAD to see the rows.")
-            print(team.render_decisions(record, selected))
+            report = team.render_decisions(record, selected)
+            if sys.stdout.isatty():
+                Console().print(Markdown(report))
+            else:
+                print(report)
             return
         if args.action == "pause":
             if args.cwd:
@@ -352,7 +365,9 @@ def main():
                     print(shlex.join(command))
                 else:
                     subprocess.run(command, check=True)
-                    print(f"Paused {host} Inbox notifications. Quit its terminal session when ready.")
+                    Console(highlight=False).print(Text(f"Paused {host}", style="yellow"),
+                                                   "Inbox notifications. Quit its terminal session when ready.",
+                                                   soft_wrap=True)
             return
         panes = launch_plan(args)
         if args.dry_run:
