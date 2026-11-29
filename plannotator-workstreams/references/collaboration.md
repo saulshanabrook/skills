@@ -86,7 +86,7 @@ flowchart TD
     captured -->|"Linked contribution"| exploring["Exploring"]
     exploring -->|"Open or picked question"| waiting["Waiting"]
     waiting -->|"Answer sent"| exploring
-    exploring -->|"decision: + Resolves:"| decided["Decided"]
+    exploring -->|"decision: + Resolves:"| decided["Decision recorded"]
     decided -->|"Implements:"| reported["Implementation reported"]
     decided -->|"Implements: + Shipped:"| shipped["Shipped"]
     reported -. "Later attested report" .-> shipped
@@ -110,7 +110,7 @@ flowchart TD
         inbox["Thread and ordered messages<br/>Native questions, answers and steps"]
     end
     subgraph projection["2 · Derived by Workstreams"]
-        topics["Topics → current decision and prior revisions<br/>Delivery evidence → decision or direct fix"]
+        topics["Topics → current decision and prior revisions<br/>Implementation and measurements → decision or direct fix"]
         routing["Recipient routing<br/>To: and native replies or tags"]
     end
     subgraph local["3 · Stored locally by Workstreams"]
@@ -170,16 +170,21 @@ The person can steer in prose or answer a native question.
 | `reopened: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. The previous decision and delivery reports remain readable until a new decision or closure. |
 | `closed: Reason` / `dropped: Reason` | Closes topics named in `Resolves:`. |
 | `Shipped: Summary` | Attests completion for all targets named in the report's `Implements:` header. |
-| `Working if: Criterion` / `Review-after: Date or condition` | Records an outcome criterion or review term on an agreement. |
-| `In effect: Evidence` / `Delivery: none` | Records affirmative applicability or that no deliverable is expected. |
-| `Topic: msg_decision` + `Withdrawn: Reason` | Withdraws that exact agreement revision and retains its delivery and checks. |
+| `Working if: Criterion` / `Review date: Date or condition` | Records an outcome criterion or review term on a decision. |
+| `Consent: Evidence` / `Live: Evidence` | Records evidence of consent or that a decision is in effect. |
+| `Implementation: none` | Records that no deliverable is expected. |
+| `Topic: msg_decision` + `Withdrawn: Reason` | Withdraws that exact decision revision and retains its implementation and measurements. |
 | `Ref: Reference` / `Reach: local` | Names a delivery reference and its reported destination independently. Allowed reach: local, branch, main, released. |
-| `Topic: msg_decision` + `Checked: working — Evidence` | Records an outcome check on that revision or a direct FIX topic. Outcomes: working, adjust, reopen. |
+| `Topic: msg_decision` + `Measured: working — Evidence` | Records a measurement of the outcome on that revision or a direct FIX topic. Outcomes: working, adjust, reopen. |
 
 Delivery references and reach are reported by the author. The projection does not resolve them.
 Delivery fields can also appear together at the end of the attestation, as in
 `Shipped: Added the cache (ref: c0ffee1, reach: branch)`.
-A check asking to reopen leaves the existing agreement in place until a reopening is recorded.
+Each measurement names one target. A missing or ambiguous target is flagged.
+A measurement asking to reopen leaves the existing decision in place until a reopening is recorded.
+Older `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers remain readable.
+Some historical reports name a commit in prose. A published commit or local commit
+can be shown as reported evidence when the report names it explicitly.
 
 Operational cards and questions without a tracked topic stay in Inbox. A question with
 no explicit link can attach to the sole tracked topic captured in its own message.

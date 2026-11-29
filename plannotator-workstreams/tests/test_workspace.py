@@ -460,7 +460,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("A partial report may arrive early.", detail(1)[4])
         self.assertNotIn("Topic: msg_capture/T2", detail(1)[4])
         self.assertIn("Explicit attestation", detail(1)[4])
-        self.assertNotIn("Implementation", detail(1)[4])
+        self.assertNotIn("## Implementation", detail(1)[4])
         self.assertFalse(any(mid == "msg_tangent" for _, _, mid in detail(0)[5]))
 
         record = dict(fixture, messages=fixture["messages"][:12])
@@ -471,7 +471,11 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(select("msg_capture/T1"), 0)
         self.assertEqual([entry.topic.key for entry in workspace.match_decision_item(entries, "msg_joint")],
                          ["msg_capture/T1", "msg_capture/T2"])
-        self.assertEqual(detail(0)[1], "Shipped")
+        self.assertEqual(detail(0)[1], "Reported (no ref)")
+        self.assertIn("## Decision", detail(0)[4])
+        self.assertIn("## Implementation", detail(0)[4])
+        self.assertIn("## Measure", detail(0)[4])
+        self.assertIn("No measurement of the outcome recorded.", detail(0)[4])
         self.assertIn("Shipped: The reader now shows short descriptions.", detail(0)[4])
         self.assertNotIn("Late release", detail(0)[4])
         self.assertEqual(detail(1)[1], "Superseded")

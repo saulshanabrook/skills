@@ -219,7 +219,7 @@ CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
 RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
 CHECK_LINE = re.compile(
-    rf"Checked:[ \t]+({'|'.join(model.CHECK_OUTCOMES)})(?:[ \t]+[—–-][ \t]+(\S.*))?",
+    rf"(?:Measured|Checked):[ \t]+({'|'.join(model.CHECK_OUTCOMES)})(?:[ \t]+[—–-][ \t]+(\S.*))?",
     re.IGNORECASE,
 )
 WITHDRAW_LINE = re.compile(r"Withdrawn:[ \t]+(\S.*)", re.IGNORECASE)
@@ -228,6 +228,10 @@ METADATA_LINE = re.compile(
     r"(?:\*\*)?(?:[ \t]+(.*))?$", re.IGNORECASE,
 )
 INLINE_DELIVERY = re.compile(r" \((ref|reach):\s*([^()]+)\)\s*$", re.IGNORECASE)
+LEGACY_DELIVERY = re.compile(
+    r"(?:^Published (?:in|as) |^(?:Shipped:[ \t]+)?Local commit )"
+    r"[\x60]*([a-f0-9]{7,40})\b(.*)", re.IGNORECASE,
+)
 CLOSE_LINE = re.compile(rf"(?:{'|'.join(model.CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
 REOPEN_LINE = re.compile(rf"{model.REOPEN}:[ \t]+(\S.*)", re.IGNORECASE)
 HOST_LABEL = re.compile(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
@@ -257,6 +261,7 @@ class Agreement:
     working_if: str = ""
     review_after: str = ""
     effect: str = ""
+    consent: str = ""
     no_delivery: bool = False
     withdrawal: str = ""
 
@@ -357,6 +362,12 @@ def record_metadata(body):
                 fence = None
         elif fence is None and (match := METADATA_LINE.fullmatch(line.rstrip())):
             fields.setdefault(match[1].lower(), (match[2] or "").strip())
+        elif fence is None and (match := LEGACY_DELIVERY.match(line)):
+            fields.setdefault("legacy ref", f"commit {match[1]}")
+            if "local commit" in match[0].lower():
+                fields.setdefault("legacy reach", "local")
+            elif re.search(r"\b(?:on|remote) [\x60]*main\b", match[2], re.IGNORECASE):
+                fields.setdefault("legacy reach", "main")
     return fields
 
 
@@ -457,14 +468,21 @@ def decision_entries(thread):
                 if previous in decisions:
                     superseded[previous] = mid
             fields = record_metadata(details)
-            for field_name in ("working if", "review-after"):
+            for field_name in ("working if", "review date", "review-after"):
                 if field_name in fields and not fields[field_name]:
                     warnings.append((mid, f"Unparsed agreement field: {field_name}"))
-            effect = fields.get("in effect", "")
+            effect = fields.get("live", fields.get("in effect", ""))
+            consent = fields.get("consent", "")
+            agreement_status = "Recorded"
+            if effect:
+                agreement_status = "Live"
+            elif consent:
+                agreement_status = "Consented"
             agreement = Agreement(
-                mid, "In effect" if effect else "Accepted",
-                fields.get("working if", ""), fields.get("review-after", ""), effect,
-                fields.get("delivery", "").lower() == "none",
+                mid, agreement_status, working_if=fields.get("working if", ""),
+                review_after=fields.get("review date", fields.get("review-after", "")),
+                effect=effect, consent=consent,
+                no_delivery=fields.get("implementation", fields.get("delivery", "")).lower() == "none",
             )
             decisions[mid] = DecisionEntry(mid, date, name, outcome, "Decided", details, agreement=agreement)
             ordered.append(decisions[mid])
@@ -499,7 +517,7 @@ def decision_entries(thread):
             first, _, rest = details.partition("\n")
             check = CHECK_LINE.fullmatch(first.rstrip())
             withdrawal = WITHDRAW_LINE.fullmatch(first.rstrip())
-            if first.lower().startswith("checked:") and not check:
+            if first.lower().startswith(("measured:", "checked:")) and not check:
                 warnings.append((mid, "Unparsed outcome check"))
             if check and not outcome:
                 evidence = "\n\n".join(part for part in (check[2], rest.strip()) if part)
@@ -542,8 +560,11 @@ def decision_entries(thread):
                             warnings.append((mid, "Unparsed delivery field: reach"))
                         if "ref" in fields and not fields["ref"]:
                             warnings.append((mid, "Unparsed delivery field: ref"))
+                        if "reach" not in fields:
+                            reach = fields.get("legacy reach", "")
                         delivery = Delivery(message, details, attested,
-                                            fields.get("ref", ""), reach if reach in model.DELIVERY_REACHES else "")
+                                            fields.get("ref", fields.get("legacy ref", "")),
+                                            reach if reach in model.DELIVERY_REACHES else "")
                     reports.setdefault(target, []).append(delivery)
                     if topic:
                         topic.activity = max(topic.activity, date)

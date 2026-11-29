@@ -23,11 +23,12 @@ class WorkstreamModelTest(unittest.TestCase):
             ("msg_ship", "Implements: msg_old\nShipped: Built and checked.\nRef: commit c0ffee1\nReach: local"),
             ("msg_check", "Topic: msg_old\nChecked: reopen — A later run used stale data."),
             ("msg_withdraw", "Topic: msg_old\nWithdrawn: Replaced the cache design."),
-            ("msg_new", "Resolves: msg_capture/T1\nSupersedes: msg_old\ndecision: Use isolated caches"),
+            ("msg_new", "Resolves: msg_capture/T1\nSupersedes: msg_old\ndecision: Use isolated caches\n"
+                        "Consent: All hosts consented.\nReview date: After the next release."),
             ("msg_late", "Topic: msg_old\nChecked: working — Old behavior reproduced."),
             ("msg_fix", "T1: Repair the reader — avoid blank output → FIX"),
             ("msg_ship_fix", "Implements: msg_fix/T1\nShipped: Restored the reader."),
-            ("msg_check_fix", "Topic: msg_fix/T1\nChecked: adjust\n\nOutput still wraps."),
+            ("msg_check_fix", "Topic: msg_fix/T1\nMeasured: adjust\n\nOutput still wraps."),
             ("msg_invalid", "Topic: msg_new\nChecked: working"),
             ("msg_fence", "Implements: msg_new\nShipped: Candidate only.\n"
                           "\x60\x60\x60text\nRef: example\nReach: released\n\x60\x60\x60\n> Reach: main"),
@@ -39,10 +40,10 @@ class WorkstreamModelTest(unittest.TestCase):
                      "created_at": f"2026-11-29T18:{i:02}:00Z"} for i, (mid, body) in enumerate(bodies)]
         entries = team.decision_entries({"messages": messages[:6]})
         topic, rule = entries
-        self.assertEqual(topic.agreement.status, "Accepted")
+        self.assertEqual(topic.agreement.status, "Recorded")
         self.assertEqual(topic.agreement.working_if, "Old results never leak.")
         self.assertEqual(topic.agreement.review_after, "After three runs.")
-        self.assertEqual(rule.agreement.status, "In effect")
+        self.assertEqual(rule.agreement.status, "Live")
         self.assertTrue(rule.agreement.no_delivery)
         self.assertFalse(rule.deliveries)
         self.assertEqual([(d.attested, d.reference, d.reach) for d in topic.deliveries],
@@ -56,6 +57,8 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertEqual(withdrawn.checks, topic.checks)
         revised, rule, fixed = team.decision_entries({"messages": messages})
         self.assertEqual(revised.agreement.revision, "msg_new")
+        self.assertEqual(revised.agreement.status, "Consented")
+        self.assertEqual(revised.agreement.review_after, "After the next release.")
         self.assertEqual(revised.checks, ())
         self.assertEqual((revised.deliveries[0].reference, revised.deliveries[0].reach), ("", ""))
         self.assertEqual((revised.deliveries[1].reference, revised.deliveries[1].reach), ("c0ffee2", "branch"))

@@ -352,6 +352,16 @@ def list_workstreams(project, *, include_resolved=False):
 DECISION_GROUPS = ("Active & In Progress", "Shipped & Closed", "Recorded decisions")
 
 
+def decision_index_status(entry):
+    if entry.stage == "Decided" and entry.agreement:
+        return entry.agreement.status
+    if entry.stage == "Shipped" and entry.deliveries:
+        if any(report.attested and report.reference for report in entry.deliveries):
+            return "Implemented"
+        return "Reported (no ref)"
+    return entry.stage
+
+
 def decision_group(entry):
     if entry.stage in model.COMPLETED_STAGES:
         return "Shipped & Closed"
@@ -398,7 +408,7 @@ def render_decision_overview(thread, entries, columns):
     table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
     table.add_column("#", justify="right", width=len(str(len(entries))), no_wrap=True)
     table.add_column("UPDATED (LOCAL)", width=16, no_wrap=True, style="dim")
-    table.add_column("STATUS", width=max(6, *(len(entry.stage) for entry in entries)),
+    table.add_column("STATUS", width=max(6, *(len(decision_index_status(entry)) for entry in entries)),
                      no_wrap=True)
     table.add_column("TOPIC / DECISION", ratio=1, no_wrap=True, overflow="ellipsis")
     previous_group = None
@@ -408,7 +418,7 @@ def render_decision_overview(thread, entries, columns):
             table.add_row("", "", "", Text(group, style="bold dim"))
             previous_group = group
         timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
-        status = entry.stage
+        status = decision_index_status(entry)
         table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", Text(status, style=model.STAGE_STYLES.get(status, "")),
                       Text(index_summary(entry.title)))
     with console.capture() as output:
@@ -474,7 +484,10 @@ FEEDBACK_PREAMBLE = re.compile(
 FEEDBACK_QUOTE = re.compile(r"(?m)^### \d+\. Feedback on:[ \t]*(.*)$")
 CHANGES_HEADING = re.compile(r"\A(?:- )?(?:\*\*What changes:\*\*|What changes:)[ \t]*", re.IGNORECASE)
 CARD_START = re.compile(r"(?m)^:::[ \t]*(?:question|action|run|secret)\b")
-RATIONALE_START = re.compile(r"(?m)^(?=(?:- )?(?:\*\*)?(?:Need|Dimensions|Pieces|Why|Objections kept|Review-after):)")
+RATIONALE_START = re.compile(
+    r"(?m)^(?=(?:- )?(?:\*\*)?(?:Need|Dimensions|Pieces|Why|Objections(?: kept)?|"
+    r"Concerns|Review-after|Review date|Working if):)"
+)
 
 
 def reading_markdown(body, *, linked_ids=(), quoted=False):
@@ -570,7 +583,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 sections.extend(("**Why reopened**", topic.reopening))
             deliveries = {report.source["id"] for report in entry.deliveries}
             question_replies = {question.question.get("sent_reply_id") for question in topic.questions}
-            excluded = {*topic.revisions, *deliveries, *question_replies, entry.message_id}
+            check_ids = {check.source["id"] for check in entry.checks}
+            excluded = {*topic.revisions, *deliveries, *check_ids, *question_replies, entry.message_id}
             thinking = []
             for source in discussion:
                 mid = source["id"]
@@ -612,17 +626,22 @@ def decision_detail_sections(thread, entries, selected, *, human):
         else:
             sections.append("Recorded directly (no captured topic).")
 
-        sections.append("## Decision")
+        sections.append("## Previous decision" if topic and topic.reopening else "## Decision")
+        if entry.agreement:
+            sections.append(f"**{entry.agreement.status}**")
+            if entry.agreement.withdrawal:
+                sections.append(entry.agreement.withdrawal)
         details = reading_markdown(entry.details, linked_ids=linked_ids) if human else entry.details
         if topic:
             if topic.revision:
-                sections.append(f"**Previous decision**  {entry.outcome}" if topic.reopening else entry.outcome)
+                sections.append(entry.outcome)
                 sources.append(("Decision", topic.revision))
             elif topic.closure:
                 sections.append(topic.closure)
                 details = ""
             else:
-                sections.append("No decision yet.")
+                sections.append("No decision needed for a direct fix." if topic.process == "FIX"
+                                else "No decision recorded yet.")
             earlier = [mid for mid in topic.revisions if mid != topic.revision]
             if earlier:
                 revisions = [team.record_headers(by_id[mid]["body"])[1] for mid in earlier]
@@ -638,15 +657,34 @@ def decision_detail_sections(thread, entries, selected, *, human):
             sections.append(details)
         if entry.replaced_by:
             sources.append(("Superseded by", entry.replaced_by))
-        if entry.deliveries or (not topic or topic.revision):
-            sections.append("## Previous delivery" if topic and topic.reopening else "## Delivery")
+        if entry.deliveries or entry.agreement or (not topic or topic.revision):
+            sections.append("## Previous implementation" if topic and topic.reopening else "## Implementation")
             if not entry.deliveries:
-                sections.append("No implementation report linked.")
+                sections.append("No implementation expected." if entry.agreement and entry.agreement.no_delivery
+                                else "No implementation recorded.")
             for report in entry.deliveries:
                 source = report.source
                 author = source["author"].get("name") or "Agent"
-                sections.extend((f"Reported by {author}", reading_markdown(report.body, quoted=True)))
+                if report.attested:
+                    delivery_status = "Implemented" if report.reference else "Reported (no ref)"
+                else:
+                    delivery_status = "Implementation reported"
+                description = f"**{delivery_status}** · {author}"
+                if report.reach:
+                    description += f" · reported reach: {report.reach}"
+                if report.reference:
+                    description += f"\n\n**Reference**  {report.reference}"
+                sections.extend((description, reading_markdown(report.body, quoted=True)))
                 sources.append(("Implementation report", source["id"]))
+        if entry.agreement or entry.deliveries or entry.checks:
+            sections.append("## Previous measurements" if topic and topic.reopening else "## Measure")
+            if not entry.checks:
+                sections.append("No measurement of the outcome recorded.")
+            for check in entry.checks:
+                author = check.source["author"].get("name") or "Agent"
+                sections.extend((f"**{check.outcome.capitalize()}** · {author}",
+                                 reading_markdown(check.evidence, quoted=True)))
+                sources.append(("Measurement", check.source["id"]))
         discussion_sections = []
         for source in discussion:
             author = source["author"].get("name") or source["author"]["kind"].capitalize()
@@ -677,7 +715,8 @@ def print_decision_detail(thread, entries, selected):
             transcript = "\n\n".join(f"{label}\n\n{content}" for label, content, _ in discussion)
             body = f"{body}\n\n## Sources\n\n{transcript}"
         address = entry.topic.key if entry.topic else entry.message_id
-        print(f"# {title}\n\n{entry.status} · {metadata} · `{address}`\n\n{body}\n\n{footer}".rstrip())
+        status = entry.status if entry.stage_detail else decision_index_status(entry)
+        print(f"# {title}\n\n{status} · {metadata} · `{address}`\n\n{body}\n\n{footer}".rstrip())
 
 
 def match_decision_item(entries, item):
@@ -705,19 +744,20 @@ def decision_snapshot(thread, entries):
             count = len(entry.deliveries)
             metadata += f" · {count} {'report' if count == 1 else 'reports'}"
         ids = [("Source", entry.topic.key if entry.topic else entry.message_id), *sources]
-        return (index_summary(entry.title), entry.status, metadata, entry.stage, body, discussion,
+        status = decision_index_status(entry)
+        return (index_summary(entry.title), entry.status if entry.stage_detail else status, metadata, status, body, discussion,
                 "\n".join(f"{label} {mid}" for label, mid in ids))
 
     rows = {}
     groups = {}
-    status_width = max((len(entry.stage) for entry in entries), default=0)
+    status_width = max((len(decision_index_status(entry)) for entry in entries), default=0)
     for entry in entries:
-        status = entry.stage
+        status = decision_index_status(entry)
         timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
         label = index_summary(entry.title)
         address = entry.topic.key if entry.topic else entry.message_id
         brief = entry.outcome
-        if status in ("Shipped", "Implementation reported") and entry.deliveries:
+        if entry.stage in ("Shipped", "Implementation reported") and entry.deliveries:
             brief = entry.deliveries[-1].body.removeprefix("Shipped:")
         elif entry.topic and status == "Waiting":
             brief = next((card.title for card in entry.topic.questions if card.stage in ("Open", "Pending")), "")
