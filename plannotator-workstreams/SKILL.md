@@ -11,13 +11,10 @@ Use one Inbox thread per work stream on the same Mac and OS account, keyed by it
 
 ## Install CLI commands (one-time per Mac)
 
-From the installed skill folder (`~/.agents/skills/plannotator-workstreams`, or `~/p/skills/plannotator-workstreams` in a direct checkout), symlink the two scripts into `~/.local/bin` (must be symlinks, not copies, so sibling imports resolve; omit `-f` so conflicting commands are reported):
+Install `workstream` and `workstream-thread` onto `PATH` from the installed skill folder (`~/.agents/skills/plannotator-workstreams`, or `~/p/skills/plannotator-workstreams` in a direct checkout) using an editable `uv` tool install:
 
 ```sh
-chmod +x ~/.agents/skills/plannotator-workstreams/scripts/team.py ~/.agents/skills/plannotator-workstreams/scripts/workspace.py
-mkdir -p ~/.local/bin
-ln -s ~/.agents/skills/plannotator-workstreams/scripts/team.py ~/.local/bin/workstream-thread
-ln -s ~/.agents/skills/plannotator-workstreams/scripts/workspace.py ~/.local/bin/workstream
+uv tool install -e ~/.agents/skills/plannotator-workstreams
 ```
 
 ## Launch, resume, or pause an iTerm2 workspace
@@ -64,6 +61,7 @@ Read [references/collaboration.md](references/collaboration.md) for detailed pra
   - **Claude Code:** creative architecture, framing, and independent adversarial review (conserve quota for high-leverage upfront critique and final review rather than routine prep).
   - **The facilitator is never on anyone's critical path.** Members execute inside their own domains without waiting on facilitator turns.
 - **Consent for policy, autonomy for operations.** Agree once on the domain split: owned **write sets** (disjoint files or isolated git branches/worktrees), shared interfaces, and the single publisher. Inside your write set, decide and act independently. When a change touches another owner's area, post `To: <owner>`: if **reversible**, proceed and revert on a reasoned objection (naming a concrete consequence); if **irreversible**, wait for an explicit yes from the **owning peer** (or the person if that owner is paused). Changing **the person's decision** always requires an explicit yes from **the person**. The proposer's `decision:` post is the record.
+- **Route replies by domain, not reply button.** When the person replies to your message (often because it carried the attachment or reply button), treat yourself as who saw it first—not automatically who must execute it. Unless the person explicitly asked *you* to do it or it is a tiny fix in your own file, check whether the work belongs in another host's domain or default strength and hand it off via `To: <owner>` citing the person's message ID.
 - **Questions to the person.** Because Inbox `supersedes` only withdraws the sender's own questions, draft user-facing `:::question` blocks `To: agy` (the question steward) so one owner consolidates and supersedes them without in-flight races. If the steward is paused or unavailable, post the question yourself and note that the steward is paused.
 - **Capacity, pausing, and unannounced stops.**
   - *Planned pause:* stop delivery (`workstream pause` or `workstream-thread stop "$THREAD_ID" --host "$HOST"`), post `To: all` with what is frozen versus handed over, the person's framing (with message ID), and your own design marked unverified. Consent never waits on a paused member; facilitator, question-steward, reviewer, and publisher duties pass explicitly to an active member, while a paused member's write set stays frozen unless handed over by that member or the person.
