@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from textwrap import shorten
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from rich.console import Console
 from rich.table import Table
@@ -72,7 +72,12 @@ def primary_git_worktree(directory):
     return None
 
 
-def resolve_thread(thread, project_path, *, registered=False, use_primary_worktree=False):
+def inbox_thread_name_key(name):
+    # Plannotator ignores case and normalizes spacing when routing a named send.
+    return " ".join(name.split()).casefold()
+
+
+def resolve_thread(thread, project_path, *, registered=False, use_primary_worktree=False, allow_create=False):
     if registered:
         matches = [(title, Path(root), tid) for title, root, _, tid in registered_workstreams()
                    if thread in (tid, title)]
@@ -88,7 +93,7 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
         while True:
             try:
                 rows = team.project_history(team.journal_for(project))
-            except team.ProjectJournalMissing as exc:
+            except (team.ProjectJournalMissing, FileNotFoundError) as exc:
                 rows = {}
                 missing = exc
             else:
@@ -98,6 +103,11 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
                 if record["id"] == record["thread_id"] and
                 (record.get("thread_name") or record.get("subject")) == thread
             ]
+            if not matches and allow_create and not team.THREAD_ID.fullmatch(thread):
+                key = inbox_thread_name_key(thread)
+                matches = [record["id"] for _, record in rows.values()
+                           if record["id"] == record["thread_id"] and not record.get("resolved_at")
+                           and record.get("thread_name") and inbox_thread_name_key(record["thread_name"]) == key]
             if len(matches) == 1:
                 thread = matches[0]
                 record = rows[thread][1]
@@ -108,6 +118,8 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
                     project = project_path = primary
                     use_primary_worktree = False
                     continue
+            if not matches and allow_create and not team.THREAD_ID.fullmatch(thread):
+                return None, thread, project_path
             if missing and project == original_project:
                 raise missing
             where = str(project)
@@ -118,24 +130,74 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
     return thread, title, project_path
 
 
+def create_thread(title, project):
+    # The CLI is the opener, even when invoked from inside an agent. Keep the
+    # installation settings it needs here and give it a stable identity.
+    env = {key: os.environ[key] for key in (
+        "PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "PLANNOTATOR_DATA_DIR",
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    ) if key in os.environ}
+    identity = str(uuid5(NAMESPACE_URL, json.dumps(["plannotator-workstreams", str(project.resolve()), title])))
+    payload = {
+        "project_path": str(project), "thread": title, "subject": title,
+        "body": "To: all\n\nWorkstream created. The team is waiting for a task.",
+        "idempotency_key": f"workstream-start/{identity}",
+    }
+    result = subprocess.run(
+        ["plannotator", "inbox", "call", "--session", identity, "send_message", "-"],
+        env=env, input=json.dumps(payload), text=True, capture_output=True,
+    )
+    if result.returncode:
+        raise ValueError(f"Could not create Inbox thread {title!r}: {result.stderr.strip() or result.returncode}")
+    try:
+        response = json.loads(result.stdout)
+        thread = response["thread_id"]
+        root = Path(response["project"]["root"])
+        opened = response["new_thread"]
+        if not isinstance(thread, str) or not team.THREAD_ID.fullmatch(thread) or type(opened) is not bool:
+            raise ValueError("invalid thread ID")
+        if not root.is_absolute() or any(ord(ch) < 32 or ord(ch) == 127 for ch in str(root)):
+            raise ValueError("invalid project directory")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"Inbox returned an invalid thread or project for {title!r}. Check the Inbox before retrying.") from exc
+    if not opened:
+        raise ValueError(f"Inbox matched an existing thread ({thread}) in {root}. "
+                         f"Run workstream start {thread} --project {shlex.quote(str(root))}.")
+    return thread, root
+
+
 def selected_members(args, project_path):
     sessions = {host: str(UUID(value)) for host, value in host_options(args.session).items()}
+    name = args.thread.strip() if args.action == "start" else args.thread
+    if not name:
+        raise ValueError("Supply a non-empty Inbox thread name or ID")
     thread, title, project_path = resolve_thread(
-        args.thread, project_path, registered=args.project is None and args.action in ("pause", "resume"),
+        name, project_path, registered=args.project is None and args.action in ("pause", "resume"),
         use_primary_worktree=args.project is None and args.action == "start",
+        allow_create=args.action == "start",
     )
     registered = {host: {} for host in team.HOSTS}
-    for file in sorted(team.roster_dir(thread).glob("*/*/registration.json")):
-        registration = json.loads(file.read_text())
-        registered[registration["host"]][registration["session"]] = registration
+    if thread:
+        for file in sorted(team.roster_dir(thread).glob("*/*/registration.json")):
+            registration = json.loads(file.read_text())
+            registered[registration["host"]][registration["session"]] = registration
 
     hosts = list(dict.fromkeys(args.host))
     if args.action == "start":
         hosts = list(dict.fromkeys([*hosts, *sessions]))
+        if not hosts:
+            installed = [host for host in team.HOSTS if shutil.which(host)]
+            if not installed:
+                raise ValueError("Install at least one of codex, claude, or agy and add it to PATH")
+            hosts = [host for host in installed if not registered[host]]
+            for host in installed:
+                if registered[host]:
+                    print(f"{host} is already registered. Use workstream resume if its pane is closed.",
+                          file=sys.stderr)
     elif not hosts:
         hosts = list(sessions) or [host for host in team.HOSTS if registered[host]]
-    if not hosts:
-        raise ValueError("Select a --host or --session to start, or join a session before resuming or pausing")
+        if not hosts:
+            raise ValueError("Join a session before resuming or pausing")
     if sessions.keys() - set(hosts):
         raise ValueError("A --session was supplied for a host outside the selection")
     members = {}
@@ -161,7 +223,9 @@ def launch_plan(args):
     directories = host_options(args.cwd)
     if directories.keys() - members.keys():
         raise ValueError("A --cwd was supplied for a host outside the launch")
-    panes = []
+    planned = []
+    if not project_path.is_dir():
+        raise ValueError(f"Inbox project is not a directory: {project_path}")
     for host, (sid, registration) in members.items():
         native_session = registration
         if sid and native_session is None:
@@ -199,6 +263,19 @@ def launch_plan(args):
             if host != "codex":
                 command.append("--resume" if host == "claude" else "--conversation")
             command.append(sid)
+        if any(ord(ch) < 32 or ord(ch) == 127 for arg in [name, str(directory), str(project_path), *command]
+               for ch in arg):
+            raise ValueError("Launch directories and arguments must contain no terminal control characters")
+        planned.append((name, directory, command, host, sid, registration))
+    if planned and thread is None:
+        if args.dry_run:
+            print(f"Would create Inbox thread {title!r} in {project_path}")
+            thread = "msg_NEWWORKSTREAM"
+        else:
+            thread, project_path = create_thread(title, project_path)
+            print(f"Created Inbox thread {title!r} ({thread})")
+    panes = []
+    for name, directory, command, host, sid, registration in planned:
         prompt = None
         if registration is None:
             project_arg = shlex.quote(str(project_path))
@@ -213,8 +290,6 @@ def launch_plan(args):
             if host == "agy":
                 command.append("--prompt-interactive")
             command.append(prompt)
-        if any(ord(ch) < 32 or ord(ch) == 127 for arg in [name, str(directory), *command] for ch in arg):
-            raise ValueError("Launch directories and arguments must contain no terminal control characters")
         panes.append((name, f"cd -- {shlex.quote(str(directory))} && {shlex.join(command)}"))
     return panes
 
@@ -645,12 +720,13 @@ def main():
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name (required except for list)")
     parser.add_argument("item", nargs="?", help="Row number or message ID for decision details")
     parser.add_argument("--project", type=Path, help="Inbox project directory (start defaults to the current directory)")
-    parser.add_argument("--host", choices=team.HOSTS, action="append", default=[], help="Repeat to select multiple hosts")
+    parser.add_argument("--host", choices=team.HOSTS, action="append", default=[],
+                        help="Repeat to select hosts (start defaults to installed, unregistered hosts)")
     parser.add_argument("--session", action="append", default=[], metavar="HOST=UUID",
                         help="Add a native session on start, or select a registered session for resume or pause")
     parser.add_argument("--cwd", action="append", default=[], metavar="HOST=DIR", help="Override this host's launch directory")
     parser.add_argument("--layout", choices=("split", "tabs"), help="Arrange the iTerm2 window (defaults to split panes)")
-    parser.add_argument("--dry-run", action="store_true", help="Print the agent commands without opening iTerm2")
+    parser.add_argument("--dry-run", action="store_true", help="Preview thread creation and commands without launching")
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
     args = parser.parse_args()
     try:

@@ -23,14 +23,15 @@ Put commands people run under `workstream` and use `workstream-thread` for subsc
 
 ```sh
 workstream list [--all] [--project "$PROJECT"]
-workstream start 'Exact thread name' --host codex --host claude --host agy --project "$PROJECT"
+workstream start 'Thread name' [--project "$PROJECT"]
+workstream start 'Thread name' --host claude --host agy --project "$PROJECT"
 workstream start 'Exact thread name' --session claude=UUID --host agy --project "$PROJECT"
 workstream decisions 'Exact thread name'
 workstream resume 'Exact thread name' --project "$PROJECT"
 workstream pause 'Exact thread name' --host claude --project "$PROJECT"
 ```
 
-Use `--layout tabs` for tabs, `--cwd HOST=DIR` to override a host's launch directory, and `--dry-run` to preview a launch, pause, or resume. On `start`, `--session HOST=UUID` implicitly selects that host and reopens the native session in its saved directory. An unregistered session receives a prompt to join. If it is already live, use its open pane to join. On `resume` or `pause`, `--session HOST=UUID` selects an existing registration.
+On `start`, omitting `--host` and `--session` launches all installed hosts from `codex`, `claude`, and `agy` that are not yet registered on that thread (pointing already-registered hosts to `workstream resume`). If a thread name does not exist yet in the resolved project (or its main git checkout from a linked worktree), `workstream start` creates the Inbox thread after validating arguments; missing `msg_…` IDs and ambiguous names still error, and `--dry-run` prints the create plan and pane commands without writing. Use `--layout tabs` for tabs, `--cwd HOST=DIR` to override a host's launch directory, and `--dry-run` to preview a launch, pause, or resume. On `start`, `--session HOST=UUID` implicitly selects that host and reopens the native session in its saved directory. An unregistered session receives a prompt to join. If it is already live, use its open pane to join. On `resume` or `pause`, `--session HOST=UUID` selects an existing registration.
 
 `workstream list` shows registered workstreams across projects, including whether a host is paused. Use `--all` to include archived Inbox threads or `--project DIR` to filter. `decisions`, `pause`, and `resume` find registered workstreams across projects by name or ID, including archived threads. For duplicate names, use the thread ID or `--project DIR`.
 

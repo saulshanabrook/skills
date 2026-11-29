@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import native_session
@@ -186,8 +186,13 @@ class WorkspaceTest(unittest.TestCase):
             self.assertIn(f"join Inbox thread {self.thread} in {shlex.quote(str(primary))}",
                           shlex.split(command)[-1])
         with self.assertRaises(ValueError) as error:
-            self.plan("start", thread="Missing thread", project=None, host=["codex"])
+            self.plan("start", thread="msg_missing", project=None, host=["codex"])
         self.assertIn(f"{linked} or its main checkout {primary}", str(error.exception))
+        create = self.patch(workspace, "create_thread", return_value=("msg_created", primary))
+        with contextlib.redirect_stdout(io.StringIO()):
+            (_, command), = self.plan("start", thread="New worktree task", project=None, host=["codex"])
+        create.assert_called_once_with("New worktree task", primary)
+        self.assertEqual(shlex.split(command)[2], str(linked))
 
     def test_start_rejects_unknown_native_session_even_with_directory_override(self):
         sid = str(uuid4())
@@ -200,6 +205,61 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected one Inbox thread"):
             self.plan("start", thread=self.title, host=["codex"])
         self.assertEqual(len(self.plan("start", thread="msg_second", host=["codex"])), 1)
+
+    def test_start_creates_a_named_thread_without_inheriting_agent_identity(self):
+        workspace.team.journal_for.side_effect = workspace.team.ProjectJournalMissing("No journal")
+        canonical = self.root / "canonical project"
+        canonical.mkdir()
+        response = json.dumps({"thread_id": "msg_new", "new_thread": True, "project": {"root": str(canonical)}})
+        run = self.patch(workspace.subprocess, "run",
+                         return_value=subprocess.CompletedProcess([], 0, response, ""))
+        title = "New plan"
+        with patch.dict(os.environ, CODEX_THREAD_ID="outer-codex", CLAUDE_CODE_SESSION_ID="outer-claude",
+                        ANTIGRAVITY_CONVERSATION_ID="outer-agy", PLANNOTATOR_DATA_DIR=str(self.root)):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                panes = self.plan("start", thread=title)
+        self.assertEqual(len(panes), 3)
+        self.assertTrue(all(f"join Inbox thread msg_new in {shlex.quote(str(canonical))}" in shlex.split(cmd)[-1]
+                            for _, cmd in panes))
+        self.assertIn("Created Inbox thread 'New plan' (msg_new)", output.getvalue())
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertEqual(command[:4], ["plannotator", "inbox", "call", "--session"])
+        self.assertEqual(command[-2:], ["send_message", "-"])
+        identity = UUID(command[4])
+        self.assertEqual(identity.version, 5)
+        options = run.call_args.kwargs
+        self.assertTrue(set(workspace.team.HOSTS.values()).isdisjoint(options["env"]))
+        self.assertEqual(options["env"]["PLANNOTATOR_DATA_DIR"], str(self.root))
+        payload = json.loads(options["input"])
+        self.assertEqual((payload["subject"], payload["thread"], payload["project_path"]),
+                         (title, title, str(self.root)))
+        self.assertIn(str(identity), payload["idempotency_key"])
+
+    def test_start_dry_run_previews_creation_and_never_creates_for_missing_id(self):
+        create = self.patch(workspace, "create_thread")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            panes = self.plan("start", thread="New plan", host=["claude"], dry_run=True)
+        self.assertIn("Would create Inbox thread 'New plan'", output.getvalue())
+        self.assertEqual(len(panes), 1)
+        self.assertIn("join Inbox thread msg_NEWWORKSTREAM", panes[0][1])
+        with self.assertRaisesRegex(ValueError, "Expected one Inbox thread"):
+            self.plan("start", thread="msg_missing")
+        create.assert_not_called()
+
+    def test_default_start_skips_registered_and_uninstalled_hosts(self):
+        self.register("codex")
+        workspace.shutil.which.side_effect = lambda host: f"/bin/{host}" if host != "agy" else None
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            panes = self.plan("start", thread="TEAM'S   MIGRATION")
+        self.assertEqual([name for name, _ in panes], [f"{self.title} (claude)"])
+        self.assertIn("codex is already registered. Use workstream resume", output.getvalue())
+        workspace.shutil.which.side_effect = None
+        workspace.shutil.which.return_value = None
+        create = self.patch(workspace, "create_thread")
+        with self.assertRaisesRegex(ValueError, "Install at least one"):
+            self.plan("start", thread="New plan")
+        create.assert_not_called()
 
     def test_live_session_is_skipped_on_launch_and_visible_in_dry_run(self):
         codex_id = self.register("codex", self.root)

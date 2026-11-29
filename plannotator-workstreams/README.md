@@ -89,15 +89,14 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
 
 ## Your first workstream
 
-1. **Create the thread.** Open one agent (for example, Codex) in your project directory and ask it: *"Use `plannotator-workstreams` to start a thread named 'My task thread' in this repo, join, and subscribe."* You'll see the new thread appear in Plannotator Inbox.
-2. **Launch the remaining hosts.** From that same project directory, open the other panes alongside it (add `--layout tabs` for tabs, or `--dry-run` to preview):
+1. **Create the thread and launch your panes.** From your project directory, run one command (omit `--host` to launch all installed hosts from `codex`, `claude`, and `agy`; pass `--host` to pick a subset, `--layout tabs` for tabs, or `--dry-run` to preview without creating the thread):
 
    ```sh
-   workstream start 'My task thread' --host claude --host agy
+   workstream start 'My task thread'
    ```
 
-   iTerm2 opens labeled split panes (`My task thread (claude)`, `My task thread (agy)`) running at medium effort (Claude on `sonnet`) so top-level coordinators stay responsive and delegate heavy work to subagents. In a brand-new folder, approve each host's one-time folder-trust prompt (choose **Yes** if it appears). From a linked git worktree, `workstream start` resolves the main repo's Inbox project automatically (or pass `--project DIR`).
-3. **Watch topics, decisions, and deliveries live.** Open the live browser in another terminal tab from any directory:
+   If `'My task thread'` does not exist yet in Plannotator Inbox, `workstream start` creates it and opens labeled iTerm2 split panes (`My task thread (codex)`, `My task thread (claude)`, `My task thread (agy)`) running at medium effort (Claude on `sonnet`) so top-level coordinators stay responsive and delegate heavy work to subagents. Once the panes are open, tell any pane the task or post it in the Inbox thread. In a brand-new folder, approve each host's one-time folder-trust prompt (choose **Yes** if it appears). From a linked git worktree, `workstream start` resolves the main repo's Inbox project automatically (or pass `--project DIR`). If a host is already registered on an existing thread, plain `workstream start` skips it and points you to `workstream resume`.
+2. **Watch topics, decisions, and deliveries live.** Open the live browser in another terminal tab from any directory:
 
    ```sh
    workstream decisions 'My task thread'
