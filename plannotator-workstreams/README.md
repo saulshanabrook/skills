@@ -1,14 +1,14 @@
 # Plannotator Workstreams
 
-**Run Codex, Claude Code, and Antigravity together on one task.** Workstreams reuses [Plannotator](https://plannotator.ai) Inbox, iTerm2, and each agent's own CLI unchanged—and adds three things: quiet targeted wakes across resumable sessions, a lightweight decision process borrowed from sociocracy, and a live terminal browser (`workstream decisions`) for tracking topics from capture through delivery.
+**Run Codex, Claude Code, and Antigravity together on one task.** Workstreams reuses [Plannotator](https://plannotator.ai) Inbox, iTerm2, and each agent's own CLI unchanged—and adds three things: quiet targeted wakes across resumable sessions, a lightweight decision process borrowed from sociocracy, and a live terminal status board (`workstream status`) for tracking decisions, implementation, and outcome measurements.
 
 | Split iTerm2 workspace (`agy`, `codex`, `claude`) | Shared Plannotator Inbox thread (questions, `To:` wakes & live checklist) |
 | --- | --- |
 | ![Antigravity, Codex, and Claude Code running together in a split iTerm2 window](assets/iterm-workstream.png) | ![Shared Plannotator Inbox thread showing an answered decision card, To: peer coordination, and the live steps checklist](assets/plannotator-inbox-thread.png) |
 
-| Live decision browser (`workstream decisions`) — tracks active buckets, decisions, and shipped deliveries |
+| Live status board (`workstream status`) — tracks Decision, Impl, and Measure chronologically at a glance |
 | --- |
-| ![Live Textual status board showing Active & In Progress, Shipped & Closed, and Recorded decisions groups with Exploring, Waiting, Reported (no ref), Implemented, and Live stages](assets/decisions-index.png) |
+| ![Live Textual status board showing chronological 1-line rows with Updated, Decision, Impl, Measure, and Topic / Decision columns](assets/decisions-index.png) |
 
 ## How it fits together
 
@@ -33,7 +33,7 @@ flowchart TD
 | --- | --- | --- |
 | **Workspace** | iTerm2 split panes and tabs | `workstream start/pause/resume` launches and reopens each host in its saved directory |
 | **Agent harnesses** | Codex, Claude Code, and Antigravity's native subagents and tools | Disjoint write sets, single publisher, and quiet `To:` peer wakes |
-| **Shared record** | Plannotator Inbox threads, `:::question` cards, attachments, and `steps` | Sociocratic topic → decision → delivery conventions and the live `workstream decisions` browser |
+| **Shared record** | Plannotator Inbox threads, `:::question` cards, attachments, and `steps` | Sociocratic topic → decision → implementation → measure conventions and the live `workstream status` board |
 
 **Glossary:** a **workstream** is one shared Inbox thread spanning one or more repos; a **host** is one top-level agent session (`codex`, `claude`, or `agy`); a **wake** is an automatic prompt delivered to a host when addressed by `To:` (or by you); a **write set** is the disjoint set of files a host owns; a **topic** is an open-ended idea captured before editing files; a **decision** is a recorded consent outcome; a **delivery report** links shipped work back to its decision.
 
@@ -62,7 +62,7 @@ Any topic with a current decision can reopen (`reopened:`) before or after deliv
 
 - **Sociocratic roles without bureaucracy:** Agents agree on disjoint write sets and a single publisher (`codex` by default), then work independently inside their domains. One steward (`agy` by default) consolidates `:::question` cards and the thread checklist.
 - **Pre-publish verification:** Non-trivial implementations get an independent peer review against real evidence (tests, diffs, rendered captures) before publishing—reopening exploration (`reopened:`) if evidence invalidates a premise.
-- **Evidence-backed stages:** `workstream decisions` groups buckets into **Active & In Progress**, **Shipped & Closed**, and **Recorded decisions** (latest meaningful update first), derives stages strictly from Inbox signals (never guessing from silence), and refreshes live without disturbing your scroll or selection. Operational prompts and one-off questions stay in Plannotator Inbox.
+- **Evidence-backed status:** `workstream status` (alias `workstream decisions`) shows chronological 1-line rows with separate **Decision**, **Impl**, and **Measure** columns (latest meaningful update first), derives states strictly from Inbox signals (never guessing from silence), and refreshes live without disturbing your scroll or selection. Operational prompts and one-off questions stay in Plannotator Inbox.
 
 ---
 
@@ -96,13 +96,13 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
    ```
 
    If `'My task thread'` does not exist yet in Plannotator Inbox, `workstream start` creates it and opens labeled iTerm2 split panes (`My task thread (codex)`, `My task thread (claude)`, `My task thread (agy)`) running at medium effort (Claude on `sonnet`) so top-level coordinators stay responsive and delegate heavy work to subagents. Once the panes are open, tell any pane the task or post it in the Inbox thread. In a brand-new folder, approve each host's one-time folder-trust prompt (choose **Yes** if it appears). From a linked git worktree, `workstream start` resolves the main repo's Inbox project automatically (or pass `--project DIR`). If a host is already registered on an existing thread, plain `workstream start` skips it and points you to `workstream resume`.
-2. **Watch topics, decisions, and deliveries live.** Open the live browser in another terminal tab from any directory:
+2. **Watch decisions, implementation, and measurements live.** Open the live status board in another terminal tab from any directory:
 
    ```sh
-   workstream decisions 'My task thread'
+   workstream status 'My task thread'
    ```
 
-   Send an open-ended idea or question in the Inbox thread; once captured, it appears live under **Active & In Progress** and updates every couple of seconds without moving your cursor or text selection. Press `Enter` on any row to open its centered reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Implementation**, **Measure**, and expandable **Sources**; see [references/glossary.md](references/glossary.md) for terms of art):
+   Send an open-ended idea or question in the Inbox thread; once captured, it appears live at the top of the chronological status board and updates every couple of seconds without moving your cursor or text selection. Press `Enter` on any row to open its centered reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Implementation**, **Measure**, and expandable **Sources**; see [references/glossary.md](references/glossary.md) for terms of art):
 
 ![Focused topic reader showing Driver, Thinking, Your input, Decision, Implementation, and Measure](assets/decisions-reader.png)
 
@@ -128,7 +128,7 @@ workstream resume 'My task thread'           # reopens stopped/paused sessions i
 | Architecture, framing, or tough critique | **Claude** | Reserves Claude's quota for high-leverage judgment |
 | Design choice needing diverse takes | **All three** | Say *"independent takes first"* for unbiased parallel views |
 
-- **Copy, reload, or pipe decisions:** The interactive browser footer lists all navigation and copy shortcuts (`Ctrl+C` for a dragged selection, `c` for full Markdown, `r` to reload an updated decision after clearing a selection). Pipe `workstream decisions 'My task thread' | cat` for a plain table or `workstream decisions 'My task thread' <ROW|ID> | cat` for raw Markdown with full message IDs.
+- **Copy, reload, or pipe status:** The interactive browser footer lists all navigation and copy shortcuts (`Ctrl+C` for a dragged selection, `c` for full Markdown, `r` to reload an updated item after clearing a selection). Pipe `workstream status 'My task thread' | cat` for a plain 3-column table or `workstream status 'My task thread' <ROW|ID> | cat` for raw Markdown with full message IDs (`workstream decisions` remains an alias).
 - **Optional iTerm2 polish:** In iTerm2 Settings, enable *Show per-pane title bar with split panes* (*Appearance → Panes*), enable *Terminal may set tab/window title* (*Profiles → Default → Terminal*), disable *Dim inactive split panes* (*Appearance → Dimming*), and raise *Scrollback Lines* to 10,000+.
 
 ---
