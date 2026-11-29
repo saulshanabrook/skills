@@ -8,7 +8,7 @@
 
 | Live decision browser (`workstream decisions`) — tracks active buckets, decisions, and shipped deliveries |
 | --- |
-| ![Live Textual status board showing Active & In Progress, Shipped & Closed, and Recorded decisions groups with Exploring, Waiting, Shipped, and Decided stages](assets/decisions-index.png) |
+| ![Live Textual status board showing Active & In Progress, Shipped & Closed, and Recorded decisions groups with Exploring, Waiting, Reported (no ref), Implemented, and Live stages](assets/decisions-index.png) |
 
 ## How it fits together
 
@@ -102,9 +102,9 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
    workstream decisions 'My task thread'
    ```
 
-   Send an open-ended idea or question in the Inbox thread; once captured, it appears live under **Active & In Progress** and updates every couple of seconds without moving your cursor or text selection. Press `Enter` on any row to open its centered reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Delivery**, and expandable **Sources**):
+   Send an open-ended idea or question in the Inbox thread; once captured, it appears live under **Active & In Progress** and updates every couple of seconds without moving your cursor or text selection. Press `Enter` on any row to open its centered reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Implementation**, **Measure**, and expandable **Sources**; see [references/glossary.md](references/glossary.md) for terms of art):
 
-![Focused topic reader showing Driver, Thinking, Your input, Decision, What changes, and Delivery](assets/decisions-reader.png)
+![Focused topic reader showing Driver, Thinking, Your input, Decision, Implementation, and Measure](assets/decisions-reader.png)
 
 ---
 
