@@ -46,7 +46,7 @@ class WorkstreamModelTest(unittest.TestCase):
             (("", False, False, False), "Captured"),
         ):
             revision_stage, closed, waiting, exploring = facts
-            actual = model.project_stage(model.TOPIC_RULES, revision_stage=revision_stage,
+            actual = model.project_stage(model.TOPIC_RULES, reopened=False, revision_stage=revision_stage,
                                          closed=closed, waiting=waiting, exploring=exploring)
             self.assertEqual(actual, expected)
 
@@ -92,6 +92,7 @@ class WorkstreamModelTest(unittest.TestCase):
             post("msg_replace", "decision: Quoted outcome\nSupersedes: msg_resolve\nResolves: msg_capture/T1"),
             post("msg_closed", "closed: An example\nResolves: msg_capture/T1"),
             post("msg_dropped", "dropped: An example\nResolves: msg_capture/T1"),
+            post("msg_personreopen", "Topic: msg_capture/T1\nreopened: An example"),
             post("msg_report", "Implements: msg_resolve\n\nShipped: An example"),
         ]}
         topic, standalone = team.decision_entries(thread)
@@ -103,3 +104,42 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertIn("msg_answer", topic.topic.sources)
         self.assertEqual(standalone.stage, "Unknown")
         self.assertEqual(standalone.status, "Unknown (future_state)")
+
+    def test_process_trace_reopens_a_shipped_topic_until_a_new_decision(self):
+        fixture = json.loads((SKILL / "tests" / "fixtures" / "topic-lifecycle.json").read_text())
+        messages = fixture["messages"][:7]
+        target = "msg_capture/T1"
+
+        def topic():
+            return next(entry for entry in team.decision_entries({**fixture, "messages": messages})
+                        if entry.topic and entry.topic.key == target)
+
+        def add(mid, body):
+            messages.append({"id": mid, "created_at": f"2026-01-01T13:{len(messages):02}:00Z",
+                             "author": {"kind": "agent"}, "body": body})
+
+        self.assertEqual(topic().stage, "Waiting")
+        messages[5]["questions"][1]["state"] = "sent"
+        self.assertEqual(topic().stage, "Exploring")
+        add("msg_decide", f"Resolves: {target}\ndecision: Original outcome")
+        self.assertEqual(topic().stage, "Decided")
+        add("msg_ship", "Implements: msg_decide\n\nShipped: Original deliverable.")
+        self.assertEqual(topic().stage, "Shipped")
+        add("msg_unlinked", "reopened: No topic reference.")
+        self.assertEqual(topic().stage, "Shipped")
+        add("msg_review", f"To: codex\nreopened: Review changed the premise.\nTopic: {target}")
+        reopened = topic()
+        self.assertEqual(reopened.stage, "Reopened")
+        self.assertEqual(reopened.topic.reopening, "Review changed the premise.")
+        self.assertEqual(reopened.topic.revision, "msg_decide")
+        self.assertEqual(reopened.outcome, "Original outcome")
+        self.assertIn("msg_review", reopened.topic.sources)
+        add("msg_oldreport", "Implements: msg_decide\n\nShipped: An old delivery arrived late.")
+        self.assertEqual(topic().stage, "Reopened")
+        add("msg_new", f"Resolves: {target}\nSupersedes: msg_decide\ndecision: Revised outcome")
+        revised = topic()
+        self.assertEqual(revised.stage, "Decided")
+        self.assertEqual(revised.topic.revisions, ["msg_decide", "msg_new"])
+        self.assertEqual(revised.deliveries, ())
+        add("msg_end", f"Resolves: {target}\nclosed: Close after the second decision.")
+        self.assertEqual(topic().stage, "Closed")

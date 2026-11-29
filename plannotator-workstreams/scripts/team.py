@@ -214,6 +214,7 @@ CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
 RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
 CLOSE_LINE = re.compile(rf"(?:{'|'.join(model.CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
+REOPEN_LINE = re.compile(rf"{model.REOPEN}:[ \t]+(\S.*)", re.IGNORECASE)
 HOST_LABEL = re.compile(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
 
 
@@ -228,6 +229,7 @@ class Topic:
     exploring: bool = False
     revision: str = ""
     closure: str = ""
+    reopening: str = ""
     sources: dict = field(default_factory=dict)
     questions: list = field(default_factory=list)
     revisions: list = field(default_factory=list)
@@ -270,7 +272,7 @@ def message_content(body):
 def record_headers(body):
     """Read a record's leading header block. Quoted and fenced examples stay prose."""
     headers = {}
-    outcome = closure = ""
+    outcome = closure = reopening = ""
     lines = body.splitlines()
     for i, line in enumerate(lines):
         line = HOST_LABEL.sub("", line, count=1)
@@ -286,10 +288,12 @@ def record_headers(body):
             outcome = match[1]
         elif match := CLOSE_LINE.fullmatch(line):
             closure = match[1]
+        elif match := REOPEN_LINE.fullmatch(line):
+            reopening = match[1].strip()
         else:
             lines[i] = line
-            return headers, outcome, closure, "\n".join(lines[i:]).rstrip()
-    return headers, outcome, closure, ""
+            return headers, outcome, closure, reopening, "\n".join(lines[i:]).rstrip()
+    return headers, outcome, closure, reopening, ""
 
 
 def question_entry(message, name, question):
@@ -331,9 +335,9 @@ def decision_entries(thread):
         name = author.get("name") or author["kind"]
         is_agent = author["kind"] == model.AGENT_KIND
         if is_agent:
-            headers, outcome, closure, details = record_headers(message.get("body") or "")
+            headers, outcome, closure, reopening, details = record_headers(message.get("body") or "")
         else:
-            headers, outcome, closure, details = {}, "", "", ""
+            headers, outcome, closure, reopening, details = {}, "", "", "", ""
         targets = tuple(dict.fromkeys(headers.get("topic", ())))
         scoped = [topics[key] for key in targets if key in topics]
         reclassified = set()
@@ -363,7 +367,7 @@ def decision_entries(thread):
                     topic.title, topic.need, topic.process = title, need, process
                     topic.visible |= tracked
                     if tracked != was_tracked:
-                        topic.revision = topic.closure = ""
+                        topic.revision = topic.closure = topic.reopening = ""
                         topic.exploring = False
                 else:
                     key = f"{mid}/{slot}"
@@ -386,12 +390,21 @@ def decision_entries(thread):
                     continue
                 topic.activity = max(topic.activity, date)
                 topic.sources[mid] = message
+                topic.reopening = ""
                 if outcome:
                     topic.revision, topic.closure = mid, ""
                     topic.revisions.append(mid)
                     absorbed.add(mid)
                 else:
                     topic.revision, topic.closure = "", closure
+
+        if reopening and not outcome and not closure:
+            for key in dict.fromkeys((*targets, *headers.get("resolves", ()))):
+                topic = topics.get(key)
+                if topic and topic.revision and topic.process in model.TRACKED_CLASSES:
+                    topic.reopening = reopening
+                    topic.activity = max(topic.activity, date)
+                    topic.sources[mid] = message
 
         if details:
             for target in set(headers.get("implements", ())) & decisions.keys():
@@ -440,7 +453,7 @@ def decision_entries(thread):
             capture = by_id[capture_id]
             decision = decisions.get(topic.revision)
             stage = model.project_stage(
-                model.TOPIC_RULES, revision_stage=decision.stage if decision else "",
+                model.TOPIC_RULES, reopened=bool(topic.reopening), revision_stage=decision.stage if decision else "",
                 closed=bool(topic.closure) or topic.process not in model.TRACKED_CLASSES,
                 waiting=any(model.QUESTION_STATES.get(card.question["state"], model.UNKNOWN_QUESTION_STATE)[2]
                             for card in topic.questions),
@@ -467,19 +480,24 @@ def render_decisions(thread, entries):
     if not entries:
         lines.append("No recorded decisions or question cards.")
     for entry in entries:
-        status = f"Superseded by `{entry.replaced_by}`" if entry.replaced_by else entry.status
+        status = entry.status
+        if entry.replaced_by and entry.stage == "Superseded":
+            status = f"Superseded by `{entry.replaced_by}`"
         source = f"`{entry.topic.key if entry.topic else entry.message_id}`"
         if entry.question_key:
             source += f" · `{entry.question_key}`"
         lines.extend((f"## {entry.date} · {entry.title}", "", f"**{status}** · {entry.author} · {source}", ""))
         if entry.topic:
             lines.extend((f"**Need**  {entry.topic.need}", ""))
+            if entry.topic.reopening:
+                lines.extend((f"**Why reopened**  {entry.topic.reopening}", ""))
             for question in entry.topic.questions:
                 lines.extend((f"- {question.status} · {question.title} · `{question.message_id}/{question.question_key}`",))
             if entry.topic.questions:
                 lines.append("")
             if entry.topic.revision:
-                lines.extend((f"**Decision**  {entry.outcome} · `{entry.topic.revision}`", ""))
+                label = "Previous decision" if entry.topic.reopening else "Decision"
+                lines.extend((f"**{label}**  {entry.outcome} · `{entry.topic.revision}`", ""))
         if entry.details:
             lines.extend((entry.details, ""))
         if entry.status == "Answered" and entry.question and entry.question.get("sent_reply_id"):

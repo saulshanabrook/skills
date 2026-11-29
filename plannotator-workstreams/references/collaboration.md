@@ -68,103 +68,76 @@ Keep the Inbox thread as the **single store**—do not maintain a separate decis
 - **Proposal-formed decisions (intake close):** include compact labels in that closing post so both the person arriving cold and later reviewing agents can see what changed and how the team got there: `What changes:` (2–4 concrete bullets first), `Need:`, `Dimensions:`, `Pieces:` (one consolidated line per member), `Why:`, `Objections kept:`, `Review-after:`, and `Sources: msg_…, …`.
 - **Linking implementation (two-stage delivery):** when publishing or shipping work that implements one or more recorded decisions, an agent puts `Implements: msg_…` (or comma-separated `Implements: msg_a, msg_b`) on its own line before the summary (right after any optional `To:` line). Start the summary with `Shipped: <what completed>` only when every listed decision is fully delivered; a linked report without that explicit attestation displays as `Implementation reported` (and the reader still lists all linked reports). Delivery resolves to a topic through its current decision revision (so a late release on a superseded decision never marks a reopened topic `Shipped`). `ready:` remains a handoff.
 - **Missing records.** Backfill missed decision markers at stream review. The publisher can ask for the approval message ID when a gated `ready:` post omits it.
-- **Reading decisions:** run `workstream decisions 'Exact thread name' [ROW_OR_MSG_ID] [--project DIR]` (accepts a registered thread name, `msg_…` ID, or `msg_<capture>/Tn` topic ID across projects). In an interactive terminal it opens a live-updating full-width Textual index (`↑`/`k`, `↓`/`j`, `Enter` to open, `q` to quit; latest row highlighted by default; open topics show time since last activity in the leftmost column) that transitions into a centered focused reader (`↑`/`↓` or `PgUp`/`PgDn` to scroll, `[/p` Previous, `]/n` Next, `d` Discussion, `Enter` or click on individual sources to expand, drag + `Ctrl+C` to copy a selection or `c` to copy the selection / current Markdown, `r` to reload after clearing any selection if the open item updates, `Esc` All decisions, `q` to quit; passing a row number or ID opens the reader directly on that item). Stages are derived strictly from explicit Inbox evidence (`Captured` / `Exploring`, `Waiting`, `Decided`, `Implementation reported`, `Shipped`, `Superseded`, `Closed`, plus standalone question states)—never inferred from `reply_to`, silence, or loose chat. Background refreshes preserve highlight, scroll, expanded sources, and active text selection (keeping the last good view with a dim `Refresh unavailable` notice on error). Piped output keeps the plain chronological table or raw Markdown detail (printing all matching cards for a message ID, with full `msg_…` IDs); `workstream-thread decisions THREAD_ID` prints the full chronological Markdown report. Superseded decisions remain inspectable while marked superseded, and pre-convention free-text history is labeled as partial. (`review-after:` 3 multi-decision streams.)
+- **Reading decisions:** run `workstream decisions 'Exact thread name' [ROW_OR_MSG_ID] [--project DIR]` (accepts a registered thread name, `msg_…` ID, or `msg_<capture>/Tn` topic ID across projects). In an interactive terminal it opens a live-updating full-width Textual index (`↑`/`k`, `↓`/`j`, `Enter` to open, `q` to quit; latest row highlighted by default; open topics show time since last activity in the leftmost column) that transitions into a centered focused reader (`↑`/`↓` or `PgUp`/`PgDn` to scroll, `[/p` Previous, `]/n` Next, `d` Discussion, `Enter` or click on individual sources to expand, drag + `Ctrl+C` to copy a selection or `c` to copy the selection / current Markdown, `r` to reload after clearing any selection if the open item updates, `Esc` All decisions, `q` to quit; passing a row number or ID opens the reader directly on that item). Stages are derived strictly from explicit Inbox evidence (`Captured` / `Exploring`, `Waiting`, `Decided`, `Implementation reported`, `Shipped`, `Reopened`, `Superseded`, `Closed`, plus standalone question states)—never inferred from `reply_to`, silence, or loose chat. Background refreshes preserve highlight, scroll, expanded sources, and active text selection (keeping the last good view with a dim `Refresh unavailable` notice on error). Piped output keeps the plain chronological table or raw Markdown detail (printing all matching cards for a message ID, with full `msg_…` IDs); `workstream-thread decisions THREAD_ID` prints the full chronological Markdown report. Superseded decisions remain inspectable while marked superseded, and pre-convention free-text history is labeled as partial. (`review-after:` 3 multi-decision streams.)
 
 <!-- workstream-model:begin -->
 
 ### Executable lifecycle model
 
-The model derives each stage from the latest Inbox snapshot. Arrows in the guard diagrams
-show evaluation order within a read. They do not represent a required path over time.
+**How work moves over time**
 
 ```mermaid
-erDiagram
-    THREAD {
-        string id PK
-    }
-    MESSAGE {
-        string id PK
-        string thread_id FK
-        string author_kind
-    }
-    TOPIC {
-        string capture_id PK,FK
-        string slot PK
-        string process
-    }
-    QUESTION {
-        string message_id PK,FK
-        string key PK
-        string state
-    }
-    DECISION_REVISION {
-        string message_id PK,FK
-        string outcome
-    }
-    DELIVERY_REPORT {
-        string message_id PK,FK
-        boolean attests_completion
-    }
-    THREAD ||--o{ MESSAGE : "orders"
-    MESSAGE ||--o{ TOPIC : "captures"
-    MESSAGE ||--o{ QUESTION : "carries"
-    MESSAGE ||--o| DECISION_REVISION : "records"
-    MESSAGE ||--o| DELIVERY_REPORT : "records"
-    TOPIC o|--o{ QUESTION : "groups"
-    DECISION_REVISION }o--o{ TOPIC : "resolves"
-    DECISION_REVISION o|--o{ TOPIC : "is current for"
-    DECISION_REVISION o|--o{ DECISION_REVISION : "supersedes"
-    DELIVERY_REPORT }o--|{ DECISION_REVISION : "implements"
+flowchart TD
+    request["Person raises a request"] -.-> triage["Agent captures and triages"]
+    triage -. "FIX / ANSWER / NOTE" .-> direct["Handle directly or note"]
+    triage -->|"EXPLORE / CONSENT"| captured["Captured"]
+    direct -->|"Reclassify as EXPLORE / CONSENT"| captured
+    captured -->|"Linked contribution"| exploring["Exploring"]
+    exploring -->|"Open or picked question"| waiting["Waiting"]
+    waiting -->|"Answer sent"| exploring
+    exploring -->|"decision: + Resolves:"| decided["Decided"]
+    decided -->|"Implements:"| reported["Implementation reported"]
+    decided -->|"Implements: + Shipped:"| shipped["Shipped"]
+    reported -. "Later attested report" .-> shipped
+    reported -->|"Supersedes: + decision:"| decided
+    shipped -->|"reopened: + Topic: or Resolves:"| reopened["Reopened"]
+    reopened -->|"Supersedes: + decision:"| decided
+    decided -->|"closed: / dropped: + Resolves:"| closed["Closed"]
+    classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a
 ```
 
-A topic can retain several historical revisions alongside at most one current revision.
-Native question state and the topic's headline stage can differ.
+Solid arrows have replay coverage. Dotted arrows show other possible workflow paths.
+Any topic with a current decision can reopen, including before delivery. Closing a topic
+clears its current decision. A replaced decision revision is marked `Superseded`, while
+the topic row shows the replacement's stage.
 
-**Decision revision precedence**
+**Where the data lives**
 
 ```mermaid
-stateDiagram-v2
-    direction TB
-    [*] --> rule0
-    state "A later decision supersedes this revision?" as rule0
-    state "Superseded" as result0
-    rule0 --> result0: yes
-    rule0 --> rule1: no
-    state "A linked report attests full delivery?" as rule1
-    state "Shipped" as result1
-    rule1 --> result1: yes
-    rule1 --> rule2: no
-    state "At least one delivery report is linked?" as rule2
-    state "Implementation reported" as result2
-    rule2 --> result2: yes
-    rule2 --> rule3: no
-    state "Decided" as rule3
+flowchart TD
+    subgraph native["1 · Stored by Plannotator Inbox"]
+        inbox["Thread and ordered messages<br/>Native questions, answers and steps"]
+    end
+    subgraph projection["2 · Derived by Workstreams"]
+        topics["Topics → current decision and prior revisions<br/>Delivery evidence → specific revision"]
+        routing["Recipient routing<br/>To: and native replies or tags"]
+    end
+    subgraph local["3 · Stored locally by Workstreams"]
+        registration["Registration links thread + host + session<br/>Cursor and enabled flag control delivery"]
+    end
+    inbox -->|"Parse lifecycle markers and question state"| topics
+    inbox -->|"Read recipients"| routing
+    routing -->|"Check subscription and advance cursor"| registration
+    session["Native harness session<br/>Displayed in an iTerm2 pane or tab"] -. "Session ID" .-> registration
+    classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a
+    style native fill:#fff,stroke:#94a3b8,color:#0f172a
+    style projection fill:#fff,stroke:#94a3b8,color:#0f172a
+    style local fill:#fff,stroke:#94a3b8,color:#0f172a
 ```
 
-**Topic precedence**
+- Plannotator stores the native thread, messages, questions, and steps under
+  `~/.plannotator/inbox/projects/` by default (`messages.jsonl`, `questions.jsonl`, `steps.jsonl`).
+- Workstreams reads agent markers to identify topics by `msg_capture/T1` and decisions by
+  message ID. A revision can resolve several topics, and each topic has at most one current
+  revision. A delivery report names the revisions it implements.
+- Workstreams stores `registration.json`, `cursor.json`, and the `enabled` flag under
+  `~/.local/state/plannotator-workstreams/<thread>/<host>/<session>/` by default.
+  Each harness owns its native sessions and transcripts. iTerm2 displays their panes or tabs.
 
-```mermaid
-stateDiagram-v2
-    direction TB
-    [*] --> rule0
-    state "A current decision revision exists?" as rule0
-    state "Current revision stage" as result0
-    rule0 --> result0: yes
-    rule0 --> rule1: no
-    state "Closed explicitly or reclassified out of tracked work?" as rule1
-    state "Closed" as result1
-    rule1 --> result1: yes
-    rule1 --> rule2: no
-    state "A linked question is open or has an unsent pick?" as rule2
-    state "Waiting" as result2
-    rule2 --> result2: yes
-    rule2 --> rule3: no
-    state "A linked contribution or question started this round?" as rule3
-    state "Exploring" as result3
-    rule3 --> result3: yes
-    rule3 --> rule4: no
-    state "Captured" as rule4
-```
+**How the browser chooses a label**
+
+Every read evaluates the facts below in order within each scope. A native question can
+have a different state from the topic that groups it.
 
 | Scope | First matching fact | Stage |
 | --- | --- | --- |
@@ -172,6 +145,7 @@ stateDiagram-v2
 | Decision revision | A linked report attests full delivery | Shipped |
 | Decision revision | At least one delivery report is linked | Implementation reported |
 | Decision revision | A decision is recorded | Decided |
+| Topic | An agent reopened this topic after its current decision | Reopened |
 | Topic | A current decision revision exists | Current revision stage |
 | Topic | Closed explicitly or reclassified out of tracked work | Closed |
 | Topic | A linked question is open or has an unsent pick | Waiting |
@@ -189,6 +163,7 @@ The person can steer in prose or answer a native question.
 | `Resolves: msg_capture/T1, msg_capture/T2` | Links a decision or closing note to its topics. |
 | `Implements: msg_decision` | Links delivery evidence to specific decision revisions. |
 | `Supersedes: msg_old` | Marks an earlier decision revision as replaced. |
+| `reopened: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. The previous decision and delivery reports remain readable until a new decision or closure. |
 | `closed: Reason` / `dropped: Reason` | Closes topics named in `Resolves:`. |
 | `Shipped: Summary` | Attests completion for all decisions named in the report's `Implements:` header. |
 
@@ -207,7 +182,7 @@ The person can steer in prose or answer a native question.
 
 - **Counter anchoring and model-family conformity.** Send independent reviewers the same unfiltered proposal simultaneously before they read one another's findings. Heterogeneous model families catch distinct failure modes only when reviewers remain independent.
 - **Verify peer and secondary claims against primary sources.** Before deciding, cite the source (message ID, `file:line`, or command) for any claim the decision depends on, including claims about the person's words, current files, machine state, or tool behavior. Reopen sources that may have changed. Mark claims you cannot check as `unverified` and keep the affected choice provisional. Peer agreement does not verify a shared premise.
-- **Review built implementations and loop back when evidence contradicts the plan.** Approving a high-level proposal does not approve low-level implementation choices—whether in backend code, databases, protocols, CLIs, or UIs. When the plan leaves consequential implementation choices open or a change carries material risk, require at least one independent peer (default Claude, or `agy` if busy/paused; both for major redesigns) to inspect the actual built candidate using evidence matched to the artifact and risk (for example, query plans, migration diffs, benchmarks, or trace logs for backend/DB work; rendered captures or headless screenshots on real long data at target widths for UI/TUI work). Mark findings `blocks publish` or `polish`, then fix and re-check blockers within the agreed decision. Keep routine low-risk edits lightweight. If implementation or review uncovers evidence that invalidates a premise or changes agreed scope or trade-offs, **re-enter `Understand → Explore → Decide`** and close with a new `decision:` (`Supersedes: msg_…`) rather than shipping a compromised build. (`review-after:` 3 non-trivial implementations.)
+- **Review built implementations and loop back when evidence contradicts the plan.** Approving a high-level proposal does not approve low-level implementation choices—whether in backend code, databases, protocols, CLIs, or UIs. When the plan leaves consequential implementation choices open or a change carries material risk, require at least one independent peer (default Claude, or `agy` if busy/paused; both for major redesigns) to inspect the actual built candidate using evidence matched to the artifact and risk (for example, query plans, migration diffs, benchmarks, or trace logs for backend/DB work; rendered captures or headless screenshots on real long data at target widths for UI/TUI work). Mark findings `blocks publish` or `polish`, then fix and re-check blockers within the agreed decision. Keep routine low-risk edits lightweight. If implementation or review uncovers evidence that invalidates a premise or changes agreed scope or trade-offs, **re-enter `Understand → Explore → Decide`**. A `reopened: <reason>` post with `Topic: msg_<capture>/Tn` can mark the active round; close it with a new `decision:` that links the topic and names the previous decision in `Supersedes: msg_…`. (`review-after:` 3 non-trivial implementations.)
 - **Fence evaluator transcripts for blind tests.** Because `peer-log` makes teammates' native transcripts readable, any blind evaluation must explicitly fence off both the holdout inputs *and* the evaluator's transcripts mentioning them until slice close.
 - **Make recommendations cheap to withdraw.** When the person asks why something is hard or challenges complexity, test the underlying premise before defending the original design, and replace obsolete open questions cleanly.
 - **Scale cleanly across 3 → 2 → 1 hosts.** When a host pauses for usage limits or availability:
@@ -239,3 +214,28 @@ These anonymized patterns from prior three-host sessions and live dogfooding mot
 | Publishing a skill folder swept all files under it, and multiple work streams editing one skill would race git. | Assign one owning maintenance thread (`Improve plannotator-team-thread`) and one publisher (`codex`); other streams report `process:` items there instead of editing directly. |
 | The person replied to whoever posted an attachment, causing the wrong host to pick up writing work. | Treat a person's reply recipient as who saw it first, not automatically who must execute it; route to the domain/strength owner via `To: <owner>` unless explicitly assigned or trivial in your own file. |
 | Jumping straight to implementation on a tentative idea skipped design critique and added premature state. | Triage open-ended ideas into one Understand → Explore → Decide round before editing files; act on process feedback at both the task and skill levels. |
+
+## 6. References and research basis
+
+### Governance, domains, and review terms
+- **Ted J. Rau & Jerry Koch-Gonzalez**, *Many Voices One Song: Shared Power with Sociocracy* (Sociocracy For All, 2018; [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)) — consent ("good enough for now, safe enough to try"), domain boundaries, lead–do–measure loops, and scheduled policy/role reviews. *(Concepts applied in original prose; no passages copied.)*
+- **Ted J. Rau & Jerry Koch-Gonzalez** describe how to define aims, roles, and domains (§3.3) and agree on evaluation criteria before reviewing a change (§3.2.5). [From Here to There: The Sociocracy Implementation Companion](https://www.sociocracyforall.org/from-here-to-there/) (Sociocracy For All, 2025, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)).
+- **Ted J. Rau**, *Who Decides Who Decides?* ([Sociocracy For All](https://www.sociocracyforall.org/); original-prose concepts only, no passages copied) — lightweight operational roles, review terms, and avoiding unnecessary structure.
+- **[Sociocracy For All Governance Agreement](https://www.sociocracyforall.org/sociocracy-for-all-governance-agreement/)** — periodic review of policies and roles against stated aims.
+
+### Multi-agent orchestration and failure modes
+- **Anthropic**, [*Building effective AI agents*](https://www.anthropic.com/research/building-effective-agents) — favoring simple, composable patterns and explicit boundaries before complex multi-agent orchestration.
+- **Anthropic**, [*How we built our multi-agent research system*](https://www.anthropic.com/research/multi-agent-research-system) — orchestrator-subagent context isolation, compression, effort scaling, and the ~15× token multiplier of multi-agent runs relative to single-turn chat.
+- **Anthropic**, [*Patterns and problems in multiagent systems*](https://www.anthropic.com/research/multiagent-systems) — homogeneity/conformity, peer credulity, and contention failure modes motivating heterogeneous reviewers, simultaneous unfiltered review packets, and disjoint write sets.
+
+### Grounded reviews, memory consolidation, and reflection limits
+- **Scott I. Tannenbaum & Christopher P. Cerasoli (2013)**, [*Do Team and Individual Debriefs Enhance Performance? A Meta-Analysis*](https://pubmed.ncbi.nlm.nih.gov/23516804/), *Human Factors* 55(1) — meta-analysis across 46 samples showing structured, work-tied debriefs improve team effectiveness.
+- **Google SRE Book**, [*Postmortem Culture: Learning from Failure*](https://sre.google/sre-book/postmortem-culture/) — trigger-based, blameless reviews tied to concrete follow-up actions rather than ritual.
+- **Noah Shinn et al. (NeurIPS 2023)**, [*Reflexion: Language Agents with Verbal Reinforcement Learning*](https://arxiv.org/abs/2303.11366) — storing verbal lessons grounded in external environment feedback across trials.
+- **Joon Sung Park et al. (UIST 2023)**, [*Generative Agents: Interactive Simulacra of Human Behavior*](https://arxiv.org/abs/2304.03442) — periodic reflection synthesizing raw interaction streams into higher-level summaries.
+- **Kevin Lin et al. (2025)**, [*Sleep-time Compute: Beyond Inference Scaling at Test-time*](https://arxiv.org/abs/2504.13171) — offline consolidation of structured context between active turns.
+- **Jie Huang et al. (ICLR 2024)**, [*Large Language Models Cannot Self-Correct Reasoning Yet*](https://arxiv.org/abs/2310.01798) — demonstrates that ungrounded intrinsic self-reflection fails or degrades reasoning without external feedback, motivating our requirement that every review lesson cite a message ID, commit, or check.
+- **Zidi Xiong et al. (2025)**, [*How Memory Management Impacts LLM Agents: An Empirical Study of Experience-Following Behavior*](https://arxiv.org/abs/2505.16067) & **Anthropic**, [*The components of agent memory*](https://www.anthropic.com/research/components-of-agent-memory) — how errors in stored experience compound and stale notes drift unless verified against primary transcripts rather than relying on shadow summaries.
+
+### Companion skills
+- Feedback-generalization patterns from [`write-pl-related-work`](https://github.com/saulshanabrook/skills/blob/main/write-pl-related-work/SKILL.md) and [`write-research-paper`](https://github.com/saulshanabrook/skills/blob/main/write-research-paper/SKILL.md) in [saulshanabrook/skills](https://github.com/saulshanabrook/skills).

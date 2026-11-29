@@ -8,6 +8,7 @@ AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
 TRACKED_CLASSES = frozenset(CAPTURE_CLASSES[:2])
 DECISION = "decision"
+REOPEN = "reopened"
 CLOSURES = ("closed", "dropped")
 SHIPPED = "Shipped"
 LINK_MARKERS = {
@@ -26,6 +27,7 @@ DECISION_RULES = (
     (None, "Decided", "A decision is recorded"),
 )
 TOPIC_RULES = (
+    ("reopened", "Reopened", "An agent reopened this topic after its current decision"),
     ("revision_stage", None, "A current decision revision exists"),
     ("closed", "Closed", "Closed explicitly or reclassified out of tracked work"),
     ("waiting", "Waiting", "A linked question is open or has an unsent pick"),
@@ -34,7 +36,7 @@ TOPIC_RULES = (
 )
 
 STAGE_STYLES = {
-    "Captured": "cyan", "Exploring": "cyan", "Waiting": "yellow",
+    "Captured": "cyan", "Exploring": "cyan", "Reopened": "cyan", "Waiting": "yellow",
     "Open": "yellow", "Pending": "yellow", "Answered": "green",
     "Decided": "cyan", "Implementation reported": "cyan", "Shipped": "green",
     "Closed": "dim", "Superseded": "dim", "Unknown": "dim",
@@ -54,28 +56,46 @@ QUESTION_STATES = {
     "superseded": ("Superseded", "", False),
 }
 
-# The ERD describes identity and links, including references that share one
-# Inbox message. It does not prescribe a separate store.
-ENTITIES = {
-    "THREAD": ("string id PK",),
-    "MESSAGE": ("string id PK", "string thread_id FK", "string author_kind"),
-    "TOPIC": ("string capture_id PK,FK", "string slot PK", "string process"),
-    "QUESTION": ("string message_id PK,FK", "string key PK", "string state"),
-    "DECISION_REVISION": ("string message_id PK,FK", "string outcome"),
-    "DELIVERY_REPORT": ("string message_id PK,FK", "boolean attests_completion"),
-}
-RELATIONS = (
-    ("THREAD", "||--o{", "MESSAGE", "orders"),
-    ("MESSAGE", "||--o{", "TOPIC", "captures"),
-    ("MESSAGE", "||--o{", "QUESTION", "carries"),
-    ("MESSAGE", "||--o|", "DECISION_REVISION", "records"),
-    ("MESSAGE", "||--o|", "DELIVERY_REPORT", "records"),
-    ("TOPIC", "o|--o{", "QUESTION", "groups"),
-    ("DECISION_REVISION", "}o--o{", "TOPIC", "resolves"),
-    ("DECISION_REVISION", "o|--o{", "TOPIC", "is current for"),
-    ("DECISION_REVISION", "o|--o{", "DECISION_REVISION", "supersedes"),
-    ("DELIVERY_REPORT", "}o--|{", "DECISION_REVISION", "implements"),
-)
+# The process arrows describe possible authoring sequences. Dotted paths show
+# examples outside the replay assertions, including actions before capture.
+PROCESS_DIAGRAM = """flowchart TD
+    request["Person raises a request"] -.-> triage["Agent captures and triages"]
+    triage -. "FIX / ANSWER / NOTE" .-> direct["Handle directly or note"]
+    triage -->|"EXPLORE / CONSENT"| captured["Captured"]
+    direct -->|"Reclassify as EXPLORE / CONSENT"| captured
+    captured -->|"Linked contribution"| exploring["Exploring"]
+    exploring -->|"Open or picked question"| waiting["Waiting"]
+    waiting -->|"Answer sent"| exploring
+    exploring -->|"decision: + Resolves:"| decided["Decided"]
+    decided -->|"Implements:"| reported["Implementation reported"]
+    decided -->|"Implements: + Shipped:"| shipped["Shipped"]
+    reported -. "Later attested report" .-> shipped
+    reported -->|"Supersedes: + decision:"| decided
+    shipped -->|"reopened: + Topic: or Resolves:"| reopened["Reopened"]
+    reopened -->|"Supersedes: + decision:"| decided
+    decided -->|"closed: / dropped: + Resolves:"| closed["Closed"]
+    classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a"""
+
+STORAGE_DIAGRAM = """flowchart TD
+    subgraph native["1 · Stored by Plannotator Inbox"]
+        inbox["Thread and ordered messages<br/>Native questions, answers and steps"]
+    end
+    subgraph projection["2 · Derived by Workstreams"]
+        topics["Topics → current decision and prior revisions<br/>Delivery evidence → specific revision"]
+        routing["Recipient routing<br/>To: and native replies or tags"]
+    end
+    subgraph local["3 · Stored locally by Workstreams"]
+        registration["Registration links thread + host + session<br/>Cursor and enabled flag control delivery"]
+    end
+    inbox -->|"Parse lifecycle markers and question state"| topics
+    inbox -->|"Read recipients"| routing
+    routing -->|"Check subscription and advance cursor"| registration
+    session["Native harness session<br/>Displayed in an iTerm2 pane or tab"] -. "Session ID" .-> registration
+    classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a
+    style native fill:#fff,stroke:#94a3b8,color:#0f172a
+    style projection fill:#fff,stroke:#94a3b8,color:#0f172a
+    style local fill:#fff,stroke:#94a3b8,color:#0f172a"""
+
 
 BEGIN = "<!-- workstream-model:begin -->"
 END = "<!-- workstream-model:end -->"
@@ -89,35 +109,29 @@ def project_stage(rules, **facts):
     raise ValueError("Projection rules need a fallback")
 
 
-def projection_diagram(rules):
-    yield "stateDiagram-v2"
-    yield "    direction TB"
-    yield "    [*] --> rule0"
-    for index, (fact, stage, description) in enumerate(rules):
-        if fact is None:
-            yield f'    state "{stage}" as rule{index}'
-            continue
-        yield f'    state "{description}?" as rule{index}'
-        yield f'    state "{stage or "Current revision stage"}" as result{index}'
-        yield f"    rule{index} --> result{index}: yes"
-        yield f"    rule{index} --> rule{index + 1}: no"
-
-
 def render_reference():
     lines = [
         "### Executable lifecycle model", "",
-        "The model derives each stage from the latest Inbox snapshot. Arrows in the guard diagrams",
-        "show evaluation order within a read. They do not represent a required path over time.", "",
-        "```mermaid", "erDiagram",
+        "**How work moves over time**", "",
+        "```mermaid", PROCESS_DIAGRAM, "```", "",
+        "Solid arrows have replay coverage. Dotted arrows show other possible workflow paths.",
+        "Any topic with a current decision can reopen, including before delivery. Closing a topic",
+        "clears its current decision. A replaced decision revision is marked `Superseded`, while",
+        "the topic row shows the replacement's stage.", "",
+        "**Where the data lives**", "",
+        "```mermaid", STORAGE_DIAGRAM, "```", "",
+        "- Plannotator stores the native thread, messages, questions, and steps under",
+        "  `~/.plannotator/inbox/projects/` by default (`messages.jsonl`, `questions.jsonl`, `steps.jsonl`).",
+        "- Workstreams reads agent markers to identify topics by `msg_capture/T1` and decisions by",
+        "  message ID. A revision can resolve several topics, and each topic has at most one current",
+        "  revision. A delivery report names the revisions it implements.",
+        "- Workstreams stores `registration.json`, `cursor.json`, and the `enabled` flag under",
+        "  `~/.local/state/plannotator-workstreams/<thread>/<host>/<session>/` by default.",
+        "  Each harness owns its native sessions and transcripts. iTerm2 displays their panes or tabs.", "",
+        "**How the browser chooses a label**", "",
+        "Every read evaluates the facts below in order within each scope. A native question can",
+        "have a different state from the topic that groups it.", "",
     ]
-    for entity, fields in ENTITIES.items():
-        lines.extend([f"    {entity} {{", *(f"        {field}" for field in fields), "    }"])
-    lines.extend(f'    {left} {edge} {right} : "{verb}"' for left, edge, right, verb in RELATIONS)
-    lines.extend(("```", "", "A topic can retain several historical revisions alongside at most one current revision.",
-                  "Native question state and the topic's headline stage can differ.", ""))
-    for label, rules in (("Decision revision precedence", DECISION_RULES), ("Topic precedence", TOPIC_RULES)):
-        lines.extend((f"**{label}**", "", "```mermaid", *projection_diagram(rules), "```", ""))
-
     lines.extend(("| Scope | First matching fact | Stage |", "| --- | --- | --- |"))
     for scope, rules in (("Decision revision", DECISION_RULES), ("Topic", TOPIC_RULES)):
         lines.extend(f"| {scope} | {description} | {stage or 'Current revision stage'} |"
@@ -132,6 +146,8 @@ def render_reference():
         f"Only {' and '.join(cls for cls in CAPTURE_CLASSES if cls in TRACKED_CLASSES)} first enter the live index. |",
         f"| `{DECISION}: Outcome` | Records a decision revision. |",
         *(f"| `{name}: {example}` | {effect} |" for name, (example, effect) in LINK_MARKERS.items()),
+        f"| `{REOPEN}: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. "
+        "The previous decision and delivery reports remain readable until a new decision or closure. |",
         f"| {' / '.join(f'`{marker}: Reason`' for marker in CLOSURES)} | Closes topics named in `Resolves:`. |",
         f"| `{SHIPPED}: Summary` | Attests completion for all decisions named in the report's `Implements:` header. |",
         "", "| Native question state | Display | Waits on person |", "| --- | --- | --- |",

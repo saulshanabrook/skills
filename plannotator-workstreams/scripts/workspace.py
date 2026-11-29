@@ -360,10 +360,10 @@ def discussion_markdown(source, *, human):
     body = source["body"]
     if human:
         if source["author"]["kind"] == "agent":
-            headers, outcome, closure, prose = team.record_headers(body)
+            headers, outcome, closure, reopening, prose = team.record_headers(body)
             if headers.get("topic") or headers.get("resolves"):
                 body = "\n\n".join(part for part in (
-                    f"Decision: {outcome}" if outcome else closure, prose,
+                    f"Decision: {outcome}" if outcome else closure or reopening, prose,
                 ) if part)
             else:
                 body = team.message_content(body)
@@ -381,7 +381,7 @@ def question_sections(entry, *, agent_authored):
     context = question.get("context") or ""
     if context:
         if agent_authored:
-            headers, _, _, prose = team.record_headers(context)
+            headers, _, _, _, prose = team.record_headers(context)
             if headers.get("topic"):
                 context = prose
         if context:
@@ -412,6 +412,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
         sources = []
         if entry.topic:
             sections.extend(("## Need", entry.topic.need))
+            if entry.topic.reopening:
+                sections.extend(("## Why reopened", entry.topic.reopening))
             if entry.topic.questions:
                 sections.append("## Questions")
             for question in entry.topic.questions:
@@ -423,7 +425,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
                     sections.append(question.details)
                 sources.append(("Question", f"{question.message_id}/{question.question_key}"))
             if entry.topic.revision:
-                sections.extend(("## Decision", entry.outcome))
+                heading = "Previous decision" if entry.topic.reopening else "Decision"
+                sections.extend((f"## {heading}", entry.outcome))
                 sources.append(("Decision", entry.topic.revision))
         if entry.question:
             if entry.outcome and entry.title != entry.outcome:
@@ -457,7 +460,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
                     sections.extend(("## What changes", changes.strip()))
                 details = rest[0] if rest else ""
         if not entry.question_key and (not entry.topic or entry.topic.revision):
-            sections.append("## Implementation" if human else "**Implementation**")
+            heading = "Previous implementation" if entry.topic and entry.topic.reopening else "Implementation"
+            sections.append(f"## {heading}" if human else f"**{heading}**")
             deliveries = entry.deliveries
             if not deliveries:
                 sections.append("No implementation report linked.")
