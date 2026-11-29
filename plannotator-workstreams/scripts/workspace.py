@@ -81,26 +81,24 @@ def selected_members(args, project_path):
         registered[registration["host"]][registration["session"]] = registration
 
     hosts = list(dict.fromkeys(args.host))
-    if not hosts and args.action != "start":
+    if args.action == "start":
+        hosts = list(dict.fromkeys([*hosts, *sessions]))
+    elif not hosts:
         hosts = list(sessions) or [host for host in team.HOSTS if registered[host]]
     if not hosts:
-        raise ValueError("Select at least one --host to start, or join a session before resuming or pausing")
+        raise ValueError("Select a --host or --session to start, or join a session before resuming or pausing")
     if sessions.keys() - set(hosts):
         raise ValueError("A --session was supplied for a host outside the selection")
     members = {}
     for host in hosts:
         sid = sessions.get(host)
         candidates = registered[host]
-        if args.action == "start":
-            if sid is not None:
-                raise ValueError("--session applies only to resume or pause")
-            members[host] = None
-        else:
+        if args.action != "start":
             if sid is None and len(candidates) == 1:
                 sid = next(iter(candidates))
             if sid not in candidates:
                 raise ValueError(f"Choose a registered {host} --session {host}=UUID from {list(candidates)}")
-            members[host] = candidates[sid]
+        members[host] = (sid, candidates.get(sid))
     return thread, title, members, project_path
 
 
@@ -115,16 +113,23 @@ def launch_plan(args):
     if directories.keys() - members.keys():
         raise ValueError("A --cwd was supplied for a host outside the launch")
     panes = []
-    for host, registration in members.items():
-        sid = registration["session"] if registration else None
-        if registration and not args.dry_run and is_session_live(registration):
+    for host, (sid, registration) in members.items():
+        native_session = registration
+        if sid and native_session is None:
+            try:
+                log = team.transcript(host, sid, None)
+            except ValueError as exc:
+                raise ValueError(f"Cannot find a unique native {host} session {sid}. "
+                                 "Check the UUID or open the session and join from its pane.") from exc
+            native_session = {"host": host, "session": sid, "log": str(log)}
+        if native_session and not args.dry_run and is_session_live(native_session):
             print(f"{host} {sid} is already active. Close it before resuming.", file=sys.stderr)
             continue
         cwd = directories.get(host)
         if cwd:
             directory = Path(cwd).expanduser().absolute()
         else:
-            directory = launch_directory(registration) if registration else local_directory
+            directory = launch_directory(native_session) if native_session else local_directory
         if directory is None or not directory.is_dir():
             raise ValueError(f"No existing launch directory for {host}. Supply --cwd {host}=DIR.")
         exe = shutil.which(host)
@@ -144,30 +149,34 @@ def launch_plan(args):
             if host != "codex":
                 command.append("--resume" if host == "claude" else "--conversation")
             command.append(sid)
-            if not (team.roster_dir(thread) / host / sid / "enabled").exists():
-                if host == "agy":
-                    command.append("--prompt-interactive")
-                project_arg = shlex.quote(str(project_path))
-                command.append(f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
-                               "Restore this session's subscription and catch up from its saved cursor.")
         else:
             if host == "codex":
                 command.extend(["--config", 'model_reasoning_effort="medium"'])
             elif host == "claude":
                 command.extend(["--model", "sonnet", "--effort", "medium"])
             else:
-                command.extend(["--effort", "medium", "--prompt-interactive"])
+                command.extend(["--effort", "medium"])
+        prompt = None
+        if registration is None:
             project_arg = shlex.quote(str(project_path))
-            command.append(f"Use plannotator-workstreams to join Inbox thread {thread} in {project_arg}. "
-                           "Register this session, subscribe, and post a hello. "
-                           f"The Inbox thread name is {title}. Use that name for this session if supported.")
+            prompt = (f"Use plannotator-workstreams to join Inbox thread {thread} in {project_arg}. "
+                      "Register this session, subscribe, and post a hello. "
+                      f"The Inbox thread name is {title}. Use that name for this session if supported.")
+        elif not (team.roster_dir(thread) / host / sid / "enabled").exists():
+            project_arg = shlex.quote(str(project_path))
+            prompt = (f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
+                      "Restore this session's subscription and catch up from its saved cursor.")
+        if prompt:
+            if host == "agy":
+                command.append("--prompt-interactive")
+            command.append(prompt)
         if any(ord(ch) < 32 or ord(ch) == 127 for arg in [name, str(directory), *command] for ch in arg):
             raise ValueError("Launch directories and arguments must contain no terminal control characters")
         panes.append((name, f"cd -- {shlex.quote(str(directory))} && {shlex.join(command)}"))
     return panes
 
 
-def registered_workstreams(project=None):
+def registered_workstreams(project=None, *, include_resolved=True):
     project = project.expanduser().resolve() if project else None
     histories = {}
     streams = {}
@@ -190,14 +199,16 @@ def registered_workstreams(project=None):
             except FileNotFoundError:
                 histories[journal] = {}
         _, record = histories[journal].get(thread, (None, {}))
+        if record.get("resolved_at") and not include_resolved:
+            continue
         title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
         joined = ", ".join(host if enabled else f"{host} (paused)" for host, enabled in sorted(hosts.items()))
         rows.append((title, root, joined, thread))
     return rows
 
 
-def list_workstreams(project):
-    rows = registered_workstreams(project)
+def list_workstreams(project, *, include_resolved=False):
+    rows = registered_workstreams(project, include_resolved=include_resolved)
     if not rows:
         print("No registered workstreams." if project is None else f"No registered workstreams in {project}.")
         return
@@ -213,26 +224,29 @@ def main():
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name (required except for list)")
     parser.add_argument("--project", type=Path, help="Inbox project directory (start defaults to the current directory)")
     parser.add_argument("--host", choices=team.HOSTS, action="append", default=[], help="Repeat to select multiple hosts")
-    parser.add_argument("--session", action="append", default=[], metavar="HOST=UUID", help="Choose among multiple registered sessions")
+    parser.add_argument("--session", action="append", default=[], metavar="HOST=UUID",
+                        help="Add a native session on start, or select a registered session for resume or pause")
     parser.add_argument("--cwd", action="append", default=[], metavar="HOST=DIR", help="Override this host's launch directory")
     parser.add_argument("--layout", choices=("split", "tabs"), help="Arrange the iTerm2 window (defaults to split panes)")
     parser.add_argument("--dry-run", action="store_true", help="Print the agent commands without opening iTerm2")
+    parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
     args = parser.parse_args()
     try:
         if args.action == "list":
             if args.thread or args.host or args.session or args.cwd or args.layout or args.dry_run:
-                parser.error("list accepts only --project DIR")
-            list_workstreams(args.project)
+                parser.error("list accepts only --project DIR and --all")
+            list_workstreams(args.project, include_resolved=args.all)
             return
+        if args.all:
+            parser.error("--all applies only to list")
         if not args.thread:
             parser.error(f"{args.action} requires a thread name or ID")
         if args.action == "pause":
             if args.cwd:
                 parser.error("--cwd applies only to start or resume")
             thread, _, members, _ = selected_members(args, (args.project or Path.cwd()).expanduser())
-            for host, registration in members.items():
-                command = [sys.executable, "-B", team.__file__, "stop", thread,
-                           "--host", host, "--session", registration["session"]]
+            for host, (sid, _) in members.items():
+                command = [sys.executable, "-B", team.__file__, "stop", thread, "--host", host, "--session", sid]
                 if args.dry_run:
                     print(shlex.join(command))
                 else:

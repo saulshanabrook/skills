@@ -22,13 +22,18 @@ uv tool install -e ~/.agents/skills/plannotator-workstreams
 **The person** runs `workstream` from a terminal (an already-running agent must pass `--host` only for *other* hosts—never its own—to avoid opening a duplicate session). `workstream` accepts an exact thread name or `msg_…` ID:
 
 ```sh
-workstream list [--project "$PROJECT"]
+workstream list [--all] [--project "$PROJECT"]
 workstream start 'Exact thread name' --host codex --host claude --host agy --project "$PROJECT"
+workstream start 'Exact thread name' --session claude=UUID --host agy --project "$PROJECT"
 workstream resume 'Exact thread name' --project "$PROJECT"
 workstream pause 'Exact thread name' --host claude --project "$PROJECT"
 ```
 
-Optional flags: `--layout tabs` (default `split`), `--cwd HOST=DIR` for per-host checkouts, `--session HOST=UUID` when multiple sessions are registered, and `--dry-run` to preview commands. `pause` and `resume` also find registered workstreams across projects by name or ID. For duplicate names, use the ID or `--project DIR`. `workstream list` displays registered workstreams across projects (`WORKSTREAM`, `INBOX PROJECT`, `JOINED HOSTS` with `(paused)` when disabled, and `THREAD ID`; filter with `--project DIR`). Every launch disables permission prompts with each host's real bypass flag, names panes `Thread (host)` (and passes `--name` to Claude), defaults fresh starts to medium effort (with Claude on the `sonnet` family alias), and preserves each session's native model and effort on resume. `resume` resolves each session's native working directory, skips observably live sessions, and seeds a rejoin/catch-up prompt when resuming a paused session. `pause` turns off selected subscriptions while preserving cursors (quit the open terminal pane separately).
+Use `--layout tabs` for tabs, `--cwd HOST=DIR` to override a host's launch directory, and `--dry-run` to preview a launch, pause, or resume. On `start`, `--session HOST=UUID` implicitly selects that host and reopens the native session in its saved directory. An unregistered session receives a prompt to join. If it is already live, use its open pane to join. On `resume` or `pause`, `--session HOST=UUID` selects an existing registration.
+
+`workstream list` shows registered workstreams across projects, including whether a host is paused. Use `--all` to include archived Inbox threads or `--project DIR` to filter. `pause` and `resume` find registered workstreams across projects by name or ID, including archived threads. For duplicate names, use the thread ID or `--project DIR`.
+
+Every launch disables permission prompts with each host's bypass flag, labels panes `Thread (host)`, and passes `--name` to Claude. Fresh sessions start at medium effort, with Claude on the `sonnet` family alias. The launcher leaves model and effort to the native harness when reopening an existing session. `resume` uses each session's saved working directory, skips already-live sessions, and prompts paused sessions to rejoin and catch up. `pause` turns off selected subscriptions and keeps their cursors. Quit the open terminal pane separately.
 
 ## Start or join a thread manually
 

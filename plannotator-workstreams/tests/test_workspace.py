@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import native_session
 import workspace
 
 
@@ -38,8 +40,8 @@ class WorkspaceTest(unittest.TestCase):
         self.addCleanup(mock.stop)
         return mock.start()
 
-    def add_thread(self, thread, title):
-        record = {"id": thread, "thread_id": thread, "thread_name": title}
+    def add_thread(self, thread, title, **fields):
+        record = {"id": thread, "thread_id": thread, "thread_name": title, **fields}
         with self.journal.open("a") as stream:
             stream.write(json.dumps({"seq": 1, "kind": "message", "record": record}) + "\n")
 
@@ -107,6 +109,52 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertEqual(args[args.index("--model") + 1], "sonnet")
             self.assertIn(f"join Inbox thread {self.thread} in {shlex.quote(str(alias))}", args[-1])
         self.assertIn("--prompt-interactive", shlex.split(plan[2][1]))
+
+    def test_start_reopens_unregistered_native_sessions_and_asks_them_to_join(self):
+        self.patch(workspace, "launch_directory", wraps=native_session.launch_directory)
+        project = self.root / "saved checkout"
+        project.mkdir()
+        codex_id, claude_id, agy_id = [str(uuid4()) for _ in range(3)]
+        with patch.dict(os.environ, CODEX_HOME=str(self.root), CLAUDE_CONFIG_DIR=str(self.root),
+                        ANTIGRAVITY_APP_DATA_DIR=str(self.root)):
+            codex_log = self.root / "sessions/2026/11/28" / f"rollout-{codex_id}.jsonl"
+            claude_log = self.root / "projects/example" / f"{claude_id}.jsonl"
+            agy_log = self.root / "brain" / agy_id / ".system_generated/logs/transcript.jsonl"
+            for path, row in [
+                (codex_log, {"type": "session_meta", "payload": {"id": codex_id, "cwd": str(project)}}),
+                (claude_log, {"sessionId": claude_id, "isSidechain": False, "cwd": str(project)}),
+                (agy_log, {}),
+            ]:
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(row) + "\n")
+            with contextlib.closing(sqlite3.connect(self.root / "conversation_summaries.db")) as db:
+                db.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT)")
+                db.execute("INSERT INTO conversation_summaries VALUES (?, ?)",
+                           (agy_id, json.dumps([project.as_uri()])))
+                db.commit()
+            selections = [f"codex={codex_id}", f"claude={claude_id}", f"agy={agy_id}"]
+            plan = self.plan("start", session=selections)
+            for (_, cmd), sid, flag in zip(plan, [codex_id, claude_id, agy_id],
+                                          ["resume", "--resume", "--conversation"]):
+                args = shlex.split(cmd)
+                self.assertEqual(args[2], str(project))
+                self.assertIn(flag, args[:-1])
+                suffix = [sid, "--prompt-interactive"] if sid == agy_id else [sid]
+                self.assertEqual(args[-len(suffix) - 1:-1], suffix)
+                self.assertIn(f"join Inbox thread {self.thread}", args[-1])
+                self.assertIn("Register this session, subscribe", args[-1])
+                self.assertNotIn("--effort", args[:-1])
+            workspace.is_session_live.return_value = True
+            with contextlib.redirect_stderr(io.StringIO()) as messages:
+                self.assertEqual(self.plan("start", session=[f"claude={claude_id}"]), [])
+            self.assertIn(f"{claude_id} is already active", messages.getvalue())
+            self.assertFalse(workspace.team.roster_dir(self.thread).exists())
+
+    def test_start_rejects_unknown_native_session_even_with_directory_override(self):
+        sid = str(uuid4())
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.root)):
+            with self.assertRaisesRegex(ValueError, f"Cannot find a unique native claude session {sid}"):
+                self.plan("start", session=[f"claude={sid}"], cwd=[f"claude={self.root}"])
 
     def test_ambiguous_title_requires_id(self):
         self.add_thread("msg_second", self.title)
@@ -189,6 +237,33 @@ class WorkspaceTest(unittest.TestCase):
                                      "--host", "agy", "--session", sid], check=True)
         (_, command), = self.plan("resume", thread=self.title, project=None)
         self.assertIn(f"rejoin Inbox thread {self.thread} in {shlex.quote(str(project))}", shlex.split(command)[-1])
+
+    def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
+        sid = self.register("claude", self.root)
+        self.add_thread(self.thread, self.title, resolved_at="2026-11-28T00:00:00Z")
+        open_thread = "msg_open"
+        self.add_thread(open_thread, "Open thread")
+        self.register("agy", thread=open_thread)
+
+        self.patch(sys, "argv", ["workspace", "list"])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace.main()
+        self.assertIn(open_thread, output.getvalue())
+        self.assertNotIn(self.thread, output.getvalue())
+
+        sys.argv.append("--all")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace.main()
+        self.assertIn(open_thread, output.getvalue())
+        self.assertIn(self.thread, output.getvalue())
+        (_, command), = self.plan("resume", project=None)
+        self.assertEqual(shlex.split(command)[-1], sid)
+
+        self.add_thread(self.thread, self.title, resolved_at=None)
+        sys.argv.remove("--all")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace.main()
+        self.assertIn(self.thread, output.getvalue())
 
     def test_resume_rejects_ambiguous_names_without_project(self):
         self.register("codex", self.root)

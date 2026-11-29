@@ -62,11 +62,14 @@ mkdir -p ~/p/workstreams && git -C ~/p/workstreams init
 Start in one project directory and ask one agent to open the Inbox thread—for example, prompt Codex with *"Use `plannotator-workstreams` to start a thread named 'My task thread' in this repo, join, and subscribe."* Then open the other hosts from that directory using the exact thread name or `msg_…` ID:
 
 ```sh
-# List registered workstreams across all projects (add --project DIR to filter)
+# List registered workstreams. Add --all for archived threads or --project DIR to filter.
 workstream list
 
 # Start the remaining hosts in split panes (add --layout tabs for tabs instead)
 workstream start 'My task thread' --host claude --host agy
+
+# Replace UUID with the saved Claude session ID and start a fresh Antigravity session.
+workstream start 'My task thread' --session claude=UUID --host agy
 
 # Pause one host when conserving quota (stops Inbox wakes, keeps its cursor; close its pane when ready)
 workstream pause 'My task thread' --host claude
@@ -75,7 +78,9 @@ workstream pause 'My task thread' --host claude
 workstream resume 'My task thread'
 ```
 
-You can list, pause, or resume workstreams from any directory. If names collide, pass the thread ID or add `--project DIR`. Add `--dry-run` to preview a launch, pause, or resume.
+You can list, pause, or resume workstreams from any directory. `workstream list` hides threads you archive in Plannotator Inbox. Use `--all` to see them again. If names collide, pass the thread ID or add `--project DIR`. Add `--dry-run` to preview a launch, pause, or resume.
+
+**Adding a saved session.** Pass `--session HOST=UUID` to `workstream start` to reopen that agent's saved session and prompt it to join. If the session is already running, ask it to join from its open pane.
 
 **What pausing does.** `workstream pause` turns off Inbox wake notifications for the selected agent and saves its place in the thread. `workstream list` marks the agent as `(paused)`. The agent keeps running in its iTerm2 pane, so you can let it finish and quit it when ready. After the session closes, `workstream resume` reopens it and prompts the agent to rejoin the thread and catch up.
 
