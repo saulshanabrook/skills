@@ -255,28 +255,42 @@ def list_workstreams(project, *, include_resolved=False):
 
 
 def render_decision_overview(thread, entries, columns):
+    try:
+        from rich.console import Console
+        from rich.table import Table
+        from rich.text import Text
+    except ModuleNotFoundError as exc:
+        if exc.name != "rich":
+            raise
+        raise ValueError("Install or reinstall Workstreams with uv tool install -e to use the decision table.") from exc
+
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
-    lines = [f"Decisions for {title}"]
     if not entries:
-        return "\n".join([*lines, "No recorded decisions or question cards."])
-    row_width = len(str(len(entries)))
-    status_width = max(len("STATUS"), *(len(entry.status.split(" (")[0]) for entry in entries))
-    lines.append(f"{'#':>{row_width}}  {'WHEN (LOCAL)':<16}  {'STATUS':<{status_width}}  OUTCOME / QUESTION")
+        return f"Decisions for {title}\nNo recorded decisions or question cards."
+    console = Console(width=columns, highlight=False)
+    table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
+    table.add_column("#", justify="right", width=len(str(len(entries))), no_wrap=True)
+    table.add_column("WHEN (LOCAL)", width=16, no_wrap=True, style="dim")
+    table.add_column("STATUS", width=max(6, *(len(entry.status.split(" (")[0]) for entry in entries)),
+                     no_wrap=True)
+    table.add_column("OUTCOME / QUESTION", ratio=1, no_wrap=True, overflow="ellipsis")
+    styles = {"Answered": "green", "Recorded": "cyan", "Open": "yellow",
+              "Pending": "yellow", "Superseded": "dim"}
     for index, entry in enumerate(entries, 1):
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         status = entry.status.split(" (")[0]
-        prefix = f"{index:>{row_width}}  {timestamp:%Y-%m-%d %H:%M}  {status:<{status_width}}  "
-        summary = entry.outcome or entry.title
-        summary = " ".join(summary.replace("`", "").split())
+        summary = " ".join((entry.outcome or entry.title).replace("`", "").split())
         summary = "".join(ch for ch in summary if ch.isprintable())
-        width = max(1, columns - len(prefix))
-        if len(summary) > width:
-            summary = summary[:width - 1].rstrip() + "…"
-        lines.append(prefix + summary)
-    lines.extend(("", "Details: workstream decisions THREAD ROW   (use a row number or message ID)",
-                  "Older decisions recorded only in prose may be missing."))
-    return "\n".join(lines)
+        table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", Text(status, style=styles.get(status, "")),
+                      Text(summary))
+    with console.capture() as output:
+        console.print(Text(f"Decisions for {title}", style="bold"))
+        console.print(table)
+        console.print()
+        console.print("Run workstream decisions THREAD ROW to read the details.")
+        console.print("Older decisions recorded only in prose may be missing.")
+    return output.get().rstrip()
 
 
 def main():

@@ -69,7 +69,7 @@ Keep the Inbox thread as the **single store**—do not maintain a separate decis
 ## 4. Independent reviews, blind fences, and handoffs
 
 - **Counter anchoring and model-family conformity.** Send independent reviewers the same unfiltered proposal simultaneously before they read one another's findings. Heterogeneous model families catch distinct failure modes only when reviewers remain independent.
-- **Verify peer and secondary claims against primary sources.** Check files, CLI `--help`, primary papers, or runnable tests before stating facts to the person or repeating a peer's summary.
+- **Verify peer and secondary claims against primary sources.** Before deciding, cite the source (message ID, `file:line`, or command) for any claim the decision depends on, including claims about the person's words, current files, machine state, or tool behavior. Reopen sources that may have changed. Mark claims you cannot check as `unverified` and keep the affected choice provisional. Peer agreement does not verify a shared premise.
 - **Fence evaluator transcripts for blind tests.** Because `peer-log` makes teammates' native transcripts readable, any blind evaluation must explicitly fence off both the holdout inputs *and* the evaluator's transcripts mentioning them until slice close.
 - **Make recommendations cheap to withdraw.** When the person asks why something is hard or challenges complexity, test the underlying premise before defending the original design, and replace obsolete open questions cleanly.
 - **Scale cleanly across 3 → 2 → 1 hosts.** When a host pauses for usage limits or availability:
@@ -79,7 +79,7 @@ Keep the Inbox thread as the **single store**—do not maintain a separate decis
 
 ### Stream reviews
 
-Use a short review at a significant handoff or milestone, when a trial policy's term ends, or when a long stream closes. One reviewer can compare the aim and agreed checks with what happened using the Inbox thread, `STATE.md`, commits, and check results. Delegate that pass when an independent look or extra capacity would help.
+Use a short review at a significant handoff or milestone, when a trial policy's term ends, or when a long stream closes. Run a short (≤10-line) root-cause post-mortem only when a decision is reversed or caught on a false premise, or when a `review-after:` term lands—not after every decision. One reviewer can compare the aim and agreed checks with what happened using the Inbox thread, `STATE.md`, commits, and check results. Delegate that pass when an independent look or extra capacity would help.
 
 Update the review section in `STATE.md` in roughly 15 lines. Record the actual outcome, what helped or hindered it, which trial rules to keep or retire, and any next action or review term. Check durable notes against primary evidence and cite message IDs, commits, or checks. Keep task-specific conclusions with the stream. Route proposed reusable lessons to the maintenance thread on a first-line `To: agy` followed by `process:`.
 

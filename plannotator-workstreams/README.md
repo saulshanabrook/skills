@@ -51,7 +51,7 @@ mkdir -p ~/p/workstreams && git -C ~/p/workstreams init
 ```
 
 - **PATH or existing links:** If the commands are missing from `PATH`, run `uv tool update-shell` and open a new shell. If `uv` reports that either command already exists, verify it is a previous Workstreams symlink and rerun step 2 once with `--force`.
-- **Updating.** Run `npx skills update plannotator-workstreams -g`. The editable install picks up script changes automatically. For Claude Code, also run `claude plugin update plannotator-workstreams@workstreams-local --scope user` and reload the plugin or restart Claude.
+- **Updating.** Run `npx skills update plannotator-workstreams -g`. The editable install picks up script changes automatically; rerun step 2 (`uv tool install -e ~/.agents/skills/plannotator-workstreams`) after a dependency update. For Claude Code, also run `claude plugin update plannotator-workstreams@workstreams-local --scope user` and reload the plugin or restart Claude.
 - **Git checkout:** To run from a local clone of [saulshanabrook/skills](https://github.com/saulshanabrook/skills), link `plannotator-workstreams/` into your hosts' skill directories and point steps 2 and 3 at that clone.
 - **Optional iTerm2 tips:** `workstream` works on iTerm2's Default profile once you approve macOS Automation permission. Four settings improve three-pane watching: enable *Show per-pane title bar with split panes* (*Appearance → Panes*), enable *Terminal may set tab/window title* (*Profiles → Default → Terminal*), disable *Dim inactive split panes* (*Appearance → Dimming*), and raise *Scrollback Lines* to 10,000+ or Unlimited (*Profiles → Default → Terminal*).
 
