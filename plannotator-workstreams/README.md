@@ -25,7 +25,7 @@ Workstreams tracks which agent sessions belong to each task, so you can pause a 
 ### What it adds
 
 1. **Session tracking and targeted delivery.** Workstreams records which native session IDs belong to each thread and where each session left off in the Inbox. Use `workstream` to list registered workstreams, launch agents in iTerm2, or pause individual sessions. When you resume, the launcher uses each session's saved working directory. Addressed replies wake their recipients. Every agent can catch up on the full thread when it returns.
-2. **Coordination and shared task state.** Agents agree on file ownership and who publishes, then work independently within their areas. Clear instructions go straight to the owner, while open-ended ideas go through a quick design round before anyone edits files. One steward manages questions and checklists. These practices draw on sociocracy and multi-agent research. Each multi-agent workstream keeps a small `~/p/workstreams/<stream-slug>/STATE.md` outside project checkouts so ownership and handoffs stay visible as work moves across repositories or git worktrees. [Agent instructions](SKILL.md) · [Collaboration guide](references/collaboration.md)
+2. **Coordination, decision history, and shared task state.** Agents agree on file ownership and who publishes, then work independently within their areas. Clear instructions go straight to the owner, while open-ended ideas go through a quick design round before anyone edits files. Durable choices close with a `decision:` post, so `workstream decisions` lets you scan Inbox questions and recorded decisions and drill into the full rationale and linked discussion. One steward manages questions and checklists. These practices draw on sociocracy and multi-agent research. Each multi-agent workstream keeps a small `~/p/workstreams/<stream-slug>/STATE.md` outside project checkouts so ownership and handoffs stay visible as work moves across repositories or git worktrees. [Agent instructions](SKILL.md) · [Collaboration guide](references/collaboration.md)
 
 ---
 
@@ -94,6 +94,47 @@ You can list, inspect decisions, pause, or resume workstreams from any directory
 
 **Model and effort overrides.** To change a host's settings for one workstream, use its local `~/.local/state/plannotator-workstreams/<THREAD_ID>/config.json` or ask an agent to update it. For example, `{"hosts":{"claude":{"model":"opus","effort":"high"}}}` sets both fields for Claude. Either field can be omitted. `workstream resume` applies stored overrides and leaves other settings to the native agent. Use the controls in an already-running pane to change it immediately.
 
+### Reviewing decisions
+
+`workstream decisions` lists Inbox question cards and closing `decision:` posts in chronological order. The table shows the outcome when available and the question while it is open. This example uses a workstream called `My task thread`.
+
+```text
+$ workstream decisions 'My task thread'
+Decisions for My task thread
+#  WHEN (LOCAL)      STATUS    OUTCOME / QUESTION
+1  2026-11-28 16:42  Answered  Launch agents in split panes
+2  2026-11-28 17:17  Recorded  Keep decision records in Inbox
+3  2026-11-28 17:44  Recorded  Use Rich directly in the Workstreams CLI
+
+Run workstream decisions THREAD ROW to read the details.
+Older decisions recorded only in prose may be missing.
+```
+
+Pass a row number or message ID to read the rationale and linked discussion. This example pipes the detail view to show its Markdown.
+
+```text
+$ workstream decisions 'My task thread' 3 | cat
+# Use Rich directly in the Workstreams CLI
+
+Recorded · Antigravity · 2026-11-28 17:44 · `msg_example03`
+
+- Need: Make decision history easier to scan in the terminal.
+- Dimensions: Terminal readability, piped output, and hook dependencies.
+- Pieces: Claude (`msg_example02`) proposed using Rich only in the human CLI.
+- Why: Rich handles the terminal table and emits plain text when piped.
+- Objections kept: None.
+- Review-after: Revisit only if a future command needs richer layout.
+
+## Linked discussion
+
+### Claude Code · `msg_example02`
+
+Render the table with Rich inside `workstream` so the watcher hook can stay on system Python.
+```
+
+- **How it works.** The text after `decision:` becomes the table outcome and the detail title. Put `Supersedes: msg_…` immediately below it to mark an earlier decision superseded. The detail view shows the rationale, followed by earlier cited messages and the discussion it can trace through Inbox replies.
+- **Terminal and piped output.** `workstream` uses Rich in a terminal. Piped tables use plain text and piped item details use Markdown. Use `workstream-thread decisions THREAD_ID` for the full chronological Markdown report.
+
 ---
 
 ## Interacting with the team
@@ -109,7 +150,7 @@ Use the **Inbox thread** whenever peers may need your wording, an attachment, or
 
 - **Quiet peer coordination:** Agents wake each other only with a first-line `To: <host>` (or `To: all` for shared decisions and blockers); unaddressed posts stay quiet FYIs.
 - **One steward for questions and checklists:** The facilitator (default Antigravity) consolidates `:::question` blocks and updates the thread's live Plannotator `steps` checklist so you can see what is done versus open.
-- **Decision history.** Run `workstream decisions 'My task thread'` for a table of Inbox questions and recorded decisions, in local time. Add a row number or message ID to read that item's full rationale and traced discussion (reply branch and cited messages), including proposal dimensions, pieces, and reasoning. Use a registered workstream name or thread ID from any directory. Add `--project DIR` when names collide. Older decisions recorded only in prose may be missing.
+- **Decision history:** Run `workstream decisions 'My task thread'` (and `workstream decisions 'My task thread' <ROW|msg_…>`) from any directory to scan questions and `decision:` records in local time and drill into their full rationale and linked discussion (see [Reviewing decisions](#reviewing-decisions)).
 - **Domain-based routing:** If you reply to whichever post carried an attachment, the receiving agent checks whether another host owns the work and hands it off.
 
 ---
