@@ -1,5 +1,7 @@
 # Plannotator Workstreams
 
+> **Project Aim** *(mirrors the authoritative `Aim:` in this project's owning Inbox thread; synced 2026-11-29)*: Build a skill, framework or meta-harness that uses the best strengths of the existing agent harnesses, trusting each agent to do what it does best and showing the work through existing tools (iTerm2, Plannotator), so a person can direct complicated work at the right level, with visibility and without micromanaging; grounded in sociocracy (*Many Voices One Song*) first, then in cybernetics, design and planning.
+
 **Run Codex, Claude Code, and Antigravity together on one task.** Workstreams reuses [Plannotator](https://plannotator.ai) Inbox, iTerm2, and each agent's own CLI unchanged—and adds three things: quiet targeted wakes across resumable sessions, a lightweight decision process borrowed from sociocracy, and a live terminal status board (`workstream status`) for tracking decisions, implementation, and outcome measurements.
 
 | Split iTerm2 workspace (`agy`, `codex`, `claude`) | Shared Plannotator Inbox thread (questions, `To:` wakes & live checklist) |
