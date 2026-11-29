@@ -106,9 +106,7 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
                     [("Reviewer · Discussion", "Discussion source content", "msg_source")],
                     "Source msg_first",
                 )
-            groups = {key: "Shipped & Closed" if updated and key == first else "Active & In Progress"
-                      for key in rows}
-            return "Workstream", dict(rows), detail, None, "", groups
+            return "Workstream", dict(rows), detail, None, "", "Updated  Decision  Impl  Measure"
 
         async def refresh(app, pilot):
             app.request_refresh()
@@ -124,8 +122,8 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(choices.option_count, 0)
             rows.update({first: "Decided First", question: "Open Question"})
             await refresh(app, pilot)
-            self.assertEqual(choices.highlighted, 1)
-            self.assertTrue(choices.get_option_at_index(0).disabled)
+            self.assertEqual(choices.highlighted, 0)
+            self.assertEqual(choices.option_count, 2)
             await pilot.press("enter", "d")
             reader = app.screen
             source = reader.query_one(DiscussionSource)
@@ -151,9 +149,9 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(scroll.scroll_y, position)
             self.assertFalse(source.collapsed)
             self.assertIn("press r to reload", reader.query_one("#reader-status", Static).content)
-            self.assertEqual(choices.highlighted, 4)
-            self.assertEqual(choices.option_count, 5)
-            self.assertEqual(choices.get_option_at_index(4).prompt, "Shipped First")
+            self.assertEqual(choices.highlighted, 2)
+            self.assertEqual(choices.option_count, 3)
+            self.assertEqual(choices.get_option_at_index(2).prompt, "Shipped First")
             self.assertEqual(reader.query_one("#ordinal", Static).content, "3 of 3")
 
             offline = True

@@ -349,7 +349,7 @@ def list_workstreams(project, *, include_resolved=False):
         print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
 
 
-DECISION_GROUPS = ("Active & In Progress", "Shipped & Closed", "Recorded decisions")
+STATUS_COLUMNS = (("Decision", 10), ("Impl", 17), ("Measure", 7))
 
 
 def decision_index_status(entry):
@@ -366,10 +366,25 @@ def decision_index_status(entry):
     return entry.stage
 
 
-def decision_group(entry):
-    if entry.stage in model.COMPLETED_STAGES:
-        return "Shipped & Closed"
-    return "Active & In Progress" if entry.topic else "Recorded decisions"
+def status_cells(entry):
+    decision = entry.agreement.status if entry.agreement else "—"
+    if entry.stage in ("Captured", "Exploring", "Waiting", "Reopened", "Closed", "Superseded", "Withdrawn"):
+        decision = entry.stage
+    implementation = ("None", "dim") if entry.agreement and entry.agreement.no_delivery else ("—", "dim")
+    if entry.deliveries:
+        report = next((report for report in reversed(entry.deliveries)
+                       if report.attested and report.reference), None)
+        if report:
+            implementation = (report.reach.capitalize() if report.reach else "Implemented", "green")
+        elif any(report.attested for report in entry.deliveries):
+            implementation = ("Reported (no ref)", "cyan")
+        else:
+            implementation = ("Reported", "cyan")
+    measure = ("—", "dim")
+    if entry.checks:
+        outcome = entry.checks[-1].outcome
+        measure = (outcome.capitalize(), "green" if outcome == "working" else "yellow")
+    return (decision, model.STAGE_STYLES.get(decision, "dim")), implementation, measure
 
 
 def index_summary(markdown):
@@ -383,7 +398,6 @@ def decision_rows(entries):
     rows = list(reversed(entries))
     rows.sort(key=lambda entry: datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")),
               reverse=True)
-    rows.sort(key=lambda entry: DECISION_GROUPS.index(decision_group(entry)))
     return team.DecisionEntries(rows, entries.unparsed_captures, entries.unlinked_questions, entries.record_warnings)
 
 
@@ -405,31 +419,25 @@ def render_decision_overview(thread, entries, columns):
     record_warnings = "\n".join(f"{warning}: {mid}" for mid, warning in entries.record_warnings)
     if not entries:
         return "\n".join(line for line in (
-            f"Decisions for {title}", "No tracked topics or recorded decisions.", capture_warning,
+            f"Status for {title}", "No tracked topics or recorded decisions.", capture_warning,
             unlinked_notice, record_warnings,
         ) if line)
     console = Console(width=columns, highlight=False)
     table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
     table.add_column("#", justify="right", width=len(str(len(entries))), no_wrap=True)
     table.add_column("UPDATED (LOCAL)", width=16, no_wrap=True, style="dim")
-    table.add_column("STATUS", width=max(6, *(len(decision_index_status(entry)) for entry in entries)),
-                     no_wrap=True)
-    table.add_column("TOPIC / DECISION", ratio=1, no_wrap=True, overflow="ellipsis")
-    previous_group = None
+    for label, width in STATUS_COLUMNS:
+        table.add_column(label, width=width, no_wrap=True)
+    table.add_column("Topic / Decision", ratio=1, no_wrap=True, overflow="ellipsis")
     for index, entry in enumerate(entries, 1):
-        group = decision_group(entry)
-        if group != previous_group:
-            table.add_row("", "", "", Text(group, style="bold dim"))
-            previous_group = group
         timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
-        status = decision_index_status(entry)
-        table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", Text(status, style=model.STAGE_STYLES.get(status, "")),
-                      Text(index_summary(entry.title)))
+        cells = [Text(label, style=style) for label, style in status_cells(entry)]
+        table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", *cells, Text(index_summary(entry.title)))
     with console.capture() as output:
-        console.print(Text(f"Decisions for {title}", style="bold"))
+        console.print(Text(f"Status for {title}", style="bold"))
         console.print(table)
         console.print()
-        console.print("Run workstream decisions THREAD ROW to read the details.")
+        console.print("Run workstream status THREAD ROW to read the details.")
         console.print("Older decisions recorded only in prose may be missing.")
         if unlinked_notice:
             console.print(Text(unlinked_notice, style="dim"))
@@ -494,7 +502,7 @@ RATIONALE_START = re.compile(
 )
 
 
-def reading_markdown(body, *, linked_ids=(), quoted=False):
+def reading_markdown(body, *, linked_ids=(), quoted=False, decision_fields=False):
     """Clean prose only where a source remains addressable, preserving code."""
     lines = []
     fence = None
@@ -508,6 +516,10 @@ def reading_markdown(body, *, linked_ids=(), quoted=False):
         elif delimiter:
             fence = delimiter[1]
         else:
+            if decision_fields and not line.startswith("- "):
+                field = team.METADATA_LINE.fullmatch(line.rstrip())
+                if field and field[2] and field[1].lower() not in ("ref", "reach"):
+                    line = f"**{field[1]}:** {field[2]}  \n"
             if linked_ids and not line.startswith(("    ", "\t", ">")):
                 footer = SOURCES_LINE.fullmatch(line)
                 if footer and set(MESSAGE_REFERENCE.findall(footer[1])) <= linked_ids:
@@ -613,14 +625,18 @@ def decision_detail_sections(thread, entries, selected, *, human):
             if topic.questions:
                 sections.append("## Your input")
             for question in topic.questions:
-                sections.extend((f"### {question.title}", question.status))
-                sections.extend(question_sections(
-                    question, agent_authored=by_id[question.message_id]["author"]["kind"] == model.AGENT_KIND,
-                ))
                 answer = (question.question.get("answer") or {}) if question.stage == "Answered" else {}
                 selected_labels = set(answer.get("selected") or ())
                 choice_labels = {choice["label"] for choice in question.question.get("choices") or ()}
-                if question.outcome and (answer.get("other") or not selected_labels or selected_labels - choice_labels):
+                explicit_answer = question.outcome and (answer.get("other") or not selected_labels
+                                                        or selected_labels - choice_labels)
+                sections.append(f"### {question.title}")
+                if not explicit_answer:
+                    sections.append(question.status)
+                sections.extend(question_sections(
+                    question, agent_authored=by_id[question.message_id]["author"]["kind"] == model.AGENT_KIND,
+                ))
+                if explicit_answer:
                     sections.extend(("**Answer**", question.outcome))
                 if answer.get("note"):
                     sections.extend(("**Note**", answer["note"]))
@@ -635,7 +651,7 @@ def decision_detail_sections(thread, entries, selected, *, human):
             sections.append(f"**{entry.agreement.status}**")
             if entry.agreement.withdrawal:
                 sections.append(entry.agreement.withdrawal)
-        details = reading_markdown(entry.details, linked_ids=linked_ids) if human else entry.details
+        details = reading_markdown(entry.details, linked_ids=linked_ids, decision_fields=True) if human else entry.details
         if topic:
             if topic.revision:
                 sections.append(entry.outcome)
@@ -756,29 +772,17 @@ def decision_snapshot(thread, entries):
                 "\n".join(f"{label} {mid}" for label, mid in ids))
 
     rows = {}
-    groups = {}
-    status_width = max((len(decision_index_status(entry)) for entry in entries), default=0)
     for entry in entries:
-        status = decision_index_status(entry)
         timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
-        label = index_summary(entry.title)
         address = entry.topic.key if entry.topic else entry.message_id
-        brief = entry.outcome
-        if entry.stage in ("Shipped", "Implementation reported") and entry.deliveries:
-            brief = entry.deliveries[-1].body.removeprefix("Shipped:")
-        elif entry.topic and status == "Waiting":
-            brief = next((card.title for card in entry.topic.questions if card.stage in ("Open", "Pending")), "")
-        elif entry.topic and not brief:
-            brief = entry.topic.need
-        brief = index_summary(brief)
-        key = (address, "")
-        groups[key] = decision_group(entry)
-        rows[key] = Content.assemble(
-            (f"{timestamp:%m-%d %H:%M}  ", "dim"),
-            (f"{status:<{status_width}}  ", model.TEXTUAL_STAGE_STYLES[status]),
-            (label, "bold"),
-            (f"\n{' ' * (15 + status_width)}{brief}" if brief and brief != label else "", "dim"),
+        cells = [(f"{label:<{width}}  ", "dim" if style == "dim" else f"ansi_bright_{style}")
+                 for (label, style), (_, width) in zip(status_cells(entry), STATUS_COLUMNS)]
+        rows[(address, "")] = Content.assemble(
+            (f"{timestamp:%m-%d %H:%M}  ", "dim"), *cells, (index_summary(entry.title), "bold"),
         )
+
+    header = "Updated      " + "".join(f"{label:<{width}}  " for label, width in STATUS_COLUMNS)
+    header += "Topic / Decision"
 
     def select_item(item):
         matches = match_decision_item(entries, item)
@@ -794,7 +798,7 @@ def decision_snapshot(thread, entries):
         notices.append(f"{count} lifecycle record {'warning' if count == 1 else 'warnings'} in Inbox")
     if unlinked_notice := unlinked_questions_notice(entries):
         notices.append(unlinked_notice)
-    return title, rows, read_detail, select_item, " · ".join(notices), groups
+    return title, rows, read_detail, select_item, " · ".join(notices), header
 
 
 def browse_decisions(thread, project, item):
@@ -824,7 +828,7 @@ def browse_decisions(thread, project, item):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("list", "decisions", "start", "resume", "pause"))
+    parser.add_argument("action", choices=("list", "status", "decisions", "start", "resume", "pause"))
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name (required except for list)")
     parser.add_argument("item", nargs="?", help="Row number or message ID for decision details")
     parser.add_argument("--project", type=Path, help="Inbox project directory (start defaults to the current directory)")
@@ -838,8 +842,8 @@ def main():
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
     args = parser.parse_args()
     try:
-        if args.item and args.action != "decisions":
-            parser.error("An item applies only to decisions")
+        if args.item and args.action not in ("status", "decisions"):
+            parser.error("An item applies only to status")
         if args.action == "list":
             if args.thread or args.host or args.session or args.cwd or args.layout or args.dry_run:
                 parser.error("list accepts only --project DIR and --all")
@@ -849,9 +853,9 @@ def main():
             parser.error("--all applies only to list")
         if not args.thread:
             parser.error(f"{args.action} requires a thread name or ID")
-        if args.action == "decisions":
+        if args.action in ("status", "decisions"):
             if args.host or args.session or args.cwd or args.layout or args.dry_run:
-                parser.error("Use decisions THREAD [ITEM] [--project DIR]")
+                parser.error("Use status THREAD [ITEM] [--project DIR]")
             thread, project = args.thread, args.project
             if not team.THREAD_ID.fullmatch(thread):
                 thread, _, project = resolve_thread(
@@ -867,7 +871,7 @@ def main():
                 return
             selected = match_decision_item(entries, args.item)
             if not selected:
-                raise ValueError(f"No decision record matches {args.item!r}. Run workstream decisions THREAD to see the rows.")
+                raise ValueError(f"No decision record matches {args.item!r}. Run workstream status THREAD to see the rows.")
             print_decision_detail(record, entries, selected)
             return
         if args.action == "pause":

@@ -339,7 +339,7 @@ class WorkspaceTest(unittest.TestCase):
         project = self.root / "another project"
         project.mkdir()
         self.register("codex", self.root, project=project)
-        args = ["workspace", "decisions", self.title]
+        args = ["workspace", "status", self.title]
         self.patch(sys, "argv", args)
         record = {"thread_id": self.thread, "subject": self.title, "messages": []}
         read = self.patch(workspace.team, "read_decision_thread", return_value=record)
@@ -376,7 +376,9 @@ class WorkspaceTest(unittest.TestCase):
         self.assertNotIn("Which option?", overview)
         self.assertIn("…", overview)
         self.assertIn("2 unlinked questions in Inbox", overview)
-        self.assertIn("Recorded decisions", overview)
+        self.assertIn("Recorded", overview)
+        self.assertIn("Impl", overview)
+        self.assertIn("Measure", overview)
         self.assertNotIn("Active & In Progress", overview)
         self.assertNotIn("The reasoning is available", overview)
         self.assertTrue(all(len(line) <= 80 for line in overview.splitlines()))
@@ -384,7 +386,8 @@ class WorkspaceTest(unittest.TestCase):
         args = ["workspace", "decisions", self.thread, "1"]
         self.patch(sys, "argv", args)
         self.patch(workspace.team, "read_decision_thread", return_value=record)
-        for item in ("1", "msg_outcome"):
+        for action, item in (("status", "1"), ("decisions", "msg_outcome")):
+            args[1] = action
             args[3] = item
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 workspace.main()
@@ -394,6 +397,29 @@ class WorkspaceTest(unittest.TestCase):
             self.assertIn("Option A is my answer.", output.getvalue())
             self.assertNotIn("## Your input", output.getvalue())
             self.assertNotIn("Which option?", output.getvalue())
+
+    def test_status_orders_by_latest_activity_and_keeps_three_independent_columns(self):
+        records = (
+            ("msg_rule", "decision: Keep stable keys\nLive: Used in production.\nImplementation: none"),
+            ("msg_fix", "T1: Prevent stale reads — restore correct queries → FIX"),
+            ("msg_open", "T1: Explore index changes — reduce rebuild cost → EXPLORE"),
+            ("msg_ship", "Implements: msg_fix/T1\nShipped: Fixed cache invalidation.\nRef: c0ffee1\nReach: branch"),
+            ("msg_measure", "Topic: msg_fix/T1\nMeasured: working — Verified on the branch."),
+        )
+        messages = [{"id": mid, "created_at": f"2026-11-28T01:0{i}:00Z",
+                     "author": {"kind": "agent", "name": "Agent"}, "body": body}
+                    for i, (mid, body) in enumerate(records)]
+        thread = {"thread_id": self.thread, "messages": messages}
+        entries = workspace.decision_rows(workspace.team.decision_entries(thread))
+        self.assertEqual([entry.title for entry in entries],
+                         ["Prevent stale reads", "Explore index changes", "Keep stable keys"])
+        _, rows, _, select, _, header = workspace.decision_snapshot(thread, entries)
+        self.assertIn("Decision", header)
+        self.assertEqual(select("1"), 0)
+        self.assertEqual(select("msg_fix/T1"), 0)
+        self.assertNotIn("\n", next(iter(rows.values())).plain)
+        self.assertEqual([value for value, _ in workspace.status_cells(entries[0])], ["—", "Branch", "Working"])
+        self.assertEqual([value for value, _ in workspace.status_cells(entries[2])], ["Live", "None", "—"])
 
     def test_decision_detail_includes_cited_posts_and_the_request_branch(self):
         def post(mid, parent, author, body):

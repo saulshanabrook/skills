@@ -27,8 +27,9 @@ class DecisionIndex(OptionList):
 class IndexScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Static(self.app.thread_title, classes="thread-title", markup=False)
-        yield Static("Decisions", classes="screen-title", markup=False)
-        yield Static("Loading decisions…", id="index-status", classes="live-status", markup=False)
+        yield Static("Status", classes="screen-title", markup=False)
+        yield Static("Loading status…", id="index-status", classes="live-status", markup=False)
+        yield Static("", id="index-columns", markup=False)
         yield DecisionIndex(id="decisions", markup=False)
         yield Static("", id="index-notice", classes="live-status", markup=False)
         yield Footer()
@@ -39,13 +40,13 @@ class IndexScreen(Screen):
     def update_rows(self, previous):
         choices = self.query_one(OptionList)
         old_keys = list(previous)
-        new_keys = list(self.app.options)
+        new_keys = list(self.app.rows)
         prefix = 0
         for old, new in zip(old_keys, new_keys):
             if old != new:
                 break
-            if previous[old] != self.app.options[new]:
-                choices.replace_option_prompt_at_index(prefix, self.app.options[new])
+            if previous[old] != self.app.rows[new]:
+                choices.replace_option_prompt_at_index(prefix, self.app.rows[new])
             prefix += 1
         if prefix == len(old_keys) == len(new_keys):
             return
@@ -55,7 +56,7 @@ class IndexScreen(Screen):
         scroll = choices.scroll_y
         for index in range(len(old_keys) - 1, prefix - 1, -1):
             choices.remove_option_at_index(index)
-        choices.add_options(Option(self.app.options[key], disabled=key not in self.app.rows)
+        choices.add_options(Option(self.app.rows[key])
                             for key in new_keys[prefix:])
         if selected in self.app.rows:
             choices.highlighted = new_keys.index(selected)
@@ -68,7 +69,7 @@ class IndexScreen(Screen):
 
     @on(OptionList.OptionSelected, "#decisions")
     def open_row(self, event):
-        key = list(self.app.options)[event.option_index]
+        key = list(self.app.rows)[event.option_index]
         if key in self.app.rows:
             self.app.push_screen(ReaderScreen(key))
 
@@ -246,6 +247,7 @@ class DecisionBrowser(App):
     .thread-title { height: auto; padding: 0 2; color: $text-muted; }
     .screen-title, .section-title { height: auto; text-style: bold; }
     .screen-title { padding: 0 2; }
+    #index-columns { height: 1; padding: 0 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     #decisions {
         width: 1fr; height: 1fr; padding: 0 1; border: none;
         text-wrap: nowrap; text-overflow: ellipsis;
@@ -277,7 +279,6 @@ class DecisionBrowser(App):
         self.load_snapshot = load_snapshot
         self.item = item
         self.rows = {}
-        self.options = {}
         self.read_detail = None
         self.refresh_status = ""
         self.refresh_worker = None
@@ -307,16 +308,10 @@ class DecisionBrowser(App):
         if not changed and previous_status == self.refresh_status:
             return
         if changed:
-            previous = self.options
+            previous = self.rows
             self.snapshot = snapshot
-            self.thread_title, self.rows, self.read_detail, select_item, _, *group_data = snapshot
-            groups = group_data[0] if group_data else {}
-            self.options = {}
-            for key, row in self.rows.items():
-                group = groups.get(key)
-                if group and group not in self.options:
-                    self.options[group] = Content.assemble((group, "bold"))
-                self.options[key] = row
+            self.thread_title, self.rows, self.read_detail, select_item, _, *header_data = snapshot
+            index_screen.query_one("#index-columns", Static).update(header_data[0] if header_data else "")
             index_screen.update_rows(previous)
             for screen in self.screen_stack[1:]:
                 title = screen.query_one(".thread-title", Static)
