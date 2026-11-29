@@ -3,6 +3,7 @@
 
 import argparse
 from base64 import b64encode
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -253,10 +254,36 @@ def list_workstreams(project, *, include_resolved=False):
         print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
 
 
+def render_decision_overview(thread, entries, columns):
+    title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
+    title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
+    lines = [f"Decisions for {title}"]
+    if not entries:
+        return "\n".join([*lines, "No recorded decisions or question cards."])
+    row_width = len(str(len(entries)))
+    status_width = max(len("STATUS"), *(len(entry.status.split(" (")[0]) for entry in entries))
+    lines.append(f"{'#':>{row_width}}  {'WHEN (LOCAL)':<16}  {'STATUS':<{status_width}}  OUTCOME / QUESTION")
+    for index, entry in enumerate(entries, 1):
+        timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
+        status = entry.status.split(" (")[0]
+        prefix = f"{index:>{row_width}}  {timestamp:%Y-%m-%d %H:%M}  {status:<{status_width}}  "
+        summary = f"{entry.outcome} — {entry.title}" if entry.outcome else entry.title
+        summary = " ".join(summary.replace("`", "").split())
+        summary = "".join(ch for ch in summary if ch.isprintable())
+        width = max(1, columns - len(prefix))
+        if len(summary) > width:
+            summary = summary[:width - 1].rstrip() + "…"
+        lines.append(prefix + summary)
+    lines.extend(("", "Details: workstream decisions THREAD ROW   (use a row number or message ID)",
+                  "Older decisions recorded only in prose may be missing."))
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("list", "decisions", "start", "resume", "pause"))
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name (required except for list)")
+    parser.add_argument("item", nargs="?", help="Row number or message ID for decision details")
     parser.add_argument("--project", type=Path, help="Inbox project directory (start defaults to the current directory)")
     parser.add_argument("--host", choices=team.HOSTS, action="append", default=[], help="Repeat to select multiple hosts")
     parser.add_argument("--session", action="append", default=[], metavar="HOST=UUID",
@@ -267,6 +294,8 @@ def main():
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
     args = parser.parse_args()
     try:
+        if args.item and args.action != "decisions":
+            parser.error("An item applies only to decisions")
         if args.action == "list":
             if args.thread or args.host or args.session or args.cwd or args.layout or args.dry_run:
                 parser.error("list accepts only --project DIR and --all")
@@ -278,13 +307,26 @@ def main():
             parser.error(f"{args.action} requires a thread name or ID")
         if args.action == "decisions":
             if args.host or args.session or args.cwd or args.layout or args.dry_run:
-                parser.error("decisions accepts only a thread name or ID and --project DIR")
+                parser.error("Use decisions THREAD [ITEM] [--project DIR]")
             thread, project = args.thread, args.project
             if not team.THREAD_ID.fullmatch(thread):
                 thread, _, project = resolve_thread(
                     thread, project.expanduser() if project else Path.cwd(), registered=project is None,
                 )
-            print(team.read_decisions(thread, project))
+            record = team.read_decision_thread(thread, project)
+            entries = team.decision_entries(record)
+            if not args.item:
+                width = shutil.get_terminal_size().columns if sys.stdout.isatty() else 100
+                print(render_decision_overview(record, entries, width))
+                return
+            if args.item.isdecimal():
+                index = int(args.item)
+                selected = entries[index - 1:index] if index else []
+            else:
+                selected = [entry for entry in entries if entry.message_id == args.item]
+            if not selected:
+                raise ValueError(f"No decision record matches {args.item!r}. Run workstream decisions THREAD to see the rows.")
+            print(team.render_decisions(record, selected))
             return
         if args.action == "pause":
             if args.cwd:

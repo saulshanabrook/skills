@@ -2,6 +2,7 @@
 """Local macOS Plannotator thread subscriptions. Run with Python 3.9+."""
 import argparse
 import contextlib
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
@@ -199,8 +200,21 @@ DECISION_LINE = re.compile(r"^(?:decision:|`decision:`|`decision`:)[ \t]+(.+)$",
 SUPERSEDES_LINE = re.compile(r"^Supersedes:[ \t]+`?(msg_[A-Za-z0-9]+)`?[ \t]*$", re.IGNORECASE | re.MULTILINE)
 
 
-def render_decisions(thread):
-    """Render native question cards and explicit decision posts in thread order."""
+@dataclass(frozen=True)
+class DecisionEntry:
+    message_id: str
+    date: str
+    author: str
+    title: str
+    status: str
+    details: str = ""
+    outcome: str = ""
+    question_key: str = ""
+    replaced_by: str = ""
+
+
+def decision_entries(thread):
+    """Collect native question cards and explicit decision posts in thread order."""
     decisions = {}
     superseded = {}
     messages = thread["messages"]
@@ -219,13 +233,7 @@ def render_decisions(thread):
                 superseded[replaces[1]] = mid
             decisions[mid] = match[1], details.strip()
 
-    title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
-    lines = [f"# Decisions for {' '.join(title.split())}", "",
-             "Includes Inbox question cards and posts that begin with `decision:`. "
-             "Earlier decisions recorded in free text may be missing.", ""]
-    if not decisions and not any(message.get("questions") for message in messages):
-        lines.append("No recorded decisions or question cards.")
-        return "\n".join(lines)
+    entries = []
     for message in messages:
         mid = message["id"]
         date = message["created_at"]
@@ -233,29 +241,49 @@ def render_decisions(thread):
         name = author.get("name") or author["kind"]
         if mid in decisions:
             outcome, details = decisions[mid]
-            status = f"Superseded by `{superseded[mid]}`" if mid in superseded else "Recorded"
-            lines.extend((f"## {date} · {outcome}", "", f"**{status}** · {name} · `{mid}`", ""))
-            if details:
-                lines.extend((details, ""))
+            status = "Superseded" if mid in superseded else "Recorded"
+            entries.append(DecisionEntry(mid, date, name, outcome, status, details,
+                                         replaced_by=superseded.get(mid, "")))
         for question in message.get("questions") or []:
             state = question["state"]
             status = {"sent": "Answered", "picked": "Pending (unsent pick)"}.get(state, state.replace("_", " ").capitalize())
             prompt = " ".join(question["prompt"].split())
-            lines.extend((f"## {date} · {prompt}", "", f"**{status}** · {name} · `{mid}` · `{question['key']}`", ""))
+            details = []
+            outcome = ""
             answer = question.get("answer")
             if state == "sent" and answer:
                 choices = ", ".join(answer.get("selected") or [])
-                outcome = answer.get("other") or choices or answer.get("text")
+                outcome = answer.get("other") or choices or answer.get("text") or ""
                 if outcome:
-                    lines.extend((outcome, ""))
+                    details.append(outcome)
                 if answer.get("note"):
-                    lines.extend((f"**Note**  {answer['note']}", ""))
+                    details.append(f"**Note**  {answer['note']}")
             if state == "sent" and question.get("sent_reply_id"):
-                lines.extend((f"Reply `{question['sent_reply_id']}`", ""))
+                details.append(f"Reply `{question['sent_reply_id']}`")
+            entries.append(DecisionEntry(mid, date, name, prompt, status, "\n\n".join(details),
+                                         outcome=outcome, question_key=question["key"]))
+    return entries
+
+
+def render_decisions(thread, entries):
+    title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
+    lines = [f"# Decisions for {' '.join(title.split())}", "",
+             "Includes Inbox question cards and posts that begin with `decision:`. "
+             "Earlier decisions recorded in free text may be missing.", ""]
+    if not entries:
+        lines.append("No recorded decisions or question cards.")
+    for entry in entries:
+        status = f"Superseded by `{entry.replaced_by}`" if entry.replaced_by else entry.status
+        source = f"`{entry.message_id}`"
+        if entry.question_key:
+            source += f" · `{entry.question_key}`"
+        lines.extend((f"## {entry.date} · {entry.title}", "", f"**{status}** · {entry.author} · {source}", ""))
+        if entry.details:
+            lines.extend((entry.details, ""))
     return "\n".join(lines).rstrip()
 
 
-def read_decisions(thread, project):
+def read_decision_thread(thread, project):
     roster_dir(thread)  # Validate the ID without requiring a registration.
     request = {"thread_id": thread, "format": "full"}
     if project is not None:
@@ -263,7 +291,7 @@ def read_decisions(thread, project):
     try:
         response = subprocess.check_output(["plannotator", "inbox", "call", "read_thread", "-"],
                                            input=json.dumps(request), text=True)
-        return render_decisions(json.loads(response)["thread"])
+        return json.loads(response)["thread"]
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         raise ValueError(f"Could not read decisions for {thread}: {exc}") from exc
 
@@ -429,7 +457,8 @@ def main():
                                if key not in {"action", "thread", "project"}):
             p.error("Use decisions THREAD_ID [--project DIR]")
         try:
-            print(read_decisions(a.thread, a.project))
+            thread = read_decision_thread(a.thread, a.project)
+            print(render_decisions(thread, decision_entries(thread)))
         except ValueError as exc:
             p.exit(1, f"{exc}\n")
         return

@@ -318,7 +318,7 @@ class SharedThreadTest(unittest.TestCase):
             {"id": self.thread, "created_at": "2026-11-28T00:00:00Z", "author": {"kind": "person"},
              "body": "> decision: Quoted material."},
         ]}
-        self.assertIn("No recorded decisions or question cards.", team.render_decisions(thread))
+        self.assertIn("No recorded decisions or question cards.", team.render_decisions(thread, team.decision_entries(thread)))
 
     def test_cli_fallback_self_post(self):
         session = self.ids["agy"]

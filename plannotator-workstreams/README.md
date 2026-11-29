@@ -71,8 +71,9 @@ workstream start 'My task thread' --host claude --host agy
 # Replace UUID with the saved Claude session ID and start a fresh Antigravity session.
 workstream start 'My task thread' --session claude=UUID --host agy
 
-# Review questions and recorded decisions without replaying the chat
+# Scan decisions and open a row for details
 workstream decisions 'My task thread'
+workstream decisions 'My task thread' 12
 
 # Pause one host when conserving quota (stops Inbox wakes, keeps its cursor; close its pane when ready)
 workstream pause 'My task thread' --host claude
@@ -108,7 +109,7 @@ Use the **Inbox thread** whenever peers may need your wording, an attachment, or
 
 - **Quiet peer coordination:** Agents wake each other only with a first-line `To: <host>` (or `To: all` for shared decisions and blockers); unaddressed posts stay quiet FYIs.
 - **One steward for questions and checklists:** The facilitator (default Antigravity) consolidates `:::question` blocks and updates the thread's live Plannotator `steps` checklist so you can see what is done versus open.
-- **Decision history.** Run `workstream decisions 'My task thread'` for a chronological Markdown view of Inbox question cards and posts marked `decision:`. Use a registered workstream name or thread ID from any directory. Add `--project DIR` when names collide. Proposal records include the dimensions, consolidated pieces, and reasoning. Older decisions recorded only in prose may be missing.
+- **Decision history.** Run `workstream decisions 'My task thread'` for a table of Inbox questions and recorded decisions, in local time. Add a row number to read the full details for that row, including any proposal dimensions, pieces, and reasoning. You can also use a message ID to see the records from that message. Use a registered workstream name or thread ID from any directory. Add `--project DIR` when names collide. Older decisions recorded only in prose may be missing.
 - **Domain-based routing:** If you reply to whichever post carried an attachment, the receiving agent checks whether another host owns the work and hands it off.
 
 ---

@@ -287,16 +287,45 @@ class WorkspaceTest(unittest.TestCase):
         self.register("codex", self.root, project=project)
         args = ["workspace", "decisions", self.title]
         self.patch(sys, "argv", args)
-        read = self.patch(workspace.team, "read_decisions", return_value="# Decision history")
+        record = {"thread_id": self.thread, "subject": self.title, "messages": []}
+        read = self.patch(workspace.team, "read_decision_thread", return_value=record)
         with contextlib.redirect_stdout(io.StringIO()) as output:
             workspace.main()
         read.assert_called_once_with(self.thread, project)
-        self.assertEqual(output.getvalue(), "# Decision history\n")
+        self.assertIn("No recorded decisions or question cards.", output.getvalue())
 
         args[2] = "msg_unregistered"
         with contextlib.redirect_stdout(io.StringIO()):
             workspace.main()
         read.assert_called_with("msg_unregistered", None)
+
+    def test_decisions_shows_a_bounded_overview_and_can_show_one_record(self):
+        author = {"kind": "agent", "name": "Antigravity"}
+        record = {"thread_id": self.thread, "subject": self.title, "messages": [
+            {"id": "msg_question", "created_at": "2026-11-28T01:00:00Z", "author": author,
+             "questions": [{"key": "q-sent", "prompt": "Which option?", "state": "sent",
+                            "answer": {"selected": ["Option A"]}}]},
+            {"id": "msg_outcome", "created_at": "2026-11-28T02:00:00Z", "author": author,
+             "body": "decision: " + "Use the Inbox " * 10 + "\n\nWhy: The reasoning is available in details."},
+        ]}
+        entries = workspace.team.decision_entries(record)
+        overview = workspace.render_decision_overview(record, entries, 80)
+        self.assertIn("WHEN (LOCAL)", overview)
+        self.assertIn("Option A — Which option?", overview)
+        self.assertIn("…", overview)
+        self.assertNotIn("The reasoning is available", overview)
+        self.assertTrue(all(len(line) <= 80 for line in overview.splitlines()))
+
+        args = ["workspace", "decisions", self.thread, "2"]
+        self.patch(sys, "argv", args)
+        self.patch(workspace.team, "read_decision_thread", return_value=record)
+        for item in ("2", "msg_outcome"):
+            args[3] = item
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                workspace.main()
+            self.assertIn("Why: The reasoning is available in details.", output.getvalue())
+            self.assertIn("`msg_outcome`", output.getvalue())
+            self.assertNotIn("Which option?", output.getvalue())
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
         sid = self.register("claude", self.root)
