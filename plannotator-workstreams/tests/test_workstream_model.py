@@ -13,6 +13,66 @@ import workstream_model as model
 
 
 class WorkstreamModelTest(unittest.TestCase):
+    def test_agreement_delivery_and_check_keep_independent_evidence(self):
+        bodies = (
+            ("msg_capture", "T1: Ship cache — avoid stale reads → EXPLORE"),
+            ("msg_rule", "decision: Retain the cache rule\n\nIn effect: Active since rollout.\nDelivery: none"),
+            ("msg_old", "Resolves: msg_capture/T1\ndecision: Use per-run caches\n\n"
+                        "**Working if:** Old results never leak.\n- **Review-after:** After three runs."),
+            ("msg_partial", "Implements: msg_old\nWork in review.\nReach: branch"),
+            ("msg_ship", "Implements: msg_old\nShipped: Built and checked.\nRef: commit c0ffee1\nReach: local"),
+            ("msg_check", "Topic: msg_old\nChecked: reopen — A later run used stale data."),
+            ("msg_withdraw", "Topic: msg_old\nWithdrawn: Replaced the cache design."),
+            ("msg_new", "Resolves: msg_capture/T1\nSupersedes: msg_old\ndecision: Use isolated caches"),
+            ("msg_late", "Topic: msg_old\nChecked: working — Old behavior reproduced."),
+            ("msg_fix", "T1: Repair the reader — avoid blank output → FIX"),
+            ("msg_ship_fix", "Implements: msg_fix/T1\nShipped: Restored the reader."),
+            ("msg_check_fix", "Topic: msg_fix/T1\nChecked: adjust\n\nOutput still wraps."),
+            ("msg_invalid", "Topic: msg_new\nChecked: working"),
+            ("msg_fence", "Implements: msg_new\nShipped: Candidate only.\n"
+                          "\x60\x60\x60text\nRef: example\nReach: released\n\x60\x60\x60\n> Reach: main"),
+            ("msg_inline", "Implements: msg_new\nShipped: Candidate ready (ref: c0ffee2, reach: branch)"),
+            ("msg_bad_reach", "Implements: msg_new\nRef:\nReach: everywhere\nShipped: Still a report."),
+            ("msg_unlinked", "Checked: working — No target."),
+        )
+        messages = [{"id": mid, "body": body, "author": {"kind": "agent", "name": "Peer"},
+                     "created_at": f"2026-11-29T18:{i:02}:00Z"} for i, (mid, body) in enumerate(bodies)]
+        entries = team.decision_entries({"messages": messages[:6]})
+        topic, rule = entries
+        self.assertEqual(topic.agreement.status, "Accepted")
+        self.assertEqual(topic.agreement.working_if, "Old results never leak.")
+        self.assertEqual(topic.agreement.review_after, "After three runs.")
+        self.assertEqual(rule.agreement.status, "In effect")
+        self.assertTrue(rule.agreement.no_delivery)
+        self.assertFalse(rule.deliveries)
+        self.assertEqual([(d.attested, d.reference, d.reach) for d in topic.deliveries],
+                         [(False, "", "branch"), (True, "commit c0ffee1", "local")])
+        self.assertEqual([(c.outcome, c.evidence) for c in topic.checks],
+                         [("reopen", "A later run used stale data.")])
+        self.assertFalse(topic.topic.reopening)
+        withdrawn = team.decision_entries({"messages": messages[:7]})[0]
+        self.assertEqual(withdrawn.agreement.status, "Withdrawn")
+        self.assertEqual(withdrawn.deliveries, topic.deliveries)
+        self.assertEqual(withdrawn.checks, topic.checks)
+        revised, rule, fixed = team.decision_entries({"messages": messages})
+        self.assertEqual(revised.agreement.revision, "msg_new")
+        self.assertEqual(revised.checks, ())
+        self.assertEqual((revised.deliveries[0].reference, revised.deliveries[0].reach), ("", ""))
+        self.assertEqual((revised.deliveries[1].reference, revised.deliveries[1].reach), ("c0ffee2", "branch"))
+        self.assertTrue(revised.deliveries[2].attested)
+        self.assertFalse(revised.deliveries[2].reference)
+        self.assertEqual(fixed.stage, "Shipped")
+        self.assertIsNone(fixed.agreement)
+        self.assertEqual(fixed.deliveries[0].reference, "")
+        self.assertEqual(fixed.checks[0].outcome, "adjust")
+        entries = team.decision_entries({"messages": messages})
+        self.assertEqual(entries.record_warnings, (
+            ("msg_invalid", "Outcome check missing evidence"),
+            ("msg_bad_reach", "Unparsed delivery field: reach"),
+            ("msg_bad_reach", "Unparsed delivery field: ref"),
+            ("msg_unlinked", "Unlinked outcome check"),
+        ))
+
     def test_reference_matches_generated_rules(self):
         path = SKILL / "references" / "collaboration.md"
         text = path.read_text(encoding="utf-8")
@@ -68,7 +128,7 @@ class WorkstreamModelTest(unittest.TestCase):
                     if entry.topic:
                         observed.add(entry.stage)
                         if entry.topic.revision == "msg_revise":
-                            self.assertTrue(all(report["id"] != "msg_late" for report, _ in entry.deliveries))
+                            self.assertTrue(all(report.source["id"] != "msg_late" for report in entry.deliveries))
         self.assertEqual(observed, {"Captured", "Exploring", "Waiting", "Decided",
                                     "Implementation reported", "Shipped", "Superseded", "Closed"})
 
@@ -168,7 +228,7 @@ class WorkstreamModelTest(unittest.TestCase):
         (entry,) = team.decision_entries(thread)
         self.assertEqual(entry.stage, "Shipped")
         self.assertFalse(entry.topic.revision)
-        self.assertEqual([report["id"] for report, _ in entry.deliveries], ["msg_partial", "msg_delivery"])
+        self.assertEqual([report.source["id"] for report in entry.deliveries], ["msg_partial", "msg_delivery"])
         self.assertIn("Committed the serialization fix", team.render_decisions(thread, [entry]))
         direct = team.decision_entries({**thread, "messages": [*messages[:3], messages[-1]]})
         self.assertEqual(direct[0].stage, "Shipped")

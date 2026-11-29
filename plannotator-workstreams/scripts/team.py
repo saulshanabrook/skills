@@ -218,6 +218,16 @@ CAPTURE_SLOT = re.compile(r"T[1-9][0-9]*:", re.IGNORECASE)
 CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
 RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
+CHECK_LINE = re.compile(
+    rf"Checked:[ \t]+({'|'.join(model.CHECK_OUTCOMES)})(?:[ \t]+[—–-][ \t]+(\S.*))?",
+    re.IGNORECASE,
+)
+WITHDRAW_LINE = re.compile(r"Withdrawn:[ \t]+(\S.*)", re.IGNORECASE)
+METADATA_LINE = re.compile(
+    rf"^(?:- )?(?:\*\*)?({'|'.join((*model.AGREEMENT_FIELDS, 'Ref', 'Reach'))}):"
+    r"(?:\*\*)?(?:[ \t]+(.*))?$", re.IGNORECASE,
+)
+INLINE_DELIVERY = re.compile(r" \((ref|reach):\s*([^()]+)\)\s*$", re.IGNORECASE)
 CLOSE_LINE = re.compile(rf"(?:{'|'.join(model.CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
 REOPEN_LINE = re.compile(rf"{model.REOPEN}:[ \t]+(\S.*)", re.IGNORECASE)
 HOST_LABEL = re.compile(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
@@ -241,6 +251,33 @@ class Topic:
 
 
 @dataclass(frozen=True)
+class Agreement:
+    revision: str
+    status: str
+    working_if: str = ""
+    review_after: str = ""
+    effect: str = ""
+    no_delivery: bool = False
+    withdrawal: str = ""
+
+
+@dataclass(frozen=True)
+class Delivery:
+    source: dict
+    body: str
+    attested: bool
+    reference: str = ""
+    reach: str = ""
+
+
+@dataclass(frozen=True)
+class OutcomeCheck:
+    source: dict
+    outcome: str
+    evidence: str
+
+
+@dataclass(frozen=True)
 class DecisionEntry:
     message_id: str
     date: str
@@ -256,6 +293,8 @@ class DecisionEntry:
     topic: Optional[Topic] = None
     stage_detail: str = ""
     activity: str = ""
+    agreement: Optional[Agreement] = None
+    checks: tuple = ()
 
     @property
     def status(self):
@@ -263,10 +302,11 @@ class DecisionEntry:
 
 
 class DecisionEntries(list):
-    def __init__(self, entries, unparsed_captures, unlinked_questions=()):
+    def __init__(self, entries, unparsed_captures, unlinked_questions=(), record_warnings=()):
         super().__init__(entries)
         self.unparsed_captures = tuple(unparsed_captures)
         self.unlinked_questions = tuple(unlinked_questions)
+        self.record_warnings = tuple(record_warnings)
 
 
 def message_content(body):
@@ -304,6 +344,22 @@ def record_headers(body):
     return headers, outcome, closure, reopening, ""
 
 
+def record_metadata(body):
+    """Read top-level metadata, leaving quoted and fenced examples as prose."""
+    fields = {}
+    fence = None
+    for line in body.splitlines():
+        if marker := re.match(r"^ {0,3}([\x60]{3,}|~{3,})(.*)$", line):
+            delimiter, rest = marker.groups()
+            if fence is None:
+                fence = delimiter
+            elif delimiter.startswith(fence) and not rest.strip():
+                fence = None
+        elif fence is None and (match := METADATA_LINE.fullmatch(line.rstrip())):
+            fields.setdefault(match[1].lower(), (match[2] or "").strip())
+    return fields
+
+
 def question_entry(message, name, question):
     state = question["state"]
     stage, stage_detail, _ = model.QUESTION_STATES.get(state, model.UNKNOWN_QUESTION_STATE)
@@ -331,11 +387,14 @@ def decision_entries(thread):
     superseded = {}
     reports = {}
     shipped = set()
+    checks = {}
+    withdrawals = {}
     topics = {}
     absorbed = set()
     ordered = []
     unparsed = {}
     unlinked = []
+    warnings = []
     by_id = {message["id"]: message for message in thread["messages"]}
 
     for mid, message in by_id.items():
@@ -377,6 +436,7 @@ def decision_entries(thread):
                     was_tracked = topic.process in model.TRACKED_CLASSES
                     if process != "FIX":
                         reports.pop(topic.key, None)
+                        checks.pop(topic.key, None)
                         shipped.discard(topic.key)
                     topic.title, topic.need, topic.process = title, need, process
                     topic.visible |= tracked
@@ -396,7 +456,17 @@ def decision_entries(thread):
             for previous in headers.get("supersedes", ()):
                 if previous in decisions:
                     superseded[previous] = mid
-            decisions[mid] = DecisionEntry(mid, date, name, outcome, "Decided", details)
+            fields = record_metadata(details)
+            for field_name in ("working if", "review-after"):
+                if field_name in fields and not fields[field_name]:
+                    warnings.append((mid, f"Unparsed agreement field: {field_name}"))
+            effect = fields.get("in effect", "")
+            agreement = Agreement(
+                mid, "In effect" if effect else "Accepted",
+                fields.get("working if", ""), fields.get("review-after", ""), effect,
+                fields.get("delivery", "").lower() == "none",
+            )
+            decisions[mid] = DecisionEntry(mid, date, name, outcome, "Decided", details, agreement=agreement)
             ordered.append(decisions[mid])
 
         if outcome or closure:
@@ -408,6 +478,7 @@ def decision_entries(thread):
                 topic.sources[mid] = message
                 topic.reopening = ""
                 reports.pop(key, None)
+                checks.pop(key, None)
                 shipped.discard(key)
                 if outcome:
                     topic.revision, topic.closure = mid, ""
@@ -425,13 +496,58 @@ def decision_entries(thread):
                     topic.sources[mid] = message
 
         if details:
+            first, _, rest = details.partition("\n")
+            check = CHECK_LINE.fullmatch(first.rstrip())
+            withdrawal = WITHDRAW_LINE.fullmatch(first.rstrip())
+            if first.lower().startswith("checked:") and not check:
+                warnings.append((mid, "Unparsed outcome check"))
+            if check and not outcome:
+                evidence = "\n\n".join(part for part in (check[2], rest.strip()) if part)
+                key = targets[0] if len(targets) == 1 else ""
+                topic = topics.get(key)
+                direct_fix = topic and topic.process == "FIX" and not topic.revision and not topic.closure
+                if not evidence:
+                    warnings.append((mid, "Outcome check missing evidence"))
+                elif key not in decisions and not direct_fix:
+                    warnings.append((mid, "Unlinked outcome check"))
+                else:
+                    checks.setdefault(key, []).append(OutcomeCheck(message, check[1].lower(), evidence))
+                    if topic:
+                        topic.activity = max(topic.activity, date)
+            if withdrawal and not outcome:
+                for key in targets:
+                    if key in decisions:
+                        withdrawals[key] = (message, withdrawal[1])
+            delivery = None
             for target in dict.fromkeys(headers.get("implements", ())):
                 topic = topics.get(target)
                 if target in decisions or (topic and topic.process == "FIX" and not topic.revision and not topic.closure):
-                    reports.setdefault(target, []).append((message, details))
+                    if delivery is None:
+                        fields = record_metadata(details)
+                        # Optional field lines can precede the attestation, but a
+                        # quoted or fenced attestation is still ordinary prose.
+                        summary = next((line for line in details.splitlines() if line.strip() and not (
+                            (match := METADATA_LINE.fullmatch(line.rstrip()))
+                            and match[1].lower() in ("ref", "reach")
+                        )), "")
+                        attested = bool(SHIPPED_SUMMARY.match(summary))
+                        if attested and (inline := INLINE_DELIVERY.search(summary)):
+                            inline_parts = (inline[1] + ":" + inline[2]).split(",")
+                            for part in inline_parts:
+                                field_name, _, value = part.partition(":")
+                                if field_name.strip().lower() in ("ref", "reach"):
+                                    fields.setdefault(field_name.strip().lower(), value.strip())
+                        reach = fields.get("reach", "").lower()
+                        if "reach" in fields and reach not in model.DELIVERY_REACHES:
+                            warnings.append((mid, "Unparsed delivery field: reach"))
+                        if "ref" in fields and not fields["ref"]:
+                            warnings.append((mid, "Unparsed delivery field: ref"))
+                        delivery = Delivery(message, details, attested,
+                                            fields.get("ref", ""), reach if reach in model.DELIVERY_REACHES else "")
+                    reports.setdefault(target, []).append(delivery)
                     if topic:
                         topic.activity = max(topic.activity, date)
-                    if SHIPPED_SUMMARY.match(details):
+                    if delivery.attested:
                         shipped.add(target)
 
         for topic in scoped:
@@ -467,10 +583,18 @@ def decision_entries(thread):
         )
         deliveries = tuple(reports.get(mid, ()))
         replacement = superseded.get(mid, "")
+        withdrawal, reason = withdrawals.get(mid, ({}, ""))
+        if reason and not replacement:
+            stage = "Withdrawn"
+        observations = tuple(checks.get(mid, ()))
+        agreement = replace(entry.agreement,
+                            status=stage if stage in ("Superseded", "Withdrawn") else entry.agreement.status,
+                            withdrawal=reason)
         activity = max(entry.date, by_id[replacement]["created_at"] if replacement else "",
-                       *(report["created_at"] for report, _ in deliveries))
+                       withdrawal.get("created_at", ""), *(report.source["created_at"] for report in deliveries),
+                       *(check.source["created_at"] for check in observations))
         decisions[mid] = replace(entry, stage=stage, replaced_by=replacement,
-                                 deliveries=deliveries, activity=activity)
+                                 deliveries=deliveries, activity=activity, agreement=agreement, checks=observations)
 
     entries = []
     for entry in ordered:
@@ -496,10 +620,12 @@ def decision_entries(thread):
                 outcome=decision.title if decision else "", replaced_by=decision.replaced_by if decision else "",
                 deliveries=decision.deliveries if decision else tuple(reports.get(topic.key, ())), topic=topic,
                 activity=max(topic.activity, decision.activity if decision and not topic.reopening else ""),
+                agreement=decision.agreement if decision else None,
+                checks=decision.checks if decision else tuple(checks.get(topic.key, ())),
             ))
         elif entry.message_id not in absorbed:
             entries.append(decisions[entry.message_id])
-    return DecisionEntries(entries, unparsed, unlinked)
+    return DecisionEntries(entries, unparsed, unlinked, warnings)
 
 
 def render_decisions(thread, entries):
@@ -530,8 +656,8 @@ def render_decisions(thread, entries):
                 lines.extend((f"**{label}**  {entry.outcome} · `{entry.topic.revision}`", ""))
             elif entry.deliveries:
                 lines.extend(("**Implementation**", ""))
-                for _, report in entry.deliveries:
-                    lines.extend((report, ""))
+                for report in entry.deliveries:
+                    lines.extend((report.body, ""))
         if entry.details:
             lines.extend((entry.details, ""))
         if entry.status == "Answered" and entry.question and entry.question.get("sent_reply_id"):

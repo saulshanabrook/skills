@@ -170,6 +170,16 @@ The person can steer in prose or answer a native question.
 | `reopened: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. The previous decision and delivery reports remain readable until a new decision or closure. |
 | `closed: Reason` / `dropped: Reason` | Closes topics named in `Resolves:`. |
 | `Shipped: Summary` | Attests completion for all targets named in the report's `Implements:` header. |
+| `Working if: Criterion` / `Review-after: Date or condition` | Records an outcome criterion or review term on an agreement. |
+| `In effect: Evidence` / `Delivery: none` | Records affirmative applicability or that no deliverable is expected. |
+| `Topic: msg_decision` + `Withdrawn: Reason` | Withdraws that exact agreement revision and retains its delivery and checks. |
+| `Ref: Reference` / `Reach: local` | Names a delivery reference and its reported destination independently. Allowed reach: local, branch, main, released. |
+| `Topic: msg_decision` + `Checked: working — Evidence` | Records an outcome check on that revision or a direct FIX topic. Outcomes: working, adjust, reopen. |
+
+Delivery references and reach are reported by the author. The projection does not resolve them.
+Delivery fields can also appear together at the end of the attestation, as in
+`Shipped: Added the cache (ref: c0ffee1, reach: branch)`.
+A check asking to reopen leaves the existing agreement in place until a reopening is recorded.
 
 Operational cards and questions without a tracked topic stay in Inbox. A question with
 no explicit link can attach to the sole tracked topic captured in its own message.

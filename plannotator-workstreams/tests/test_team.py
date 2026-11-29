@@ -363,8 +363,8 @@ class SharedThreadTest(unittest.TestCase):
         self.assertEqual(second.status, "Shipped")
         self.assertEqual(third.status, "Shipped")
         self.assertEqual(new.status, "Decided")
-        self.assertEqual([report["id"] for report, _ in first.deliveries], ["msg_partial"])
-        self.assertEqual([report["id"] for report, _ in second.deliveries], ["msg_partial", "msg_full"])
+        self.assertEqual([report.source["id"] for report in first.deliveries], ["msg_partial"])
+        self.assertEqual([report.source["id"] for report in second.deliveries], ["msg_partial", "msg_full"])
         thread["messages"].pop()
         self.assertEqual(team.decision_entries(thread)[0].status, "Implementation reported")
 
@@ -405,7 +405,7 @@ class SharedThreadTest(unittest.TestCase):
         first, second = entries_through("msg_late")
         self.assertFalse(first.deliveries)
         self.assertEqual(second.replaced_by, "msg_revise")
-        self.assertEqual([report["id"] for report, _ in second.deliveries], ["msg_partial", "msg_late"])
+        self.assertEqual([report.source["id"] for report in second.deliveries], ["msg_partial", "msg_late"])
         self.assertEqual(entries_through("msg_legacy")[-1].title, "Keep older decisions readable")
 
     def test_questions_link_only_to_explicit_or_unambiguous_same_message_topics(self):

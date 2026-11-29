@@ -370,7 +370,7 @@ def decision_rows(entries):
     rows.sort(key=lambda entry: datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")),
               reverse=True)
     rows.sort(key=lambda entry: DECISION_GROUPS.index(decision_group(entry)))
-    return team.DecisionEntries(rows, entries.unparsed_captures, entries.unlinked_questions)
+    return team.DecisionEntries(rows, entries.unparsed_captures, entries.unlinked_questions, entries.record_warnings)
 
 
 def unlinked_questions_notice(entries):
@@ -388,10 +388,11 @@ def render_decision_overview(thread, entries, columns):
     capture_warning = ""
     if entries.unparsed_captures:
         capture_warning = "Unparsed topic captures: " + ", ".join(entries.unparsed_captures)
+    record_warnings = "\n".join(f"{warning}: {mid}" for mid, warning in entries.record_warnings)
     if not entries:
         return "\n".join(line for line in (
             f"Decisions for {title}", "No tracked topics or recorded decisions.", capture_warning,
-            unlinked_notice,
+            unlinked_notice, record_warnings,
         ) if line)
     console = Console(width=columns, highlight=False)
     table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
@@ -420,6 +421,8 @@ def render_decision_overview(thread, entries, columns):
             console.print(Text(unlinked_notice, style="dim"))
         if capture_warning:
             console.print(Text(capture_warning))
+        if record_warnings:
+            console.print(Text(record_warnings))
     return output.get().rstrip()
 
 
@@ -565,7 +568,7 @@ def decision_detail_sections(thread, entries, selected, *, human):
             sections.append(topic.need)
             if topic.reopening:
                 sections.extend(("**Why reopened**", topic.reopening))
-            deliveries = {source["id"] for source, _ in entry.deliveries}
+            deliveries = {report.source["id"] for report in entry.deliveries}
             question_replies = {question.question.get("sent_reply_id") for question in topic.questions}
             excluded = {*topic.revisions, *deliveries, *question_replies, entry.message_id}
             thinking = []
@@ -639,9 +642,10 @@ def decision_detail_sections(thread, entries, selected, *, human):
             sections.append("## Previous delivery" if topic and topic.reopening else "## Delivery")
             if not entry.deliveries:
                 sections.append("No implementation report linked.")
-            for source, report in entry.deliveries:
+            for report in entry.deliveries:
+                source = report.source
                 author = source["author"].get("name") or "Agent"
-                sections.extend((f"Reported by {author}", reading_markdown(report, quoted=True)))
+                sections.extend((f"Reported by {author}", reading_markdown(report.body, quoted=True)))
                 sources.append(("Implementation report", source["id"]))
         discussion_sections = []
         for source in discussion:
@@ -714,7 +718,7 @@ def decision_snapshot(thread, entries):
         address = entry.topic.key if entry.topic else entry.message_id
         brief = entry.outcome
         if status in ("Shipped", "Implementation reported") and entry.deliveries:
-            brief = entry.deliveries[-1][1].removeprefix("Shipped:")
+            brief = entry.deliveries[-1].body.removeprefix("Shipped:")
         elif entry.topic and status == "Waiting":
             brief = next((card.title for card in entry.topic.questions if card.stage in ("Open", "Pending")), "")
         elif entry.topic and not brief:
@@ -738,6 +742,9 @@ def decision_snapshot(thread, entries):
     notices = []
     if count:
         notices.append(f"Unparsed topic captures: {count}")
+    if entries.record_warnings:
+        count = len(entries.record_warnings)
+        notices.append(f"{count} lifecycle record {'warning' if count == 1 else 'warnings'} in Inbox")
     if unlinked_notice := unlinked_questions_notice(entries):
         notices.append(unlinked_notice)
     return title, rows, read_detail, select_item, " · ".join(notices), groups

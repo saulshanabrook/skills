@@ -12,6 +12,9 @@ DECISION = "decision"
 REOPEN = "reopened"
 CLOSURES = ("closed", "dropped")
 SHIPPED = "Shipped"
+CHECK_OUTCOMES = ("working", "adjust", "reopen")
+DELIVERY_REACHES = ("local", "branch", "main", "released")
+AGREEMENT_FIELDS = ("Working if", "Review-after", "In effect", "Delivery")
 LINK_MARKERS = {
     "Topic": ("msg_capture/T1", "Links work or a question to a topic. A restated capture reclassifies it."),
     "Resolves": ("msg_capture/T1, msg_capture/T2", "Links a decision or closing note to its topics."),
@@ -43,13 +46,13 @@ STAGE_STYLES = {
     "Captured": "cyan", "Exploring": "cyan", "Reopened": "cyan", "Waiting": "yellow",
     "Open": "yellow", "Pending": "yellow", "Answered": "green",
     "Decided": "cyan", "Implementation reported": "cyan", "Shipped": "green",
-    "Closed": "dim", "Skipped": "dim", "Superseded": "dim", "Unknown": "dim",
+    "Closed": "dim", "Skipped": "dim", "Superseded": "dim", "Withdrawn": "dim", "Unknown": "dim",
 }
 TEXTUAL_STAGE_STYLES = {
     stage: f"ansi_bright_{style}" if style != "dim" else style
     for stage, style in STAGE_STYLES.items()
 }
-COMPLETED_STAGES = frozenset(("Shipped", "Closed", "Superseded"))
+COMPLETED_STAGES = frozenset(("Shipped", "Closed", "Superseded", "Withdrawn"))
 # Each value is (stage, display detail, waits on person).
 UNKNOWN_QUESTION_STATE = ("Unknown", "", False)
 QUESTION_STATES = {
@@ -157,6 +160,17 @@ def render_reference():
         "The previous decision and delivery reports remain readable until a new decision or closure. |",
         f"| {' / '.join(f'`{marker}: Reason`' for marker in CLOSURES)} | Closes topics named in `Resolves:`. |",
         f"| `{SHIPPED}: Summary` | Attests completion for all targets named in the report's `Implements:` header. |",
+        "| `Working if: Criterion` / `Review-after: Date or condition` | Records an outcome criterion or review term on an agreement. |",
+        "| `In effect: Evidence` / `Delivery: none` | Records affirmative applicability or that no deliverable is expected. |",
+        "| `Topic: msg_decision` + `Withdrawn: Reason` | Withdraws that exact agreement revision and retains its delivery and checks. |",
+        "| `Ref: Reference` / `Reach: local` | Names a delivery reference and its reported destination independently. "
+        "Allowed reach: " + ", ".join(DELIVERY_REACHES) + ". |",
+        "| `Topic: msg_decision` + `Checked: working — Evidence` | Records an outcome check on that revision "
+        "or a direct FIX topic. Outcomes: " + ", ".join(CHECK_OUTCOMES) + ". |",
+        "", "Delivery references and reach are reported by the author. The projection does not resolve them.",
+        "Delivery fields can also appear together at the end of the attestation, as in",
+        "`Shipped: Added the cache (ref: c0ffee1, reach: branch)`.",
+        "A check asking to reopen leaves the existing agreement in place until a reopening is recorded.",
         "", "Operational cards and questions without a tracked topic stay in Inbox. A question with",
         "no explicit link can attach to the sole tracked topic captured in its own message.",
         "", "| Native question state | Display | Waits on person |", "| --- | --- | --- |",
