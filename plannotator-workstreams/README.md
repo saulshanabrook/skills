@@ -142,7 +142,7 @@ workstream resume 'My task thread'           # reopens stopped/paused sessions i
 
 - **CLI flags & subcommands:** Run `workstream --help` (human launcher and live status board) or `workstream-thread --help` (agent subscription, catch-up, and peer-log plumbing).
 - **Executable lifecycle model & exact marker grammar:** See [references/collaboration.md](references/collaboration.md#executable-lifecycle-model) for the drift-checked entity model, stage precedence table, marker reference, and full research bibliography.
-- **Agent runbook & standing roles:** See [SKILL.md](SKILL.md) for the instructions each host loads at session start (including the `Improve plannotator-team-thread` feedback loop and single-publisher rules).
+- **Agent runbook & standing roles:** See [SKILL.md](SKILL.md) for the instructions each host loads at session start (including the skill feedback loop and single-publisher rules).
 
 ## Credits and licenses
 
