@@ -1,5 +1,8 @@
 """Interactive, read-only view of a Workstreams decision snapshot."""
 
+import subprocess
+import sys
+
 from rich.markup import escape
 from textual import on
 from textual.app import App, ComposeResult
@@ -35,6 +38,7 @@ class IndexScreen(Screen):
     def open_row(self, event):
         self.app.push_screen(ReaderScreen(event.option_index))
 
+
 class DiscussionSource(Collapsible):
     def __init__(self, title, body, message_id):
         self.source_markdown = body
@@ -58,6 +62,7 @@ class ReaderScreen(Screen):
         Binding("left_square_bracket,p", "previous_decision", "Previous", key_display="[/p"),
         Binding("right_square_bracket,n", "next_decision", "Next", key_display="]/n"),
         Binding("d", "discussion", "Discussion"),
+        Binding("c", "copy_decision", "Copy"),
         Binding("j", "scroll_down", "Scroll down", show=False),
         Binding("k", "scroll_up", "Scroll up", show=False),
     ]
@@ -131,6 +136,20 @@ class ReaderScreen(Screen):
         target.collapsed = not target.collapsed
         target.scroll_visible(animate=False, top=True)
 
+    def action_copy_decision(self):
+        selection = self.get_selected_text()
+        if selection:
+            self.app.copy_to_clipboard(selection)
+            return
+        title, status, metadata, _, body, _, sources = self.app.read_detail(self.index)
+        sections = [f"# {title}", f"{status} · {metadata}", body]
+        for source in self.query(DiscussionSource):
+            if not source.collapsed:
+                sections.append(source.source_markdown)
+        if sources:
+            sections.append(sources)
+        self.app.copy_to_clipboard("\n\n".join(sections))
+
     def action_scroll_down(self):
         self.query_one(VerticalScroll).scroll_down(animate=False)
 
@@ -177,6 +196,20 @@ class DecisionBrowser(App):
         self.read_detail = read_detail
         self.initial = initial
         self.open_reader = open_reader
+
+    def copy_to_clipboard(self, text):
+        if sys.platform == "darwin":
+            # iTerm2 can block clipboard writes sent over the terminal (OSC 52).
+            try:
+                subprocess.run(
+                    ["/usr/bin/pbcopy"], input=text, encoding="utf-8", check=True, timeout=2,
+                )
+            except (OSError, subprocess.SubprocessError):
+                self.notify("Could not copy to the clipboard.", severity="error")
+            else:
+                self.notify("Copied to clipboard.")
+            return
+        super().copy_to_clipboard(text)
 
     async def on_mount(self):
         await self.push_screen(IndexScreen())

@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from textual.containers import VerticalScroll
 from textual.widgets import Markdown, OptionList
@@ -52,3 +53,22 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             await pilot.click("#index")
             self.assertIsInstance(app.screen, IndexScreen)
             self.assertEqual(app.screen.query_one(OptionList).highlighted, 1)
+
+    async def test_copy_selection_or_decision(self):
+        app = DecisionBrowser("Workstream", ["Recorded  First"], read_detail, initial=0, open_reader=True)
+        async with app.run_test(size=(80, 24)) as pilot:
+            with patch("decision_browser.sys.platform", "darwin"), patch("decision_browser.subprocess.run") as pbcopy:
+                await pilot.press("c")
+                clipboard = pbcopy.call_args.kwargs["input"]
+                self.assertIn("# Decision 0", clipboard)
+                self.assertIn("Decision body 0", clipboard)
+                self.assertNotIn("Source 0", clipboard)
+
+                await pilot.press("d", "c")
+                self.assertIn("Source 0", pbcopy.call_args.kwargs["input"])
+
+                await pilot.mouse_down("#outcome", offset=(0, 0))
+                await pilot.hover("#outcome", offset=(7, 0))
+                await pilot.mouse_up("#outcome", offset=(7, 0))
+                await pilot.press("ctrl+c")
+                self.assertEqual(pbcopy.call_args.kwargs["input"], "Decision")
