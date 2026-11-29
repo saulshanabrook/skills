@@ -1,6 +1,6 @@
 # Plannotator Workstreams
 
-> **Project Aim** *(mirrors the authoritative `Aim:` in this project's owning Inbox thread; synced 2026-11-29)*: Build a skill, framework or meta-harness that uses the best strengths of the existing agent harnesses, trusting each agent to do what it does best and showing the work through existing tools (iTerm2, Plannotator), so a person can direct complicated work at the right level, with visibility and without micromanaging; grounded in sociocracy (*Many Voices One Song*) first, then in cybernetics, design and planning.
+> **Project Aim** *(mirrors the authoritative `Aim:` in this project's owning Inbox thread; synced 2026-11-29)*: Let a person direct work too large to supervise step by step—setting direction, seeing what was decided, implemented, and measured, and deciding only what needs them. Build this as a skill that gives each agent harness the work it does best, makes that work visible in the tools the person already uses, iTerm2 and Plannotator, and grounds the collaboration in sociocracy (*Many Voices One Song*) first, then cybernetics, design, and planning.
 
 **Run Codex, Claude Code, and Antigravity together on one task.** Workstreams reuses [Plannotator](https://plannotator.ai) Inbox, iTerm2, and each agent's own CLI unchanged—and adds three things: quiet targeted wakes across resumable sessions, a lightweight decision process borrowed from sociocracy, and a live terminal status board (`workstream status`) for tracking decisions, implementation, and outcome measurements.
 
@@ -22,7 +22,7 @@ flowchart TD
         inbox["Per-project journals: messages, questions, and steps"]
     end
     subgraph projected["2 · Derived by Workstreams"]
-        proj["Topics, decisions, delivery reports, and To: wakes"]
+        proj["Aim, topics, decisions, implementation, measurements, and To: wakes"]
     end
     subgraph local["3 · Local session state"]
         state["Host registrations, read cursors, and pause flags"]
@@ -37,27 +37,30 @@ flowchart TD
 | **Agent harnesses** | Codex, Claude Code, and Antigravity's native subagents and tools | Disjoint write sets, single publisher, and quiet `To:` peer wakes |
 | **Shared record** | Plannotator Inbox threads, `:::question` cards, attachments, and `steps` | Sociocratic topic → decision → implementation → measure conventions and the live `workstream status` board |
 
-**Glossary:** a **workstream** is one shared Inbox thread spanning one or more repos; a **host** is one top-level agent session (`codex`, `claude`, or `agy`); a **wake** is an automatic prompt delivered to a host when addressed by `To:` (or by you); a **write set** is the disjoint set of files a host owns; a **topic** is an open-ended idea captured before editing files; a **decision** is a recorded consent outcome; a **delivery report** links shipped work back to its decision.
+**Key terms:** a **workstream** is one shared Inbox thread spanning one or more repos; a **host** is one top-level agent session (`codex`, `claude`, or `agy`); a **wake** (`To:`) notifies addressed peers while leaving other posts quiet FYIs. See [references/glossary.md](references/glossary.md) for the full glossary of sociocracy, cybernetics, and workstream terms.
 
-### How a topic becomes a decision
+### How a topic moves from Decision to Implementation to Measure
 
-Routine bug fixes and factual questions go straight to their domain owner. Open-ended ideas and shared-boundary changes follow one lightweight sociocratic loop—autonomy inside each agent's owned files, consent on shared boundaries—tracked live from the messages agents already send:
+Routine bug fixes and factual questions go straight to their domain owner. Open-ended ideas and shared-boundary changes follow one lightweight sociocratic loop—autonomy inside each agent's owned files, consent on shared boundaries, and outcome measurement after delivery—tracked live from the messages agents already send:
 
 ```mermaid
 flowchart TD
     req["Your request"] --> cap["Capture and triage"]
     cap -->|"quick answer or note"| fix["Handled directly"]
     cap -->|"tracked fix, explore, or consent"| exp["Captured / Exploring"]
-    exp -->|"direct fix delivery"| fixed["Shipped (direct fix)"]
+    exp -->|"direct fix delivery"| impl["Implemented / Partial"]
     exp <-->|"optional question"| wait["Waiting"]
-    exp -->|"consent"| dec["Decided"]
-    dec -->|"partial report"| rep["Implementation reported"]
-    dec -->|"attested delivery"| ship["Shipped"]
-    rep -->|"attested delivery"| ship
-    dec -.->|"reopened:"| reop["Reopened"]
-    ship -.->|"reopened:"| reop
+    exp -->|"consent"| dec["Consented / Live"]
+    dec -->|"shipped / partial"| impl
+    impl -->|"Measured: working"| wrk["Working"]
+    impl -->|"Measured: adjust"| adj["Adjust (fix & re-measure)"]
+    adj -->|"Measured: working"| wrk
+    impl -->|"Measured: reopen"| mreo["Reopen recommended"]
+    mreo -.->|"reopened:"| reop["Reopened"]
+    dec -.->|"reopened:"| reop
+    impl -.->|"reopened:"| reop
     reop -->|"replacement decision"| dec
-    dec -.->|"closed: / dropped:"| cls["Closed"]
+    dec -.->|"Withdrawn: / closed:"| cls["Withdrawn / Closed"]
 ```
 
 Any topic with a current decision can reopen (`reopened:`) before or after delivery; see [references/collaboration.md](references/collaboration.md#executable-lifecycle-model) for the full replay-checked diagram and precedence table.
@@ -137,7 +140,7 @@ workstream resume 'My task thread'           # reopens stopped/paused sessions i
 
 ## Reference pointers
 
-- **CLI flags & subcommands:** Run `workstream --help` (human launcher and decision browser) or `workstream-thread --help` (agent subscription, catch-up, and peer-log plumbing).
+- **CLI flags & subcommands:** Run `workstream --help` (human launcher and live status board) or `workstream-thread --help` (agent subscription, catch-up, and peer-log plumbing).
 - **Executable lifecycle model & exact marker grammar:** See [references/collaboration.md](references/collaboration.md#executable-lifecycle-model) for the drift-checked entity model, stage precedence table, marker reference, and full research bibliography.
 - **Agent runbook & standing roles:** See [SKILL.md](SKILL.md) for the instructions each host loads at session start (including the `Improve plannotator-team-thread` feedback loop and single-publisher rules).
 
