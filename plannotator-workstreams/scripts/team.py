@@ -232,6 +232,8 @@ LEGACY_DELIVERY = re.compile(
     r"(?:^Published (?:in|as) |^(?:Shipped:[ \t]+)?Local commit )"
     r"[\x60]*([a-f0-9]{7,40})\b(.*)", re.IGNORECASE,
 )
+COMMIT_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/commit/[a-f0-9]{7,40}(?=$|[)> \t])",
+                        re.IGNORECASE)
 CLOSE_LINE = re.compile(rf"(?:{'|'.join(model.CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
 REOPEN_LINE = re.compile(rf"{model.REOPEN}:[ \t]+(\S.*)", re.IGNORECASE)
 HOST_LABEL = re.compile(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
@@ -273,6 +275,7 @@ class Delivery:
     attested: bool
     reference: str = ""
     reach: str = ""
+    reference_from_prose: bool = False
 
 
 @dataclass(frozen=True)
@@ -560,11 +563,16 @@ def decision_entries(thread):
                             warnings.append((mid, "Unparsed delivery field: reach"))
                         if "ref" in fields and not fields["ref"]:
                             warnings.append((mid, "Unparsed delivery field: ref"))
+                        if attested and "ref" not in fields and "legacy ref" not in fields:
+                            commit_urls = set(COMMIT_URL.findall(summary))
+                            if len(commit_urls) == 1:
+                                fields["legacy ref"] = f"<{commit_urls.pop()}>"
                         if "reach" not in fields:
                             reach = fields.get("legacy reach", "")
                         delivery = Delivery(message, details, attested,
                                             fields.get("ref", fields.get("legacy ref", "")),
-                                            reach if reach in model.DELIVERY_REACHES else "")
+                                            reach if reach in model.DELIVERY_REACHES else "",
+                                            reference_from_prose="ref" not in fields and "legacy ref" in fields)
                     reports.setdefault(target, []).append(delivery)
                     if topic:
                         topic.activity = max(topic.activity, date)

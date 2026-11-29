@@ -672,8 +672,11 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 description = f"**{delivery_status}** · {author}"
                 if report.reach:
                     description += f" · reported reach: {report.reach}"
+                elif report.attested and report.reference:
+                    description += " · reach unrecorded"
                 if report.reference:
-                    description += f"\n\n**Reference**  {report.reference}"
+                    label = "Reference named in report" if report.reference_from_prose else "Reference"
+                    description += f"\n\n**{label}**  {report.reference}"
                 sections.extend((description, reading_markdown(report.body, quoted=True)))
                 sources.append(("Implementation report", source["id"]))
         if entry.agreement or entry.deliveries or entry.checks:

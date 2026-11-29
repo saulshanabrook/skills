@@ -35,6 +35,9 @@ class WorkstreamModelTest(unittest.TestCase):
             ("msg_inline", "Implements: msg_new\nShipped: Candidate ready (ref: c0ffee2, reach: branch)"),
             ("msg_bad_reach", "Implements: msg_new\nRef:\nReach: everywhere\nShipped: Still a report."),
             ("msg_unlinked", "Checked: working — No target."),
+            ("msg_link", "Implements: msg_new\nShipped: [Commit c0ffee3](https://github.com/demo/app/commit/c0ffee3)"),
+            ("msg_link_ambiguous", "Implements: msg_new\nShipped: https://github.com/demo/app/commit/c0ffee3 "
+                                   "and https://github.com/demo/app/commit/c0ffee4"),
         )
         messages = [{"id": mid, "body": body, "author": {"kind": "agent", "name": "Peer"},
                      "created_at": f"2026-11-29T18:{i:02}:00Z"} for i, (mid, body) in enumerate(bodies)]
@@ -64,6 +67,9 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertEqual((revised.deliveries[1].reference, revised.deliveries[1].reach), ("c0ffee2", "branch"))
         self.assertTrue(revised.deliveries[2].attested)
         self.assertFalse(revised.deliveries[2].reference)
+        self.assertTrue(revised.deliveries[3].reference_from_prose)
+        self.assertIn("commit/c0ffee3", revised.deliveries[3].reference)
+        self.assertFalse(revised.deliveries[4].reference)
         self.assertEqual(fixed.stage, "Shipped")
         self.assertIsNone(fixed.agreement)
         self.assertEqual(fixed.deliveries[0].reference, "")
