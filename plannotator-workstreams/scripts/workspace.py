@@ -267,7 +267,7 @@ def render_decision_overview(thread, entries, columns):
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         status = entry.status.split(" (")[0]
         prefix = f"{index:>{row_width}}  {timestamp:%Y-%m-%d %H:%M}  {status:<{status_width}}  "
-        summary = f"{entry.outcome} — {entry.title}" if entry.outcome else entry.title
+        summary = entry.outcome or entry.title
         summary = " ".join(summary.replace("`", "").split())
         summary = "".join(ch for ch in summary if ch.isprintable())
         width = max(1, columns - len(prefix))
