@@ -35,6 +35,25 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 - **Agree where decisions take effect.** Reading a teammate's draft file or `peer-log` transcript provides context—not clearance. Act on a gated step only after the agreed approval event is posted in the thread. If someone acts early by mistake, disclose timestamps, preserve receipts, and fix the procedure.
 - **Keep cited artifacts durable.** Never cite scripts or outputs stored in ephemeral session scratch; store private stream artifacts in `~/p/workstreams/<stream-slug>/` and deliverable artifacts in the repo.
 
+### Idea intake
+
+**Triage.** The router (default `agy`) classifies the person's post in one posted line (so anyone can reclassify it in one line):
+- *Clear instruction, bug, or feedback on an existing thing:* route straight to the owner.
+- *Routine reversible change within agreed scope:* the owner acts directly.
+- *Open-ended idea or "I'm not sure":* run one time-boxed round (one wake per member; the router synthesizes without waiting on a late piece).
+
+**One round.**
+1. **Understand.** The router posts a 1–2 sentence **needs statement** containing no solution: the need behind the idea, who is affected, and constraints. The person can correct it.
+2. **Explore.** The router lists a few dimensions and wakes peers together in one message (`To: codex, claude`). Each member writes an independent proposal piece before reading the others' replies (write, then catch up, then post unchanged): Codex on feasibility and cost, Claude on alternatives and design critique, `agy` on clarity for the person.
+3. **Decide.** The router synthesizes **one** proposal with owner, acceptance checks, and review term. It stands by lazy consent unless a concrete objection is raised. Anything the person must choose goes to them as a single `:::question` with a recommendation.
+4. **Do and review.** The owner implements; the team reviews at the term.
+
+**Guardrails.** One round max: unresolved conflicts go to the person, not a second round. Keep pieces short; Claude's can be one bounded subagent. (`review-after:` 3 intakes.)
+
+**Example.** The person wants workstreams to remember intentional changes to model and effort. The team explores where to store them, when launcher defaults apply, and how a change reaches an open pane. The facilitator proposes one design with an owner, tests, and a review term. Peers raise concrete objections before implementation.
+
+See `Understand -> Explore -> Decide` in the `sociocracy` skill.
+
 ## 4. Independent reviews, blind fences, and handoffs
 
 - **Counter anchoring and model-family conformity.** Send independent reviewers the same unfiltered proposal simultaneously before they read one another's findings. Heterogeneous model families catch distinct failure modes only when reviewers remain independent.
@@ -69,3 +88,4 @@ These anonymized patterns from prior three-host sessions and live dogfooding mot
 | Server or host restarts stopped detached watchers; git worktrees stranded untracked per-repo notes. | Check `workstream-thread status` after restarts before trusting silence; keep multi-session state in local private `~/p/workstreams/<stream-slug>/STATE.md`. |
 | Publishing a skill folder swept all files under it, and multiple work streams editing one skill would race git. | Assign one owning maintenance thread (`Improve plannotator-team-thread`) and one publisher (`codex`); other streams report `process:` items there instead of editing directly. |
 | The person replied to whoever posted an attachment, causing the wrong host to pick up writing work. | Treat a person's reply recipient as who saw it first, not automatically who must execute it; route to the domain/strength owner via `To: <owner>` unless explicitly assigned or trivial in your own file. |
+| Jumping straight to implementation on a tentative idea skipped design critique and added premature state. | Triage open-ended ideas into one Understand → Explore → Decide round before editing files; act on process feedback at both the task and skill levels. |

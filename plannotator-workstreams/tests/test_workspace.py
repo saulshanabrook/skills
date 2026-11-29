@@ -143,7 +143,12 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertEqual(args[-len(suffix) - 1:-1], suffix)
                 self.assertIn(f"join Inbox thread {self.thread}", args[-1])
                 self.assertIn("Register this session, subscribe", args[-1])
-                self.assertNotIn("--effort", args[:-1])
+                if sid == codex_id:
+                    self.assertEqual(args[args.index("--config") + 1], 'model_reasoning_effort="medium"')
+                else:
+                    self.assertEqual(args[args.index("--effort") + 1], "medium")
+                if sid == claude_id:
+                    self.assertEqual(args[args.index("--model") + 1], "sonnet")
             workspace.is_session_live.return_value = True
             with contextlib.redirect_stderr(io.StringIO()) as messages:
                 self.assertEqual(self.plan("start", session=[f"claude={claude_id}"]), [])
@@ -155,6 +160,44 @@ class WorkspaceTest(unittest.TestCase):
         with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.root)):
             with self.assertRaisesRegex(ValueError, f"Cannot find a unique native claude session {sid}"):
                 self.plan("start", session=[f"claude={sid}"], cwd=[f"claude={self.root}"])
+
+    def test_per_host_settings_apply_on_start_and_resume(self):
+        for host in workspace.team.HOSTS:
+            self.register(host, self.root)
+        config = workspace.team.roster_dir(self.thread) / "config.json"
+        config.write_text(json.dumps({"hosts": {
+            "codex": {"model": "codex-model", "effort": "high"},
+            "claude": {"model": "opus"},
+            "agy": {"effort": "low"},
+        }}))
+        for action in ("start", "resume"):
+            with self.subTest(action=action):
+                plan = self.plan(action, host=list(workspace.team.HOSTS))
+                codex, claude, agy = [shlex.split(cmd) for _, cmd in plan]
+                self.assertEqual(codex[codex.index("--model") + 1], "codex-model")
+                self.assertEqual(codex[codex.index("--config") + 1], 'model_reasoning_effort="high"')
+                self.assertEqual(claude[claude.index("--model") + 1], "opus")
+                if action == "start":
+                    self.assertEqual(claude[claude.index("--effort") + 1], "medium")
+                else:
+                    self.assertNotIn("--effort", claude)
+                self.assertEqual(agy[agy.index("--effort") + 1], "low")
+                self.assertNotIn("--model", agy)
+
+    def test_invalid_workstream_config_stops_before_opening_panes(self):
+        roster = workspace.team.roster_dir(self.thread)
+        roster.mkdir(parents=True)
+        config = roster / "config.json"
+        for value, error in [
+            ("{", "Invalid JSON"),
+            ('{"hosts":[]}', "optional hosts object"),
+            ('{"hosts":{"claude":{"tier":"high"}}}', "Invalid host settings"),
+            ('{"hosts":{"claude":{"effort":5}}}', "claude.effort"),
+        ]:
+            with self.subTest(value=value):
+                config.write_text(value)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.plan("start", host=["claude"])
 
     def test_ambiguous_title_requires_id(self):
         self.add_thread("msg_second", self.title)

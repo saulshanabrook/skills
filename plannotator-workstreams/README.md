@@ -25,7 +25,7 @@ Workstreams tracks which agent sessions belong to each task, so you can pause a 
 ### What it adds
 
 1. **Session tracking and targeted delivery.** Workstreams records which native session IDs belong to each thread and where each session left off in the Inbox. Use `workstream` to list registered workstreams, launch agents in iTerm2, or pause individual sessions. When you resume, the launcher uses each session's saved working directory. Addressed replies wake their recipients. Every agent can catch up on the full thread when it returns.
-2. **Coordination and shared task state.** Agents agree on file ownership and who publishes, then work independently within their areas. One steward manages questions and checklists. These practices draw on sociocracy and multi-agent research. Each multi-agent workstream keeps a small `~/p/workstreams/<stream-slug>/STATE.md` outside project checkouts so ownership and handoffs stay visible as work moves across repositories or git worktrees. [Agent instructions](SKILL.md) · [Collaboration guide](references/collaboration.md)
+2. **Coordination and shared task state.** Agents agree on file ownership and who publishes, then work independently within their areas. Clear instructions go straight to the owner, while open-ended ideas go through a quick design round before anyone edits files. One steward manages questions and checklists. These practices draw on sociocracy and multi-agent research. Each multi-agent workstream keeps a small `~/p/workstreams/<stream-slug>/STATE.md` outside project checkouts so ownership and handoffs stay visible as work moves across repositories or git worktrees. [Agent instructions](SKILL.md) · [Collaboration guide](references/collaboration.md)
 
 ---
 
@@ -86,7 +86,9 @@ You can list, pause, or resume workstreams from any directory. `workstream list`
 
 **Working directories.** Start new sessions in the same project directory by default. Work can span repositories or git worktrees as the task evolves. `workstream resume` reopens each session in its saved directory, and `STATE.md` records who owns which checkout.
 
-**What `workstream` configures automatically.** Every launch disables permission prompts with each host's bypass flag and labels panes `Thread (host)` (passing `--name` to Claude). Fresh sessions start at medium effort—with Claude on the `sonnet` alias—so top-level coordinators stay responsive and delegate heavy work to subagents. Resumed sessions keep any model or effort you changed in the TUI.
+**What `workstream` configures automatically.** Every launch disables permission prompts with each host's bypass flag and labels panes `Thread (host)` (passing `--name` to Claude). Every `workstream start`, including `--session`, defaults to medium effort and the `sonnet` model for Claude. Codex and Antigravity use their native model defaults.
+
+**Model and effort overrides.** To change a host's settings for one workstream, use its local `~/.local/state/plannotator-workstreams/<THREAD_ID>/config.json` or ask an agent to update it. For example, `{"hosts":{"claude":{"model":"opus","effort":"high"}}}` sets both fields for Claude. Either field can be omitted. `workstream resume` applies stored overrides and leaves other settings to the native agent. Use the controls in an already-running pane to change it immediately.
 
 ---
 
