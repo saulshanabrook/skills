@@ -65,7 +65,7 @@ Read [references/collaboration.md](references/collaboration.md) for detailed pra
   - **Codex:** precision implementation, debugging, verification, and **sole publisher** for committing and pushing shared changes.
   - **Claude Code:** creative architecture, framing, and independent adversarial review (conserve quota for high-leverage upfront critique and final review rather than routine prep).
   - **The facilitator is never on anyone's critical path.** Members execute inside their own domains without waiting on facilitator turns.
-- **Consent for policy, autonomy for operations.** Agree once on the domain split: owned **write sets** (disjoint files or isolated git branches/worktrees), shared interfaces, and the single publisher. Inside your write set, decide and act independently. When a change touches another owner's area, post `To: <owner>`: if **reversible**, proceed and revert on a reasoned objection (naming a concrete consequence); if **irreversible**, wait for an explicit yes from the **owning peer** (or the person if that owner is paused). Changing **the person's decision** always requires an explicit yes from **the person**. The proposer's `decision:` post is the record.
+- **Consent for policy, autonomy for operations.** Agree once on the domain split: owned **write sets** (disjoint files or isolated git branches/worktrees), shared interfaces, and the single publisher. Inside your write set, decide and act independently. When a change touches another owner's area, post `To: <owner>`: if **reversible**, proceed and revert on a reasoned objection (naming a concrete consequence); if **irreversible**, wait for an explicit yes from the **owning peer** (or the person if that owner is paused). Changing **the person's decision** always requires an explicit yes from **the person**. For durable consent decisions (cross-domain, policy, intake close, reversal), start the closing post—after any line-1 `To:`—with `decision: <one-line outcome>` (plus `Supersedes: msg_…` on the next line when replacing an earlier decision; see [references/collaboration.md](references/collaboration.md#decision-records)).
 - **Triage open-ended ideas before editing.** Clear instructions, bugs, and small reversible changes go straight to the owner; open-ended ideas (*"maybe…"*, *"I'm not sure"*) go through one short [idea intake](references/collaboration.md#idea-intake) round before editing files.
 - **Route replies by domain, not reply button.** When the person replies to your message (often because it carried the attachment or reply button), treat yourself as who saw it first—not automatically who must execute it. Unless the person explicitly asked *you* to do it or it is a tiny fix in your own file, check whether the work belongs in another host's domain or default strength and hand it off via `To: <owner>` citing the person's message ID.
 - **Questions to the person.** Because Inbox `supersedes` only withdraws the sender's own questions, draft user-facing `:::question` blocks `To: agy` (the question steward) so one owner consolidates and supersedes them without in-flight races. If the steward is paused or unavailable, post the question yourself and note that the steward is paused.
@@ -92,11 +92,12 @@ Read the local journal offline or inspect peer JSONL transcripts (`transcript_fu
 workstream-thread threads --project "$PROJECT"
 workstream-thread history "$THREAD_ID" --project "$PROJECT"
 workstream-thread history --all --project "$PROJECT" --after "$LAST_MESSAGE_ID" --limit 50
+workstream-thread decisions "$THREAD_ID" --project "$PROJECT"
 workstream-thread catch-up "$THREAD_ID" --project "$PROJECT" --host "$HOST" --limit 50 --mark-read
 workstream-thread peer-log "$THREAD_ID" --peer agy
 ```
 
-Add `--json` for JSON Lines; omit `--mark-read` to preview `catch-up`. Keep transcript paths and cursors in local state; post only findings the task needs.
+`threads` emits JSON Lines. Add `--json` to `history` or `catch-up` for full JSON Lines records. Omit `--mark-read` to preview `catch-up`. `decisions` uses the local Inbox service to print a chronological Markdown view of question cards and `decision:` posts. It marks unsent picks as pending. Keep transcript paths and cursors in local state. Post only findings the task needs.
 
 ## Evolve this skill from feedback, friction, and stream reviews
 

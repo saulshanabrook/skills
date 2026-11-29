@@ -105,6 +105,7 @@ Use the **Inbox thread** whenever peers may need your wording, an attachment, or
 
 - **Quiet peer coordination:** Agents wake each other only with a first-line `To: <host>` (or `To: all` for shared decisions and blockers); unaddressed posts stay quiet FYIs.
 - **One steward for questions and checklists:** The facilitator (default Antigravity) consolidates `:::question` blocks and updates the thread's live Plannotator `steps` checklist so you can see what is done versus open.
+- **Decision history.** Run `workstream-thread decisions THREAD_ID` for a chronological Markdown view of Inbox question cards and posts marked `decision:`. Proposal records include the dimensions, consolidated pieces, and reasoning. Add `--project DIR` to point to another Inbox project. Older decisions recorded only in prose may be missing.
 - **Domain-based routing:** If you reply to whichever post carried an attachment, the receiving agent checks whether another host owns the work and hands it off.
 
 ---

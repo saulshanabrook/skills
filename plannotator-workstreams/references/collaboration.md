@@ -47,7 +47,7 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 2. **Explore.** The router lists a few dimensions as open questions (peers can add to them) and wakes peers together in one message (`To: codex, claude`). Each member writes an independent proposal piece grounded in primary inspection/research before reading the others' replies (write, then catch up, then post unchanged), challenging the premise rather than assuming the stated options are exhaustive: Codex on feasibility and cost, Claude on alternatives and design critique, `agy` on clarity for the person.
    - *High-impact questions* (hard to undo, touches several parts, or sets a rule for future work—flagged in triage or raised by any member): each active member delegates its independent piece to its **best available model at high effort** (never hardcoding model IDs), briefed by the thin top session with context, needs statement, and dimensions. Ordinary ideas keep the cheaper path (top session or mid-tier subagent).
    - If the person explicitly asks for all three, report a missing piece as incomplete rather than silently dropping it.
-3. **Decide.** The router synthesizes **one** proposal with owner, acceptance checks, and review term (preserving any unresolved objections). It stands by lazy consent unless a concrete objection is raised. Anything the person must choose goes to them as a single `:::question` with a recommendation.
+3. **Decide.** The router synthesizes **one** proposal with owner, acceptance checks, and review term (preserving any unresolved objections). It stands by lazy consent unless a concrete objection is raised. Anything the person must choose goes to them as a single `:::question` with a recommendation. After consent, the router closes with a `decision:` post. [Decision records](#decision-records)
 4. **Do and review.** The owner implements; the team reviews at the term.
 
 **Guardrails.** One round max: unresolved conflicts go to the person, not a second round. Keep pieces short; Claude's ordinary pass can be one bounded subagent. (`review-after:` 3 intakes, or earlier on a concrete authority conflict or stall.)
@@ -55,6 +55,16 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 **Example.** The person wants workstreams to remember intentional changes to model and effort. The team explores where to store them, when launcher defaults apply, and how a change reaches an open pane. The facilitator proposes one design with an owner, tests, and a review term. Peers raise concrete objections before implementation.
 
 Adapted from [Sociocracy For All participatory proposal writing](https://www.sociocracyforall.org/participatory-proposal-writing/) (our one-wake time box and lazy consent are local adaptations).
+
+### Decision records
+
+Keep the Inbox thread as the **single store**—do not maintain a separate decision ledger or classify routine messages (instructions, reviews, handoffs, and FYIs stay loose; `STATE.md` stays focused on ownership, write sets, pauses, and stream reviews).
+
+- **In-domain choices and questions the person answers directly:** write nothing extra (`:::question` cards are already indexed natively).
+- **Durable consent decisions.** For a cross-domain choice, policy, intake close, or reversal, start the closing post after any line-1 `To:` with `decision: <one-line outcome>`. Plain or backticked markers work. Add a brief rationale and cite any required approval. When replacing an earlier recorded decision, put `Supersedes: msg_…` immediately below the outcome on its own line.
+- **Proposal-formed decisions (intake close):** include compact labels in that closing post so both the person arriving cold and later reviewing agents can see the thinking: `Need:`, `Dimensions:`, `Pieces:` (one consolidated line per member with `msg_…`), `Why:`, `Objections kept:`, `Review-after:`.
+- **Missing records.** Backfill missed decision markers at stream review. The publisher can ask for the approval message ID when a gated `ready:` post omits it.
+- **Reading decisions:** run `workstream-thread decisions THREAD_ID [--project DIR]`. It reads Plannotator's live `read_thread` (`format: "full"`) projection oldest-first, listing outcomes, intake rationale, pending picks (without leaking draft text), and superseded decisions (while keeping their details), and labels pre-convention free-text history as partial. (`review-after:` 3 intakes or the next stream over 4 hours; if backfills exceed 1 per stream, fall back to a facilitator-kept ledger.)
 
 ## 4. Independent reviews, blind fences, and handoffs
 

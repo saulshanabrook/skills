@@ -194,6 +194,64 @@ def scan(journal, state, thread, initial=False, limit=16):
 ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
 ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"},
                    "agy": {"agy", "antigravity"}}
+DECISION_LINE = re.compile(r"^(?:decision:|`decision:`|`decision`:)[ \t]+(.+)$", re.IGNORECASE)
+SUPERSEDES_LINE = re.compile(r"^Supersedes:[ \t]+`?(msg_[A-Za-z0-9]+)`?[ \t]*$", re.IGNORECASE | re.MULTILINE)
+
+
+def render_decisions(thread):
+    """Render native question cards and explicit decision posts in thread order."""
+    decisions = {}
+    superseded = {}
+    messages = thread["messages"]
+    for message in messages:
+        body = message.get("body") or ""
+        if ADDRESS_LINE.match(body):
+            body = body.partition("\n")[2]
+        # The CLI's post action inserts this label before the actual message.
+        body = re.sub(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n)", "", body.lstrip())
+        first, _, details = body.lstrip().partition("\n")
+        match = DECISION_LINE.fullmatch(first.rstrip())
+        if match:
+            mid = message["id"]
+            replaces = SUPERSEDES_LINE.match(details.lstrip())
+            if replaces and replaces[1] in decisions:
+                superseded[replaces[1]] = mid
+            decisions[mid] = match[1], details.strip()
+
+    title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
+    lines = [f"# Decisions for {' '.join(title.split())}", "",
+             "Includes Inbox question cards and posts that begin with `decision:`. "
+             "Earlier decisions recorded in free text may be missing.", ""]
+    if not decisions and not any(message.get("questions") for message in messages):
+        lines.append("No recorded decisions or question cards.")
+        return "\n".join(lines)
+    for message in messages:
+        mid = message["id"]
+        date = message["created_at"]
+        author = message["author"]
+        name = author.get("name") or author["kind"]
+        if mid in decisions:
+            outcome, details = decisions[mid]
+            status = f"Superseded by `{superseded[mid]}`" if mid in superseded else "Recorded"
+            lines.extend((f"## {date} · {outcome}", "", f"**{status}** · {name} · `{mid}`", ""))
+            if details:
+                lines.extend((details, ""))
+        for question in message.get("questions") or []:
+            state = question["state"]
+            status = {"sent": "Answered", "picked": "Pending (unsent pick)"}.get(state, state.replace("_", " ").capitalize())
+            prompt = " ".join(question["prompt"].split())
+            lines.extend((f"## {date} · {prompt}", "", f"**{status}** · {name} · `{mid}` · `{question['key']}`", ""))
+            answer = question.get("answer")
+            if state == "sent" and answer:
+                choices = ", ".join(answer.get("selected") or [])
+                outcome = answer.get("other") or choices or answer.get("text")
+                if outcome:
+                    lines.extend((outcome, ""))
+                if answer.get("note"):
+                    lines.extend((f"**Note**  {answer['note']}", ""))
+            if state == "sent" and question.get("sent_reply_id"):
+                lines.extend((f"Reply `{question['sent_reply_id']}`", ""))
+    return "\n".join(lines).rstrip()
 
 
 def notices(posts, session, host, history=None, preview_limit=None):
@@ -335,7 +393,7 @@ def deliver(host, session, batch):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["join", "subscriptions", "post", "threads", "history", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log"])
+    p.add_argument("action", choices=["join", "subscriptions", "post", "threads", "history", "decisions", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log"])
     p.add_argument("thread", nargs="?")
     p.add_argument("--after", help="Exclusive Inbox message ID or numeric cursor")
     p.add_argument("--limit", type=int)
@@ -352,6 +410,19 @@ def main():
     p.add_argument("--await-join", action="store_true")
     p.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
     a = p.parse_args()
+    if a.action == "decisions":
+        if not a.thread or any(value is not None and value is not False for key, value in vars(a).items()
+                               if key not in {"action", "thread", "project"}):
+            p.error("Use decisions THREAD_ID [--project DIR]")
+        try:
+            roster_dir(a.thread)  # Validate the thread ID without requiring a registration.
+            request = {"thread_id": a.thread, "project_path": str(a.project.expanduser().absolute()), "format": "full"}
+            response = subprocess.check_output(["plannotator", "inbox", "call", "read_thread", "-"],
+                                               input=json.dumps(request), text=True)
+            print(render_decisions(json.loads(response)["thread"]))
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            p.exit(1, f"Could not read decisions for {a.thread}: {exc}\n")
+        return
     if a.mark_read and a.action != "catch-up":
         p.error("--mark-read applies only to catch-up")
     if a.thread and a.all:

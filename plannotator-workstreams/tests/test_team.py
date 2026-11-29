@@ -276,6 +276,50 @@ class SharedThreadTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             read("history", self.thread, "--after", "msg_second")
 
+    def test_decisions_uses_native_question_states_and_keeps_rationale_in_thread_order(self):
+        author = {"kind": "agent", "name": "Antigravity"}
+        messages = [
+            {"id": "msg_first", "created_at": "2026-11-28T01:00:00Z", "author": author,
+             "body": "To: codex\n**agy:**\n\n`decision:` Use a ledger\n\nNeed: Preserve decisions.\n\nPieces: Two options."},
+            {"id": "msg_cards", "created_at": "2026-11-28T02:00:00Z", "author": author, "questions": [
+                {"key": "q-answered", "prompt": "Use one option?", "state": "sent", "sent_reply_id": "msg_reply",
+                 "answer": {"selected": ["Option A"], "note": "For this workstream only."}},
+                {"key": "q-text", "prompt": "What should we do?", "state": "sent",
+                 "answer": {"other": "Pilot it for three intakes."}},
+                {"key": "q-open", "prompt": "Still open?", "state": "open"},
+                {"key": "q-picked", "prompt": "Still pending?", "state": "picked",
+                 "answer": {"selected": ["Private unsent pick"]}},
+                {"key": "q-old", "prompt": "Replaced question?", "state": "superseded",
+                 "answer": {"selected": ["Stale unsent pick"]}},
+            ]},
+            {"id": "msg_new", "created_at": "2026-11-28T03:00:00Z", "author": author,
+             "body": "**agy:** decision: Use the Inbox\nSupersedes: `msg_first`\n\nWhy: One source."},
+            {"id": "msg_loose", "created_at": "2026-11-28T04:00:00Z", "author": author,
+             "body": "An ordinary update.\ndecision: Quoted example."},
+        ]
+        thread = {"thread_id": self.thread, "subject": "Decision audit", "messages": messages}
+        with patch.object(subprocess, "check_output", return_value=json.dumps({"thread": thread})) as read:
+            output = self.cli("decisions", "--project", str(self.root))
+        self.assertEqual(read.call_args.args[0], ["plannotator", "inbox", "call", "read_thread", "-"])
+        self.assertEqual(json.loads(read.call_args.kwargs["input"]),
+                         {"thread_id": self.thread, "project_path": str(self.root), "format": "full"})
+        for text in ("# Decisions for Decision audit", "Superseded by `msg_new`", "Need: Preserve decisions.",
+                     "Pieces: Two options.", "**Answered**", "Option A", "For this workstream only.",
+                     "Pilot it for three intakes.", "Reply `msg_reply`", "**Pending (unsent pick)**",
+                     "**Open**", "**Superseded**", "Why: One source.", "free text may be missing"):
+            self.assertIn(text, output)
+        for text in ("Private unsent pick", "Stale unsent pick", "Quoted example"):
+            self.assertNotIn(text, output)
+        self.assertLess(output.index("Use a ledger"), output.index("Use one option?"))
+        self.assertLess(output.index("Use one option?"), output.index("Use the Inbox"))
+
+    def test_decisions_reports_no_records_for_freeform_only_threads(self):
+        thread = {"thread_id": self.thread, "messages": [
+            {"id": self.thread, "created_at": "2026-11-28T00:00:00Z", "author": {"kind": "person"},
+             "body": "> decision: Quoted material."},
+        ]}
+        self.assertIn("No recorded decisions or question cards.", team.render_decisions(thread))
+
     def test_cli_fallback_self_post(self):
         session = self.ids["agy"]
         record = {"id": "msg_anon", "body": "To: all\nhello", "author": {"kind": "agent", "session": None},
