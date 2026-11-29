@@ -139,6 +139,7 @@ class ReaderScreen(Screen):
         super().__init__()
         self.key = key
         self.detail = None
+        self.refresh_pending = False
 
     @property
     def index(self):
@@ -163,14 +164,26 @@ class ReaderScreen(Screen):
     def update_status(self):
         status = self.app.refresh_status
         index = self.index
+        self.refresh_pending = False
         if index is None:
             status = status or "Decision is no longer in the index"
-        elif self.detail != self.app.read_detail(index):
-            status = status or "Decision updated · press r to reload"
+        elif not status and self.detail != self.app.read_detail(index):
+            self.refresh_pending = True
+            status = "Update available · clear selection to refresh"
         self.query_one("#reader-status", Static).update(status)
         self.query_one("#ordinal", Static).update(f"{index + 1} of {len(self.app.rows)}" if index is not None else "")
         self.query_one("#previous", Button).disabled = index is None or index == 0
         self.query_one("#next", Button).disabled = index is None or index == len(self.app.rows) - 1
+
+    async def refresh_decision(self):
+        if not self.is_current or self.detail is None:
+            return
+        index = self.index
+        if (not self.app.refresh_status and index is not None and not self.selections
+                and self._mouse_down_offset is None and self.detail != self.app.read_detail(index)):
+            await self.show_decision(preserve_position=True)
+        else:
+            self.update_status()
 
     async def show_decision(self, *, preserve_position=False):
         index = self.index
@@ -236,7 +249,7 @@ class ReaderScreen(Screen):
             await self.show_decision()
 
     async def action_reload_decision(self):
-        if not self.selections and self.index is not None:
+        if not self.selections and self._mouse_down_offset is None and self.index is not None:
             await self.show_decision(preserve_position=True)
 
     def action_discussion(self):
@@ -339,6 +352,11 @@ class DecisionBrowser(App):
             self.refresh_status = "Refresh unavailable"
         else:
             self.refresh_status = "" if snapshot[1] else "No tracked topics or recorded decisions"
+        reader = self.screen
+        if isinstance(reader, ReaderScreen) and (changed or previous_status != self.refresh_status
+                                                 or reader.refresh_pending):
+            # Serialize refresh with navigation on the reader's message queue.
+            reader.call_later(reader.refresh_decision)
         if not changed and previous_status == self.refresh_status:
             return
         if changed:
@@ -361,10 +379,7 @@ class DecisionBrowser(App):
         footer = index_screen.query_one("#index-notice", Static)
         footer.update(notice)
         footer.display = bool(notice)
-        if isinstance(self.screen, ReaderScreen):
-            if self.screen.detail is not None:
-                self.screen.update_status()
-        elif self.screen is index_screen and snapshot is not None and self.item is not None:
+        if self.screen is index_screen and snapshot is not None and self.item is not None:
             item, self.item = self.item, None
             selected = select_item(item)
             if selected is not None:

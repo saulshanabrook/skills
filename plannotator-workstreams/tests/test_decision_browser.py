@@ -112,10 +112,13 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
         rows = {}
         updated = False
         offline = False
+        stable_snapshot = None
 
         def load():
             if offline:
                 raise ValueError("Offline")
+            if stable_snapshot is not None:
+                return stable_snapshot
             body = "New implementation report" if updated else "Original decision body"
 
             def detail(index):
@@ -150,6 +153,9 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             source.query_one("CollapsibleTitle").focus(scroll_visible=False)
             await pilot.pause()
             await pilot.mouse_down(source.query_one("MarkdownParagraph"), offset=(0, 0))
+            updated = True
+            await refresh(app, pilot)
+            self.assertIn("Original decision body", reader.query_one("#decision-body", Markdown).source)
             await pilot.hover(source.query_one("MarkdownParagraph"), offset=(10, 0))
             await pilot.mouse_up(source.query_one("MarkdownParagraph"), offset=(10, 0))
             selection = reader.get_selected_text()
@@ -160,14 +166,13 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
 
             rows.clear()
             rows.update({new: "Decided New", question: "Decided Next", first: "Shipped First"})
-            updated = True
             await refresh(app, pilot)
             self.assertEqual(reader.key, first)
             self.assertEqual(reader.get_selected_text(), selection)
             self.assertIs(app.focused, focus)
             self.assertEqual(scroll.scroll_y, position)
             self.assertFalse(source.collapsed)
-            self.assertIn("press r to reload", reader.query_one("#reader-status", Static).content)
+            self.assertIn("clear selection to refresh", reader.query_one("#reader-status", Static).content)
             self.assertEqual(choices.highlighted, 2)
             self.assertEqual(choices.option_count, 3)
             self.assertEqual(choices.get_option_at_index(2).prompt, "Shipped First")
@@ -181,8 +186,18 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             await refresh(app, pilot)
             await pilot.press("r")
             self.assertIn("Original decision body", reader.query_one("#decision-body", Markdown).source)
+            stable_snapshot = app.snapshot
+            source.query_one("CollapsibleTitle").focus(scroll_visible=False)
+            await pilot.pause()
             reader.clear_selection()
-            await pilot.press("r")
+            await refresh(app, pilot)
             self.assertIn("New implementation report", reader.query_one("#decision-body", Markdown).source)
             self.assertFalse(reader.query_one(DiscussionSource).collapsed)
+            self.assertIs(app.focused, reader.query_one("CollapsibleTitle"))
             self.assertEqual(scroll.scroll_y, position)
+            self.assertEqual(reader.query_one("#reader-status", Static).content, "")
+
+            stable_snapshot = None
+            updated = False
+            await refresh(app, pilot)
+            self.assertIn("Original decision body", reader.query_one("#decision-body", Markdown).source)
