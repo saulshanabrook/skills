@@ -239,27 +239,33 @@ def list_workstreams(project, *, include_resolved=False):
 
 
 def decision_label(entry):
-    label = " ".join((entry.outcome or entry.title).replace("`", "").split())
+    label = " ".join((entry.title if entry.topic else entry.outcome or entry.title).replace("`", "").split())
     return "".join(ch for ch in label if ch.isprintable())
 
 
 DECISION_STATUS_STYLES = {"Answered": "green", "Decided": "cyan", "Open": "yellow",
                           "Implementation reported": "cyan", "Shipped": "green",
-                          "Pending": "yellow", "Superseded": "dim", "Closed": "dim"}
+                          "Pending": "yellow", "Superseded": "dim", "Closed": "dim",
+                          "Captured": "cyan", "Exploring": "cyan", "Waiting": "yellow"}
 
 
 def render_decision_overview(thread, entries, columns):
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
+    capture_warning = ""
+    if entries.unparsed_captures:
+        capture_warning = "Unparsed topic captures: " + ", ".join(entries.unparsed_captures)
     if not entries:
-        return f"Decisions for {title}\nNo recorded decisions or question cards."
+        return "\n".join(line for line in (
+            f"Decisions for {title}", "No captured topics, recorded decisions or question cards.", capture_warning,
+        ) if line)
     console = Console(width=columns, highlight=False)
     table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
     table.add_column("#", justify="right", width=len(str(len(entries))), no_wrap=True)
     table.add_column("WHEN (LOCAL)", width=16, no_wrap=True, style="dim")
     table.add_column("STATUS", width=max(6, *(len(entry.status.split(" (")[0]) for entry in entries)),
                      no_wrap=True)
-    table.add_column("OUTCOME / QUESTION", ratio=1, no_wrap=True, overflow="ellipsis")
+    table.add_column("TOPIC / OUTCOME / QUESTION", ratio=1, no_wrap=True, overflow="ellipsis")
     for index, entry in enumerate(entries, 1):
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         status = entry.status.split(" (")[0]
@@ -271,10 +277,17 @@ def render_decision_overview(thread, entries, columns):
         console.print()
         console.print("Run workstream decisions THREAD ROW to read the details.")
         console.print("Older decisions recorded only in prose may be missing.")
+        if capture_warning:
+            console.print(Text(capture_warning))
     return output.get().rstrip()
 
 
 def decision_discussion(thread, entry):
+    if entry.topic:
+        linked = set(entry.topic.sources)
+        linked.update(MESSAGE_REFERENCE.findall(entry.details))
+        return [message for message in thread["messages"]
+                if message["id"] in linked and message["id"] != entry.topic.revision and message.get("body")]
     messages = {}
     for message in thread["messages"]:
         if message["id"] == entry.message_id:
@@ -352,7 +365,13 @@ def discussion_markdown(source, *, human):
     body = source["body"]
     if human:
         if source["author"]["kind"] == "agent":
-            body = team.message_content(body)
+            headers, outcome, closure, prose = team.record_headers(body)
+            if headers.get("topic") or headers.get("resolves"):
+                body = "\n\n".join(part for part in (
+                    f"Decision: {outcome}" if outcome else closure, prose,
+                ) if part)
+            else:
+                body = team.message_content(body)
         elif FEEDBACK_ENVELOPE.match(body):
             body = FEEDBACK_ENVELOPE.sub("", body)
             body = FEEDBACK_PREAMBLE.sub("", body)
@@ -360,33 +379,59 @@ def discussion_markdown(source, *, human):
     return reading_markdown(body, quoted=True)
 
 
+def question_sections(entry):
+    """Render a native question card's context, choices, and recommendation."""
+    sections = []
+    question = entry.question
+    context = question.get("context") or ""
+    if context:
+        headers, _, _, prose = team.record_headers(context)
+        if headers.get("topic"):
+            context = prose
+        if context:
+            sections.extend(("**Context**", context))
+    answer = (question.get("answer") or {}) if entry.status == "Answered" else {}
+    picked = answer.get("selected") or []
+    choices = []
+    for choice in question.get("choices") or []:
+        label = choice["label"]
+        marker = ""
+        if label in picked:
+            marker = "**Selected:** "
+        elif label == question.get("recommendation"):
+            marker = "**Recommended:** "
+        description = f" — {choice['description']}" if choice.get("description") else ""
+        choices.append(f"- {marker}{label}{description}")
+    if choices:
+        sections.extend(("**Options**", "\n".join(choices)))
+    if question.get("why"):
+        sections.extend(("**Why it was recommended**", question["why"]))
+    return sections
+
+
 def decision_detail_sections(thread, entries, selected, *, human):
     by_id = {message["id"]: message for message in thread["messages"]}
     for entry in selected:
         sections = []
         sources = []
-        if entry.outcome and entry.title != entry.outcome:
-            sections.append(f"**Question**  {entry.title}")
+        if entry.topic:
+            sections.extend(("## Need", entry.topic.need))
+            if entry.topic.questions:
+                sections.append("## Questions")
+            for question in entry.topic.questions:
+                sections.extend((f"### {question.title}", question.status))
+                sections.extend(question_sections(question))
+                if question.details:
+                    sections.append(question.details)
+                sources.append(("Question", f"{question.message_id}/{question.question_key}"))
+            if entry.topic.revision:
+                sections.extend(("## Decision", entry.outcome))
+                sources.append(("Decision", entry.topic.revision))
         if entry.question:
+            if entry.outcome and entry.title != entry.outcome:
+                sections.append(f"**Question**  {entry.title}")
+            sections.extend(question_sections(entry))
             question = entry.question
-            if question.get("context"):
-                sections.extend(("**Context**", question["context"]))
-            answer = (question.get("answer") or {}) if entry.status == "Answered" else {}
-            picked = answer.get("selected") or []
-            choices = []
-            for choice in question.get("choices") or []:
-                label = choice["label"]
-                marker = ""
-                if label in picked:
-                    marker = "**Selected:** "
-                elif label == question.get("recommendation"):
-                    marker = "**Recommended:** "
-                description = f" — {choice['description']}" if choice.get("description") else ""
-                choices.append(f"- {marker}{label}{description}")
-            if choices:
-                sections.extend(("**Options**", "\n".join(choices)))
-            if question.get("why"):
-                sections.extend(("**Why it was recommended**", question["why"]))
             if entry.status == "Answered" and (reply := question.get("sent_reply_id")):
                 sources.append(("Reply", reply))
                 for index, candidate in enumerate(entries, 1):
@@ -411,7 +456,7 @@ def decision_detail_sections(thread, entries, selected, *, human):
                     changes = re.sub(r"(?m)^ {2}(?=\d+\. |- )", "", changes)
                     sections.extend(("## What changes", changes.strip()))
                 details = rest[0] if rest else ""
-        if not entry.question_key:
+        if not entry.question_key and (not entry.topic or entry.topic.revision):
             sections.append("## Implementation" if human else "**Implementation**")
             deliveries = entry.deliveries
             if not deliveries:
@@ -422,7 +467,7 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 sources.append(("Implementation report", source["id"]))
         if details:
             if human and not entry.question_key:
-                sections.append("## Rationale")
+                sections.append("## Closing note" if entry.topic and not entry.topic.revision else "## Rationale")
             sections.append(details)
         discussion_sections = []
         for source in discussion:
@@ -453,7 +498,21 @@ def print_decision_detail(thread, entries, selected):
         if discussion:
             transcript = "\n\n".join(f"{label}\n\n{content}" for label, content, _ in discussion)
             body = f"{body}\n\n## Linked discussion\n\n{transcript}"
-        print(f"# {title}\n\n{entry.status} · {metadata} · `{entry.message_id}`\n\n{body}\n\n{footer}".rstrip())
+        address = entry.topic.key if entry.topic else entry.message_id
+        print(f"# {title}\n\n{entry.status} · {metadata} · `{address}`\n\n{body}\n\n{footer}".rstrip())
+
+
+def match_decision_item(entries, item):
+    if item.isdecimal():
+        index = int(item)
+        return entries[index - 1:index] if index else []
+    return [entry for entry in entries if (
+        item == entry.message_id or
+        item == f"{entry.message_id}/{entry.question_key}" or
+        entry.topic and (item == entry.topic.key or item in entry.topic.revisions or any(
+            item in (card.message_id, f"{card.message_id}/{card.question_key}") for card in entry.topic.questions
+        ))
+    )]
 
 
 def decision_snapshot(thread, entries):
@@ -474,27 +533,46 @@ def decision_snapshot(thread, entries):
             count = len(entry.deliveries)
             metadata += f" · {count} {'report' if count == 1 else 'reports'}"
         color = status_styles.get(entry.status.split(" (")[0], "")
-        ids = [("Source", entry.message_id), *sources]
+        ids = [("Source", entry.topic.key if entry.topic else entry.message_id), *sources]
         return (decision_label(entry), entry.status, metadata, color, body, discussion,
                 "\n".join(f"{label} {mid}" for label, mid in ids))
 
     rows = {}
     statuses = [entry.status.split(" (")[0] for entry in entries]
     status_width = max(10, *(len(status) for status in statuses)) if statuses else 10
+    now = datetime.now().astimezone()
     for entry, status in zip(entries, statuses):
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         label = decision_label(entry)
         if entry.question_key and entry.outcome and entry.outcome != entry.title and len(label.split()) <= 3:
             question = entry.title.replace("`", "")
             label += f" — {question}"
-        rows[(entry.message_id, entry.question_key)] = Content.assemble(
-            (f"{timestamp:%m-%d %H:%M}  ", "dim"),
+        when = f"{timestamp:%m-%d %H:%M}"
+        if entry.topic and status in ("Captured", "Exploring", "Waiting"):
+            activity = datetime.fromisoformat(entry.topic.activity.replace("Z", "+00:00"))
+            minutes = max(0, int((now - activity).total_seconds() // 60))
+            if minutes < 60:
+                elapsed = f"{minutes}m"
+            elif minutes < 1440:
+                elapsed = f"{minutes // 60}h"
+            else:
+                elapsed = f"{minutes // 1440}d"
+            when = f"{elapsed} ago" if minutes else "just now"
+        address = entry.topic.key if entry.topic else entry.message_id
+        rows[(address, entry.question_key)] = Content.assemble(
+            (f"{when:<11}  ", "dim"),
             (f"{status:<{status_width}}  ", status_styles.get(status, "")),
             label,
         )
 
+    def select_item(item):
+        matches = match_decision_item(entries, item)
+        return entries.index(matches[0]) if matches else None
+
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
-    return title, rows, read_detail
+    count = len(entries.unparsed_captures)
+    notice = f"Unparsed topic captures: {count}" if count else ""
+    return title, rows, read_detail, select_item, notice
 
 
 def browse_decisions(thread, project, item):
@@ -508,14 +586,21 @@ def browse_decisions(thread, project, item):
     data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
     inbox_file = Path(data_dir) / "inbox" / "inbox.json"
 
-    previous = snapshot = None
+    previous = entries = snapshot = None
+    displayed_minute = None
 
     def refresh():
-        nonlocal previous, snapshot
+        nonlocal previous, entries, snapshot, displayed_minute
         record = team.read_window_decisions(inbox_file, thread, project)
+        minute = int(datetime.now().timestamp()) // 60
         if record != previous:
-            snapshot = decision_snapshot(record, team.decision_entries(record))
+            entries = team.decision_entries(record)
+            snapshot = decision_snapshot(record, entries)
             previous = record
+            displayed_minute = minute
+        elif minute != displayed_minute and any(entry.topic for entry in entries):
+            snapshot = decision_snapshot(record, entries)
+            displayed_minute = minute
         return snapshot
 
     DecisionBrowser(thread, refresh, item).run()
@@ -563,11 +648,7 @@ def main():
             if not args.item:
                 print(render_decision_overview(record, entries, 100))
                 return
-            if args.item.isdecimal():
-                index = int(args.item)
-                selected = entries[index - 1:index] if index else []
-            else:
-                selected = [entry for entry in entries if entry.message_id == args.item]
+            selected = match_decision_item(entries, args.item)
             if not selected:
                 raise ValueError(f"No decision record matches {args.item!r}. Run workstream decisions THREAD to see the rows.")
             print_decision_detail(record, entries, selected)

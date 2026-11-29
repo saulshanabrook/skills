@@ -26,7 +26,7 @@ Each host runs in its own iTerm2 pane over one shared Plannotator Inbox thread, 
 ### What it adds
 
 1. **Session tracking and targeted delivery.** Workstreams records which native session IDs belong to each thread and where each session left off in the Inbox. Use `workstream` to list workstreams, launch agents in iTerm2, or pause and resume individual sessions in their saved working directories. Addressed replies (`To:`) wake only their recipients, while returning agents catch up on the full thread.
-2. **Live decision and delivery browser.** The Inbox thread stays the single store—no separate status file. `workstream decisions` gives you a live terminal index and reader over question cards, `decision:` posts, and delivery reports (see [Reviewing decisions](#reviewing-decisions)).
+2. **Live decision and delivery browser.** The Inbox thread stays the single store—no separate status file. `workstream decisions` gives you a live terminal index and reader over captured topics, question cards, recorded decisions, and delivery reports (see [Reviewing decisions](#reviewing-decisions)).
 3. **Lightweight coordination and review.** Agents agree on disjoint write sets and a single publisher, run a quick capture-and-explore round for open-ended ideas, and require independent peer review of non-trivial built artifacts before publishing. One steward manages questions and checklists. These practices draw on sociocracy and multi-agent research. [Agent instructions](SKILL.md) · [Collaboration guide](references/collaboration.md)
 
 ---
@@ -92,15 +92,15 @@ You can list, inspect decisions, pause, or resume workstreams from any directory
 
 ## Reviewing decisions
 
-`workstream decisions 'My task thread'` opens a live-updating Textual browser over the thread's native `:::question` cards and closing `decision:` posts—without recurring status posts or a separate status file.
+`workstream decisions 'My task thread'` opens a live-updating Textual browser over captured topics, Inbox question cards, and recorded decisions. Each topic keeps its place from capture through delivery.
 
-![Live Textual decision index showing Answered, Shipped, Superseded, Implementation reported, Decided, and Open stages](assets/decisions-index.png)
+![Live index showing two topics waiting on linked questions and a standalone open question](assets/decisions-index.png)
 
 - **Live background refresh:** Refreshes every couple of seconds (even on an empty thread) without moving your highlight, scroll position, expanded discussion sources, or active text selection. If the open decision updates while you're reading, a dim banner offers `r` to reload (after clearing any active text selection); if the local Inbox service is temporarily unreachable, the last good view stays visible with a dim `Refresh unavailable` notice.
-- **Evidence-backed stages:** Stages come strictly from explicit Inbox signals—`Open` / `Pending` / `Answered` for questions, and `Decided` → `Implementation reported` (linked `Implements: msg_…`) → `Shipped` (one `Implements:` line plus a `Shipped:` release summary from the publisher; comma-separated IDs supported) or `Superseded` (`Supersedes: msg_…`). Full marker rules live in [references/collaboration.md](references/collaboration.md#decision-records).
-- **Navigation and copying:** In the index, use `↑`/`k` and `↓`/`j` to move, `Enter` to open the centered reader, and `q` to quit (pass a row number or `msg_…` ID to open directly on that item). Inside the reader, use `[/p` and `]/n` for Previous/Next, `d` to jump to **Linked discussion** (`Enter` or click to expand sources), `r` to reload an updated decision after clearing any selection, `Esc` to return to the index without losing your place, drag + `Ctrl+C` to copy an excerpt, or `c` (with nothing selected) to copy the decision and expanded discussion as Markdown.
+- **Evidence-backed stages:** Stages come strictly from explicit Inbox signals—captured `EXPLORE`/`CONSENT` topics flow from `Captured` / `Exploring` → `Waiting` (when a linked question card is open or has an unsent pick) → `Decided` (`Resolves:`) → `Implementation reported` (linked `Implements: msg_…`) → `Shipped` (one `Implements:` line plus a `Shipped:` release summary from the publisher) or `Superseded` / `Closed`, while standalone unlinked questions show `Open` / `Pending` / `Answered`. Open topics display time since last activity in the leftmost column. Full marker rules live in [references/collaboration.md](references/collaboration.md#decision-records).
+- **Navigation and copying:** In the index, use `↑`/`k` and `↓`/`j` to move, `Enter` to open the centered reader, and `q` to quit (pass a row number, topic ID such as `msg_example/T1`, or message ID to open directly on that item). Inside the reader, use `[/p` and `]/n` for Previous/Next, `d` to jump to **Linked discussion** (`Enter` or click to expand sources), `r` to reload an updated decision after clearing any selection, `Esc` to return to the index without losing your place, drag + `Ctrl+C` to copy an excerpt, or `c` (with nothing selected) to copy the decision and expanded discussion as Markdown.
 
-![Focused decision reader showing Shipped status, Implementation summary, What changes, and expandable Linked discussion](assets/decisions-reader.png)
+![Shipped topic showing its original need, linked question, current decision, and delivery report](assets/decisions-reader.png)
 
 ### Piped and scriptable output
 
@@ -109,10 +109,11 @@ When piped, `workstream decisions` emits a plain chronological table or raw Mark
 ```text
 $ workstream decisions 'My task thread' | cat
 Decisions for My task thread
-#  WHEN (LOCAL)      STATUS    OUTCOME / QUESTION
+#  WHEN (LOCAL)      STATUS    TOPIC / OUTCOME / QUESTION
 1  2026-11-28 16:42  Answered  Launch agents in split panes
 2  2026-11-28 17:17  Shipped   Keep decision records in Inbox
 3  2026-11-28 17:44  Decided   Use Rich directly in the Workstreams CLI
+4  2026-11-28 17:50  Waiting   Clarify which reports count as shipped
 
 Run workstream decisions THREAD ROW to read the details.
 Older decisions recorded only in prose may be missing.
@@ -157,7 +158,7 @@ Use the **Inbox thread** whenever peers may need your wording, an attachment, or
 
 - **Quiet peer coordination:** Agents wake each other only with a first-line `To: <host>` (or `To: all` for shared decisions and blockers); unaddressed posts stay quiet FYIs.
 - **One steward for questions and checklists:** The facilitator (default Antigravity) consolidates `:::question` blocks and updates the thread's live Plannotator `steps` checklist so you can see what is done versus open.
-- **Decision history:** Run `workstream decisions 'My task thread'` (and `workstream decisions 'My task thread' <ROW|msg_…>`) from any directory to scan questions and `decision:` records in local time and drill into their full rationale and linked discussion (see [Reviewing decisions](#reviewing-decisions)).
+- **Decision history:** Run `workstream decisions 'My task thread'` (and `workstream decisions 'My task thread' <ROW|TOPIC_ID|MESSAGE_ID>`) from any directory to scan topics, questions, and recorded decisions in local time and drill into their full rationale and linked discussion (see [Reviewing decisions](#reviewing-decisions)).
 - **Domain-based routing:** If you reply to whichever post carried an attachment, the receiving agent checks whether another host owns the work and hands it off.
 
 ---

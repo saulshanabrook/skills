@@ -19,7 +19,10 @@ def read_detail(index):
 
 
 def snapshot(labels):
-    return "Workstream", {(f"msg_{i}", ""): label for i, label in enumerate(labels)}, read_detail
+    def select_item(item):
+        return int(item) - 1 if item.isdecimal() else int(item.split("_")[-1])
+
+    return "Workstream", {(f"msg_{i}", ""): label for i, label in enumerate(labels)}, read_detail, select_item, ""
 
 
 class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
@@ -103,7 +106,7 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
                     [("Reviewer · Discussion", "Discussion source content", "msg_source")],
                     "Source msg_first",
                 )
-            return "Workstream", dict(rows), detail
+            return "Workstream", dict(rows), detail, None, ""
 
         async def refresh(app, pilot):
             app.request_refresh()

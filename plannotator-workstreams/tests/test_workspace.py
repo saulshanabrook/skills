@@ -256,7 +256,7 @@ class WorkspaceTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             workspace.main()
         read.assert_called_once_with(self.thread, project)
-        self.assertIn("No recorded decisions or question cards.", output.getvalue())
+        self.assertIn("No captured topics, recorded decisions or question cards.", output.getvalue())
 
         args[2] = "msg_unregistered"
         with contextlib.redirect_stdout(io.StringIO()):
@@ -359,6 +359,45 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("First approach", feedback)
         self.assertIn("> Keep the source available.", feedback)
         self.assertEqual(sources, [("Implementation report", "msg_release")])
+
+    def test_live_topic_reader_keeps_native_questions_and_revision_aliases(self):
+        fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
+        record = dict(fixture, messages=fixture["messages"][:7])
+        entries = workspace.team.decision_entries(record)
+        title, rows, detail, select, _ = workspace.decision_snapshot(record, entries)
+        self.assertEqual(title, "Decision history")
+        self.assertEqual(list(rows)[:2], [("msg_capture/T1", ""), ("msg_capture/T2", "")])
+        self.assertEqual(select("msg_question/q-visibility"), 1)
+        self.assertIn("## Questions", detail(1)[4])
+        self.assertIn("A partial report may arrive early.", detail(1)[4])
+        self.assertNotIn("Topic: msg_capture/T2", detail(1)[4])
+        self.assertIn("Explicit attestation", detail(1)[4])
+        self.assertNotIn("Implementation", detail(1)[4])
+        self.assertFalse(any(mid == "msg_tangent" for _, _, mid in detail(0)[5]))
+
+        record = dict(fixture, messages=fixture["messages"][:12])
+        entries = workspace.team.decision_entries(record)
+        _, updated_rows, detail, select, _ = workspace.decision_snapshot(record, entries)
+        self.assertEqual(list(rows), list(updated_rows))
+        self.assertEqual(select("msg_revise"), 0)
+        self.assertEqual(select("msg_capture/T1"), 0)
+        self.assertEqual([entry.topic.key for entry in workspace.match_decision_item(entries, "msg_joint")],
+                         ["msg_capture/T1", "msg_capture/T2"])
+        self.assertEqual(detail(0)[1], "Shipped")
+        self.assertIn("Shipped: The reader now shows short descriptions.", detail(0)[4])
+        self.assertNotIn("Late release", detail(0)[4])
+        self.assertEqual(detail(1)[1], "Superseded")
+
+    def test_near_miss_capture_is_reported_in_index_without_creating_a_row(self):
+        fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
+        malformed = dict(fixture["messages"][1], body="T1: Missing the need separator → EXPLORE")
+        ordinary_reply = dict(fixture["messages"][2], body="T1: Put the acceptance checks in the plan.")
+        record = dict(fixture, messages=[fixture["messages"][0], malformed, ordinary_reply])
+        entries = workspace.team.decision_entries(record)
+        self.assertEqual(entries, [])
+        self.assertEqual(entries.unparsed_captures, ("msg_capture",))
+        self.assertIn("Unparsed topic captures: msg_capture", workspace.render_decision_overview(record, entries, 80))
+        self.assertEqual(workspace.decision_snapshot(record, entries)[4], "Unparsed topic captures: 1")
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
         sid = self.register("claude", self.root)

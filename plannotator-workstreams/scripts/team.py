@@ -2,7 +2,7 @@
 """Local macOS Plannotator thread subscriptions. Run with Python 3.9+."""
 import argparse
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import fcntl
 import hashlib
 from http.client import HTTPConnection, HTTPException
@@ -199,12 +199,34 @@ ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
 ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"},
                    "agy": {"agy", "antigravity"}}
 DECISION_LINE = re.compile(r"^(?:decision:|`decision:`|`decision`:)[ \t]+(.+)$", re.IGNORECASE)
-IMPLEMENTATION_LINE = re.compile(
-    r"Implements:[ \t]+(`?msg_[A-Za-z0-9]+`?(?:[ \t]*,[ \t]*`?msg_[A-Za-z0-9]+`?)*)[ \t]*",
+MESSAGE_OR_TOPIC = re.compile(r"msg_[A-Za-z0-9]+(?:/T[1-9][0-9]*)?")
+CAPTURE_LINE = re.compile(
+    r"(T[1-9][0-9]*):[ \t]+(.+?)[ \t]+[—–-][ \t]+(.+?)[ \t]+(?:→|⇒|->|=>)[ \t]+"
+    r"(EXPLORE|CONSENT|FIX|ANSWER|NOTE)[ \t]*",
     re.IGNORECASE,
 )
+CAPTURE_SLOT = re.compile(r"T[1-9][0-9]*:", re.IGNORECASE)
+CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
+RECORD_HEADER = re.compile(r"(Topic|Resolves|Implements|Supersedes):[ \t]+(.+)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(r"Shipped:[ \t]+\S", re.IGNORECASE)
-SUPERSEDES_LINE = re.compile(r"^Supersedes:[ \t]+`?(msg_[A-Za-z0-9]+)`?[ \t]*$", re.IGNORECASE | re.MULTILINE)
+CLOSE_LINE = re.compile(r"(?:closed|dropped):[ \t]+(.+)", re.IGNORECASE)
+HOST_LABEL = re.compile(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
+
+
+@dataclass
+class Topic:
+    key: str
+    title: str
+    need: str
+    process: str
+    activity: str
+    visible: bool
+    exploring: bool = False
+    revision: str = ""
+    closure: str = ""
+    sources: dict = field(default_factory=dict)
+    questions: list = field(default_factory=list)
+    revisions: list = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -220,93 +242,231 @@ class DecisionEntry:
     replaced_by: str = ""
     question: Optional[dict] = None
     deliveries: tuple = ()
+    topic: Optional[Topic] = None
+
+
+class DecisionEntries(list):
+    def __init__(self, entries, unparsed_captures):
+        super().__init__(entries)
+        self.unparsed_captures = tuple(unparsed_captures)
 
 
 def message_content(body):
     if ADDRESS_LINE.match(body):
         body = body.partition("\n")[2]
     # The CLI's post action inserts this label before the actual message.
-    return re.sub(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n)", "", body.lstrip("\r\n")).lstrip("\r\n")
+    return HOST_LABEL.sub("", body.lstrip("\r\n"), count=1).lstrip("\r\n")
+
+
+def record_headers(body):
+    """Read a record's leading header block. Quoted and fenced examples stay prose."""
+    headers = {}
+    outcome = closure = ""
+    lines = body.splitlines()
+    for i, line in enumerate(lines):
+        line = HOST_LABEL.sub("", line, count=1)
+        if not line.strip() or ADDRESS_LINE.fullmatch(line):
+            continue
+        if match := RECORD_HEADER.fullmatch(line):
+            name, value = match.groups()
+            refs = [part.strip().strip("`") for part in value.split(",")]
+            refs_for_header = headers.setdefault(name.lower(), [])
+            if all(MESSAGE_OR_TOPIC.fullmatch(ref) for ref in refs):
+                refs_for_header.extend(refs)
+        elif match := DECISION_LINE.fullmatch(line.rstrip()):
+            outcome = match[1]
+        elif match := CLOSE_LINE.fullmatch(line):
+            closure = match[1]
+        else:
+            lines[i] = line
+            return headers, outcome, closure, "\n".join(lines[i:]).rstrip()
+    return headers, outcome, closure, ""
+
+
+def question_entry(message, name, question):
+    state = question["state"]
+    status = {"sent": "Answered", "picked": "Pending (unsent pick)"}.get(
+        state, state.replace("_", " ").capitalize(),
+    )
+    details = []
+    outcome = ""
+    if state == "sent" and (answer := question.get("answer")):
+        choices = ", ".join(answer.get("selected") or [])
+        outcome = answer.get("other") or choices or answer.get("text") or ""
+        if outcome:
+            details.append(outcome)
+        if answer.get("note"):
+            details.append(f"**Note**  {answer['note']}")
+    return DecisionEntry(
+        message["id"], message["created_at"], name, " ".join(question["prompt"].split()),
+        status, "\n\n".join(details), outcome=outcome, question_key=question["key"], question=question,
+    )
 
 
 def decision_entries(thread):
-    """Collect native question cards and explicit decision posts in thread order."""
+    """Project explicitly linked topic, decision, and question records in capture order."""
     decisions = {}
     superseded = {}
     reports = {}
     shipped = set()
-    messages = thread["messages"]
-    for message in messages:
-        content = message_content(message.get("body") or "")
-        first, _, details = content.lstrip().partition("\n")
-        match = DECISION_LINE.fullmatch(first.rstrip())
-        if match:
-            mid = message["id"]
-            replaces = SUPERSEDES_LINE.match(details.lstrip())
-            if replaces and replaces[1] in decisions:
-                superseded[replaces[1]] = mid
-            decisions[mid] = match[1], details.strip()
-        if message["author"]["kind"] == "agent" and details.strip():
-            header = content.partition("\n")[0]
-            report = IMPLEMENTATION_LINE.fullmatch(header.rstrip())
-            if report:
-                targets = {mid.strip().strip("`") for mid in report[1].split(",")}
-                for mid in targets & decisions.keys():
-                    reports.setdefault(mid, []).append((message, details.strip()))
-                    if SHIPPED_SUMMARY.match(details.lstrip()):
-                        shipped.add(mid)
+    topics = {}
+    absorbed = set()
+    ordered = []
+    unparsed = {}
+    by_id = {message["id"]: message for message in thread["messages"]}
 
-    entries = []
-    for message in messages:
-        mid = message["id"]
+    for mid, message in by_id.items():
         date = message["created_at"]
         author = message["author"]
         name = author.get("name") or author["kind"]
-        if mid in decisions:
-            outcome, details = decisions[mid]
-            if mid in superseded:
-                status = "Superseded"
-            elif mid in shipped:
-                status = "Shipped"
-            elif mid in reports:
-                status = "Implementation reported"
-            else:
-                status = "Decided"
-            entries.append(DecisionEntry(mid, date, name, outcome, status, details,
-                                         replaced_by=superseded.get(mid, ""), deliveries=tuple(reports.get(mid, ()))))
-        for question in message.get("questions") or []:
-            state = question["state"]
-            status = {"sent": "Answered", "picked": "Pending (unsent pick)"}.get(state, state.replace("_", " ").capitalize())
-            prompt = " ".join(question["prompt"].split())
-            details = []
-            outcome = ""
-            answer = question.get("answer")
-            if state == "sent" and answer:
-                choices = ", ".join(answer.get("selected") or [])
-                outcome = answer.get("other") or choices or answer.get("text") or ""
+        headers, outcome, closure, details = record_headers(message.get("body") or "")
+        targets = tuple(dict.fromkeys(headers.get("topic", ())))
+        scoped = [topics[key] for key in targets if key in topics]
+        is_agent = author["kind"] == "agent"
+        reclassified = set()
+
+        if is_agent:
+            for line in details.splitlines():
+                if not line.strip():
+                    continue
+                match = CAPTURE_LINE.fullmatch(line)
+                if match is None:
+                    if CAPTURE_SLOT.match(line):
+                        if CAPTURE_ARROW.search(line):
+                            unparsed[mid] = None
+                        continue
+                    break
+                slot, title, need, process = match.groups()
+                slot, process = slot.upper(), process.upper()
+                tracked = process in ("EXPLORE", "CONSENT")
+                if "topic" in headers:
+                    matching = [topic for topic in scoped if topic.key.endswith("/" + slot)]
+                    if len(matching) != 1:
+                        unparsed[mid] = None
+                        continue
+                    topic = matching[0]
+                    reclassified.add(topic.key)
+                    was_tracked = topic.process in ("EXPLORE", "CONSENT")
+                    topic.title, topic.need, topic.process = title, need, process
+                    topic.visible |= tracked
+                    if tracked != was_tracked:
+                        topic.revision = topic.closure = ""
+                        topic.exploring = False
+                else:
+                    key = f"{mid}/{slot}"
+                    if key in topics:
+                        continue
+                    topics[key] = Topic(key, title, need, process, date, tracked)
+                    ordered.append(topics[key])
+
+        if outcome:
+            for previous in headers.get("supersedes", ()):
+                if previous in decisions:
+                    superseded[previous] = mid
+            decisions[mid] = DecisionEntry(mid, date, name, outcome, "Decided", details)
+            ordered.append(decisions[mid])
+
+        if is_agent and (outcome or closure):
+            for key in dict.fromkeys(headers.get("resolves", ())):
+                topic = topics.get(key)
+                if topic is None or topic.process not in ("EXPLORE", "CONSENT"):
+                    continue
+                topic.activity = max(topic.activity, date)
+                topic.sources[mid] = message
                 if outcome:
-                    details.append(outcome)
-                if answer.get("note"):
-                    details.append(f"**Note**  {answer['note']}")
-            entries.append(DecisionEntry(mid, date, name, prompt, status, "\n\n".join(details),
-                                         outcome=outcome, question_key=question["key"],
-                                         question=question))
-    return entries
+                    topic.revision, topic.closure = mid, ""
+                    topic.revisions.append(mid)
+                    absorbed.add(mid)
+                else:
+                    topic.revision, topic.closure = "", closure
+
+        if is_agent and details:
+            for target in set(headers.get("implements", ())) & decisions.keys():
+                reports.setdefault(target, []).append((message, details))
+                if SHIPPED_SUMMARY.match(details):
+                    shipped.add(target)
+
+        for topic in scoped:
+            topic.activity = max(topic.activity, date)
+            topic.sources[mid] = message
+            if not outcome and not closure and details and topic.key not in reclassified:
+                topic.exploring = True
+
+        for question in message.get("questions") or []:
+            entry = question_entry(message, name, question)
+            context_headers, *_ = record_headers(question.get("context") or "")
+            links = tuple(dict.fromkeys(context_headers.get("topic", targets)))
+            topic = topics.get(links[0]) if len(links) == 1 else None
+            if topic is None:
+                ordered.append(entry)
+                continue
+            topic.questions.append(entry)
+            topic.exploring = True
+            topic.sources[mid] = message
+            reply = by_id.get(question.get("sent_reply_id"))
+            updated_at = reply["created_at"] if reply else date
+            topic.activity = max(topic.activity, updated_at)
+            if reply:
+                topic.sources[reply["id"]] = reply
+
+    for mid, entry in decisions.items():
+        status = "Superseded" if mid in superseded else ("Shipped" if mid in shipped else
+                 "Implementation reported" if mid in reports else "Decided")
+        decisions[mid] = replace(entry, status=status, replaced_by=superseded.get(mid, ""),
+                                 deliveries=tuple(reports.get(mid, ())))
+
+    entries = []
+    for entry in ordered:
+        if isinstance(entry, Topic):
+            topic = entry
+            if not topic.visible:
+                entries.extend(topic.questions)
+                continue
+            capture_id, _, _ = topic.key.partition("/")
+            capture = by_id[capture_id]
+            decision = decisions.get(topic.revision)
+            if decision:
+                status = decision.status
+            elif topic.closure or topic.process not in ("EXPLORE", "CONSENT"):
+                status = "Closed"
+            elif any(card.question["state"] in ("open", "picked") for card in topic.questions):
+                status = "Waiting"
+            else:
+                status = "Exploring" if topic.exploring else "Captured"
+            entries.append(DecisionEntry(
+                capture_id, capture["created_at"], capture["author"].get("name") or "agent",
+                topic.title, status, decision.details if decision else topic.closure,
+                outcome=decision.title if decision else "", replaced_by=decision.replaced_by if decision else "",
+                deliveries=decision.deliveries if decision else (), topic=topic,
+            ))
+        elif entry.message_id not in absorbed or entry.question_key:
+            entries.append(entry if entry.question_key else decisions[entry.message_id])
+    positions = {mid: i for i, mid in enumerate(by_id)}
+    entries.sort(key=lambda entry: positions[entry.message_id])
+    return DecisionEntries(entries, unparsed)
 
 
 def render_decisions(thread, entries):
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     lines = [f"# Decisions for {' '.join(title.split())}", "",
-             "Includes Inbox question cards and posts that begin with `decision:`. "
+             "Includes captured topics, Inbox question cards, and recorded decisions. "
              "Earlier decisions recorded in free text may be missing.", ""]
     if not entries:
         lines.append("No recorded decisions or question cards.")
     for entry in entries:
         status = f"Superseded by `{entry.replaced_by}`" if entry.replaced_by else entry.status
-        source = f"`{entry.message_id}`"
+        source = f"`{entry.topic.key if entry.topic else entry.message_id}`"
         if entry.question_key:
             source += f" · `{entry.question_key}`"
         lines.extend((f"## {entry.date} · {entry.title}", "", f"**{status}** · {entry.author} · {source}", ""))
+        if entry.topic:
+            lines.extend((f"**Need**  {entry.topic.need}", ""))
+            for question in entry.topic.questions:
+                lines.extend((f"- {question.status} · {question.title} · `{question.message_id}/{question.question_key}`",))
+            if entry.topic.questions:
+                lines.append("")
+            if entry.topic.revision:
+                lines.extend((f"**Decision**  {entry.outcome} · `{entry.topic.revision}`", ""))
         if entry.details:
             lines.extend((entry.details, ""))
         if entry.status == "Answered" and entry.question and entry.question.get("sent_reply_id"):

@@ -1,0 +1,191 @@
+{
+  "thread_id": "msg_trigger",
+  "thread_name": "Decision history",
+  "messages": [
+    {
+      "id": "msg_trigger",
+      "created_at": "2026-01-01T12:00:00Z",
+      "author": {
+        "kind": "person",
+        "name": "Person"
+      },
+      "body": "Could we share decisions and fix the unread indicator?"
+    },
+    {
+      "id": "msg_capture",
+      "created_at": "2026-01-01T12:01:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "To: codex, claude\n\nT1: Keep decision history — Give the reader the rationale → EXPLORE\nT2: Fix unread indicator - Explain changing delivery state -> FIX",
+      "reply_to": "msg_trigger"
+    },
+    {
+      "id": "msg_tangent",
+      "created_at": "2026-01-01T12:02:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Unrelated reply to the capture.",
+      "reply_to": "msg_capture"
+    },
+    {
+      "id": "msg_promote",
+      "created_at": "2026-01-01T12:03:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Topic: msg_capture/T2\nTo: codex\nT2: Explain delivery states – Make stages distinct ⇒ EXPLORE"
+    },
+    {
+      "id": "msg_pieces",
+      "created_at": "2026-01-01T12:04:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Topic: msg_capture/T1\nTo: codex, claude\n\nExplore the cost and visibility of each option."
+    },
+    {
+      "id": "msg_question",
+      "created_at": "2026-01-01T12:05:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Topic: msg_capture/T1\n\nWhich story should the reader tell?",
+      "questions": [
+        {
+          "key": "q-visibility",
+          "prompt": "What should count as delivered?",
+          "state": "picked",
+          "context": "Topic: msg_capture/T2\n\nA partial report may arrive early.",
+          "choices": [
+            {
+              "label": "Explicit attestation"
+            },
+            {
+              "label": "Any report"
+            }
+          ],
+          "recommendation": "Explicit attestation",
+          "why": "One report might be partial."
+        },
+        {
+          "key": "q-rationale",
+          "prompt": "Should the reader expose rationale?",
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "id": "msg_standalone",
+      "created_at": "2026-01-01T12:06:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "An independent question.",
+      "questions": [
+        {
+          "key": "q-separate",
+          "prompt": "Which shell do you use?",
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "id": "msg_joint",
+      "created_at": "2026-01-01T12:07:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Resolves: `msg_capture/T1`, msg_capture/T2\nTo: codex\ndecision: Show rationale and report states\n\nWhat changes:\n- Keep the reader and distinguish partial reports."
+    },
+    {
+      "id": "msg_partial",
+      "created_at": "2026-01-01T12:08:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "To: agy\nImplements: msg_joint\n\nOnly documentation is ready."
+    },
+    {
+      "id": "msg_revise",
+      "created_at": "2026-01-01T12:09:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Supersedes: msg_joint\nResolves: msg_capture/T1\ndecision: Keep rationale with short descriptions\n\nWhat changes:\n- Use short descriptions."
+    },
+    {
+      "id": "msg_late",
+      "created_at": "2026-01-01T12:10:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Implements: msg_joint\nTo: agy\n\nShipped: Late release for the replaced decision."
+    },
+    {
+      "id": "msg_release",
+      "created_at": "2026-01-01T12:11:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Implements: msg_revise\n\nShipped: The reader now shows short descriptions."
+    },
+    {
+      "id": "msg_close",
+      "created_at": "2026-01-01T12:12:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Resolves: msg_capture/T2\nclosed: Delivery labeling moved to a later effort."
+    },
+    {
+      "id": "msg_downgrade",
+      "created_at": "2026-01-01T12:13:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Topic: msg_capture/T1\n\nT1: Keep decision history — Archive rationale for later → NOTE"
+    },
+    {
+      "id": "msg_reopen",
+      "created_at": "2026-01-01T12:14:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "Topic: msg_capture/T1\n\nT1: Reconsider rationale — Readers need better context → CONSENT"
+    },
+    {
+      "id": "msg_example",
+      "created_at": "2026-01-01T12:15:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "> T1: Quoted example — Not a real capture → EXPLORE\n\n```md\nT1: Code example — Not work → EXPLORE\n```"
+    },
+    {
+      "id": "msg_legacy",
+      "created_at": "2026-01-01T12:16:00Z",
+      "author": {
+        "kind": "agent",
+        "name": "Facilitator"
+      },
+      "body": "decision: Keep older decisions readable\n\nWhy: The existing rules apply."
+    }
+  ]
+}

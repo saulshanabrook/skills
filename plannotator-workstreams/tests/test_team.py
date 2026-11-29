@@ -354,6 +354,45 @@ class SharedThreadTest(unittest.TestCase):
         thread["messages"].pop()
         self.assertEqual(team.decision_entries(thread)[0].status, "Implementation reported")
 
+    def test_topic_lifecycle_keeps_identity_and_uses_current_decision_revision(self):
+        fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
+
+        def entries_through(mid):
+            end = next(i for i, message in enumerate(fixture["messages"]) if message["id"] == mid)
+            return team.decision_entries({**fixture, "messages": fixture["messages"][:end + 1]})
+
+        (first,) = entries_through("msg_tangent")
+        self.assertEqual((first.topic.key, first.status), ("msg_capture/T1", "Captured"))
+        first, second = entries_through("msg_promote")
+        self.assertEqual((second.topic.key, second.status), ("msg_capture/T2", "Captured"))
+        first, second = entries_through("msg_pieces")
+        self.assertEqual(first.status, "Exploring")
+        self.assertEqual(list(first.topic.sources), ["msg_pieces"])
+        first, second, standalone = entries_through("msg_standalone")
+        self.assertEqual((first.status, second.status, standalone.status), ("Waiting", "Waiting", "Open"))
+        self.assertEqual(first.topic.questions[0].question_key, "q-rationale")
+        self.assertEqual(second.topic.questions[0].question_key, "q-visibility")
+        self.assertEqual(standalone.question_key, "q-separate")
+        for mid, states in (
+            ("msg_joint", ("Decided", "Decided")),
+            ("msg_partial", ("Implementation reported", "Implementation reported")),
+            ("msg_revise", ("Decided", "Superseded")),
+            ("msg_late", ("Decided", "Superseded")),
+            ("msg_release", ("Shipped", "Superseded")),
+            ("msg_close", ("Shipped", "Closed")),
+            ("msg_downgrade", ("Closed", "Closed")),
+            ("msg_reopen", ("Waiting", "Closed")),
+        ):
+            with self.subTest(mid=mid):
+                first, second, standalone = entries_through(mid)
+                self.assertEqual((first.topic.key, second.topic.key), ("msg_capture/T1", "msg_capture/T2"))
+                self.assertEqual((first.status, second.status), states)
+        first, second, _ = entries_through("msg_late")
+        self.assertFalse(first.deliveries)
+        self.assertEqual(second.replaced_by, "msg_revise")
+        self.assertEqual([report["id"] for report, _ in second.deliveries], ["msg_partial", "msg_late"])
+        self.assertEqual(entries_through("msg_legacy")[-1].title, "Keep older decisions readable")
+
     def test_decisions_reports_no_records_for_freeform_only_threads(self):
         thread = {"thread_id": self.thread, "messages": [
             {"id": self.thread, "created_at": "2026-11-28T00:00:00Z", "author": {"kind": "person"},

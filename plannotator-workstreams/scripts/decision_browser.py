@@ -299,32 +299,28 @@ class DecisionBrowser(App):
         if snapshot is None:
             self.refresh_status = "Refresh unavailable"
         else:
-            self.refresh_status = "" if snapshot[1] else "No recorded decisions or question cards"
+            self.refresh_status = "" if snapshot[1] else "No captured topics, recorded decisions or question cards"
         if not changed and previous_status == self.refresh_status:
             return
         if changed:
             previous = self.rows
             self.snapshot = snapshot
-            self.thread_title, self.rows, self.read_detail = snapshot
+            self.thread_title, self.rows, self.read_detail, select_item, _ = snapshot
             index_screen.update_rows(previous)
             for screen in self.screen_stack[1:]:
                 title = screen.query_one(".thread-title", Static)
                 if title.content != self.thread_title:
                     title.update(self.thread_title)
-        index_screen.query_one("#index-status", Static).update(self.refresh_status)
+        notice = snapshot[4] if snapshot is not None else ""
+        index_screen.query_one("#index-status", Static).update(notice or self.refresh_status)
         if isinstance(self.screen, ReaderScreen):
             if self.screen.detail is not None:
                 self.screen.update_status()
         elif snapshot is not None and self.item is not None:
             item, self.item = self.item, None
-            keys = list(self.rows)
-            if item.isdecimal():
-                number = int(item)
-                selected = keys[number - 1:number] if number else []
-            else:
-                selected = [key for key in keys if key[0] == item]
-            if selected:
-                self.push_screen(ReaderScreen(selected[0]))
+            selected = select_item(item)
+            if selected is not None:
+                self.push_screen(ReaderScreen(list(self.rows)[selected]))
             else:
                 self.notify(f"No decision record matches {item!r}.", severity="warning")
 
