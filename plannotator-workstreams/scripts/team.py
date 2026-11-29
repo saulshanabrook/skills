@@ -577,8 +577,12 @@ def notices(posts, session, host, history=None, preview_limit=None):
                 continue
         else:
             parent = history.get(m.get("reply_to")) if history else None
-            target = parent[1]["author"] if parent else {}
+            prior = parent[1] if parent else {}
+            target = prior.get("author", {})
             target_session = target.get("session") if target.get("kind") == "agent" else None
+            # Older launcher openers used a synthetic session that cannot receive a wake.
+            if target_session and prior.get("idempotency_key") == f"workstream-start/{target_session}":
+                target_session = None
             tags = [tag for tag in (m.get("tags") or []) if tag.get("session")]
             recipients = {tag["session"]: tag.get("label") or tag.get("name") or tag.get("host") or "agent"
                           for tag in tags}

@@ -173,6 +173,23 @@ class SharedThreadTest(unittest.TestCase):
             else:
                 self.assertIn("multi from person (person) to Claude Code, agy", notice)
 
+    def test_reply_to_launcher_opener_wakes_subscribers_or_tagged_hosts(self):
+        opener = "75b26f10-b586-5cb5-86af-b4980f28b913"
+        record = {"author": {"kind": "agent", "session": opener},
+                  "idempotency_key": f"workstream-start/{opener}"}
+        history = {"msg_opener": (1, record)}
+        reply = {"id": "msg_task", "author": {"kind": "person"}, "body": "Do the task.",
+                 "reply_to": "msg_opener"}
+        for session in (opener, None):
+            record["author"]["session"] = session
+            for host in team.HOSTS:
+                notice, token = team.notices([reply], self.ids[host], host, history)
+                self.assertEqual(token, "msg_task")
+                self.assertIn("to all subscribers", notice)
+            tagged = {**reply, "tags": [{"session": self.ids["agy"], "label": "agy", "wakes": False}]}
+            self.assertEqual(team.notices([tagged], self.ids["codex"], "codex", history), ("", None))
+            self.assertEqual(team.notices([tagged], self.ids["agy"], "agy", history)[1], "msg_task")
+
     def test_busy_codex_queue_coalesces_backlog_without_advancing_cursor(self):
         session = self.ids["codex"]
         member = team.roster_dir(self.thread) / "codex" / session

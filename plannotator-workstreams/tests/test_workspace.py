@@ -223,18 +223,16 @@ class WorkspaceTest(unittest.TestCase):
                             for _, cmd in panes))
         self.assertIn("Created Inbox thread 'New plan' (msg_new)", output.getvalue())
         run.assert_called_once()
-        command = run.call_args.args[0]
-        self.assertEqual(command[:4], ["plannotator", "inbox", "call", "--session"])
-        self.assertEqual(command[-2:], ["send_message", "-"])
-        identity = UUID(command[4])
-        self.assertEqual(identity.version, 5)
+        self.assertEqual(run.call_args.args[0], ["plannotator", "inbox", "call", "send_message", "-"])
         options = run.call_args.kwargs
         self.assertTrue(set(workspace.team.HOSTS.values()).isdisjoint(options["env"]))
         self.assertEqual(options["env"]["PLANNOTATOR_DATA_DIR"], str(self.root))
         payload = json.loads(options["input"])
         self.assertEqual((payload["subject"], payload["thread"], payload["project_path"]),
                          (title, title, str(self.root)))
-        self.assertIn(str(identity), payload["idempotency_key"])
+        prefix, key = payload["idempotency_key"].split("/")
+        self.assertEqual(prefix, "workstream-start")
+        self.assertEqual(UUID(key).version, 5)
 
     def test_start_dry_run_previews_creation_and_never_creates_for_missing_id(self):
         create = self.patch(workspace, "create_thread")

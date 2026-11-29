@@ -131,20 +131,20 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
 
 
 def create_thread(title, project):
-    # The CLI is the opener, even when invoked from inside an agent. Keep the
-    # installation settings it needs here and give it a stable identity.
+    # Keep the CLI's installation settings without claiming an agent session.
+    # Replies to the opener can then reach the shared thread's subscribers.
     env = {key: os.environ[key] for key in (
         "PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "PLANNOTATOR_DATA_DIR",
         "XDG_CONFIG_HOME", "XDG_DATA_HOME",
     ) if key in os.environ}
-    identity = str(uuid5(NAMESPACE_URL, json.dumps(["plannotator-workstreams", str(project.resolve()), title])))
+    key = uuid5(NAMESPACE_URL, json.dumps(["plannotator-workstreams", str(project.resolve()), title]))
     payload = {
         "project_path": str(project), "thread": title, "subject": title,
         "body": "To: all\n\nWorkstream created. The team is waiting for a task.",
-        "idempotency_key": f"workstream-start/{identity}",
+        "idempotency_key": f"workstream-start/{key}",
     }
     result = subprocess.run(
-        ["plannotator", "inbox", "call", "--session", identity, "send_message", "-"],
+        ["plannotator", "inbox", "call", "send_message", "-"],
         env=env, input=json.dumps(payload), text=True, capture_output=True,
     )
     if result.returncode:
