@@ -49,6 +49,7 @@ STAGE_STYLES = {
     "Decided": "cyan", "Implementation reported": "cyan", "Shipped": "green",
     "Recorded": "cyan", "Consented": "cyan", "Live": "green",
     "Implemented": "green", "Reported (no ref)": "cyan",
+    "Implemented (local)": "green", "Implemented (branch)": "green",
     "Closed": "dim", "Skipped": "dim", "Superseded": "dim", "Withdrawn": "dim", "Unknown": "dim",
 }
 TEXTUAL_STAGE_STYLES = {

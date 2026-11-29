@@ -356,7 +356,11 @@ def decision_index_status(entry):
     if entry.stage == "Decided" and entry.agreement:
         return entry.agreement.status
     if entry.stage == "Shipped" and entry.deliveries:
-        if any(report.attested and report.reference for report in entry.deliveries):
+        report = next((report for report in reversed(entry.deliveries)
+                       if report.attested and report.reference), None)
+        if report:
+            if report.reach in ("local", "branch"):
+                return f"Implemented ({report.reach})"
             return "Implemented"
         return "Reported (no ref)"
     return entry.stage
