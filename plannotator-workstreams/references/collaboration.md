@@ -64,11 +64,144 @@ Adapted from [Sociocracy For All participatory proposal writing](https://www.soc
 Keep the Inbox thread as the **single store**—do not maintain a separate decision ledger or classify routine messages (instructions, reviews, handoffs, and FYIs stay loose).
 
 - **In-domain choices and questions the person answers directly:** write nothing extra (`:::question` cards are already indexed natively).
-- **Durable consent decisions.** For a cross-domain choice, policy, intake close, or reversal, start the closing post after any line-1 `To:` with `decision: <one-line outcome>`. Plain or backticked markers work. Keep the post focused on the decision (avoid mixing `ready:` handoffs into it), add a brief rationale, and list cited message IDs in a `Sources: msg_…, …` footer (instead of inline in prose) so linked discussion stays reliable without cluttering readability. When closing one or more captured topics, include `Resolves: msg_<capture>/T1[, …]` (record headers are accepted in any leading order after line-1 `To:`). When replacing an earlier recorded decision, put `Supersedes: msg_…` immediately below the outcome on its own line.
+- **Durable consent decisions.** For a cross-domain choice, policy, intake close, or reversal, an agent starts the closing post after any line-1 `To:` with `decision: <one-line outcome>` (or `closed:` / `dropped:` when declining or deferring a topic without a decision). Plain or backticked markers work; all structured lifecycle markers are recorded by agents (the person steers naturally in prose or answers native questions). Keep the post focused on the decision (avoid mixing `ready:` handoffs into it), add a brief rationale, and list cited message IDs in a `Sources: msg_…, …` footer (instead of inline in prose) so linked discussion stays reliable without cluttering readability. When closing one or more captured topics, include `Resolves: msg_<capture>/T1[, …]` (record headers are accepted in any leading order after line-1 `To:`). When replacing an earlier recorded decision, put `Supersedes: msg_…` immediately below the outcome on its own line.
 - **Proposal-formed decisions (intake close):** include compact labels in that closing post so both the person arriving cold and later reviewing agents can see what changed and how the team got there: `What changes:` (2–4 concrete bullets first), `Need:`, `Dimensions:`, `Pieces:` (one consolidated line per member), `Why:`, `Objections kept:`, `Review-after:`, and `Sources: msg_…, …`.
-- **Linking implementation (two-stage delivery):** when publishing or shipping work that implements one or more recorded decisions, put `Implements: msg_…` (or comma-separated `Implements: msg_a, msg_b`) on its own line before the summary (right after any optional `To:` line). Start the summary with `Shipped: <what completed>` only when every listed decision is fully delivered; a linked report without that explicit attestation displays as `Implementation reported` (and the reader still lists all linked reports). Delivery resolves to a topic through its current decision revision (so a late release on a superseded decision never marks a reopened topic `Shipped`). `ready:` remains a handoff.
+- **Linking implementation (two-stage delivery):** when publishing or shipping work that implements one or more recorded decisions, an agent puts `Implements: msg_…` (or comma-separated `Implements: msg_a, msg_b`) on its own line before the summary (right after any optional `To:` line). Start the summary with `Shipped: <what completed>` only when every listed decision is fully delivered; a linked report without that explicit attestation displays as `Implementation reported` (and the reader still lists all linked reports). Delivery resolves to a topic through its current decision revision (so a late release on a superseded decision never marks a reopened topic `Shipped`). `ready:` remains a handoff.
 - **Missing records.** Backfill missed decision markers at stream review. The publisher can ask for the approval message ID when a gated `ready:` post omits it.
 - **Reading decisions:** run `workstream decisions 'Exact thread name' [ROW_OR_MSG_ID] [--project DIR]` (accepts a registered thread name, `msg_…` ID, or `msg_<capture>/Tn` topic ID across projects). In an interactive terminal it opens a live-updating full-width Textual index (`↑`/`k`, `↓`/`j`, `Enter` to open, `q` to quit; latest row highlighted by default; open topics show time since last activity in the leftmost column) that transitions into a centered focused reader (`↑`/`↓` or `PgUp`/`PgDn` to scroll, `[/p` Previous, `]/n` Next, `d` Discussion, `Enter` or click on individual sources to expand, drag + `Ctrl+C` to copy a selection or `c` to copy the selection / current Markdown, `r` to reload after clearing any selection if the open item updates, `Esc` All decisions, `q` to quit; passing a row number or ID opens the reader directly on that item). Stages are derived strictly from explicit Inbox evidence (`Captured` / `Exploring`, `Waiting`, `Decided`, `Implementation reported`, `Shipped`, `Superseded`, `Closed`, plus standalone question states)—never inferred from `reply_to`, silence, or loose chat. Background refreshes preserve highlight, scroll, expanded sources, and active text selection (keeping the last good view with a dim `Refresh unavailable` notice on error). Piped output keeps the plain chronological table or raw Markdown detail (printing all matching cards for a message ID, with full `msg_…` IDs); `workstream-thread decisions THREAD_ID` prints the full chronological Markdown report. Superseded decisions remain inspectable while marked superseded, and pre-convention free-text history is labeled as partial. (`review-after:` 3 multi-decision streams.)
+
+<!-- workstream-model:begin -->
+
+### Executable lifecycle model
+
+The model derives each stage from the latest Inbox snapshot. Arrows in the guard diagrams
+show evaluation order within a read. They do not represent a required path over time.
+
+```mermaid
+erDiagram
+    THREAD {
+        string id PK
+    }
+    MESSAGE {
+        string id PK
+        string thread_id FK
+        string author_kind
+    }
+    TOPIC {
+        string capture_id PK,FK
+        string slot PK
+        string process
+    }
+    QUESTION {
+        string message_id PK,FK
+        string key PK
+        string state
+    }
+    DECISION_REVISION {
+        string message_id PK,FK
+        string outcome
+    }
+    DELIVERY_REPORT {
+        string message_id PK,FK
+        boolean attests_completion
+    }
+    THREAD ||--o{ MESSAGE : "orders"
+    MESSAGE ||--o{ TOPIC : "captures"
+    MESSAGE ||--o{ QUESTION : "carries"
+    MESSAGE ||--o| DECISION_REVISION : "records"
+    MESSAGE ||--o| DELIVERY_REPORT : "records"
+    TOPIC o|--o{ QUESTION : "groups"
+    DECISION_REVISION }o--o{ TOPIC : "resolves"
+    DECISION_REVISION o|--o{ TOPIC : "is current for"
+    DECISION_REVISION o|--o{ DECISION_REVISION : "supersedes"
+    DELIVERY_REPORT }o--|{ DECISION_REVISION : "implements"
+```
+
+A topic can retain several historical revisions alongside at most one current revision.
+Native question state and the topic's headline stage can differ.
+
+**Decision revision precedence**
+
+```mermaid
+stateDiagram-v2
+    direction TB
+    [*] --> rule0
+    state "A later decision supersedes this revision?" as rule0
+    state "Superseded" as result0
+    rule0 --> result0: yes
+    rule0 --> rule1: no
+    state "A linked report attests full delivery?" as rule1
+    state "Shipped" as result1
+    rule1 --> result1: yes
+    rule1 --> rule2: no
+    state "At least one delivery report is linked?" as rule2
+    state "Implementation reported" as result2
+    rule2 --> result2: yes
+    rule2 --> rule3: no
+    state "Decided" as rule3
+```
+
+**Topic precedence**
+
+```mermaid
+stateDiagram-v2
+    direction TB
+    [*] --> rule0
+    state "A current decision revision exists?" as rule0
+    state "Current revision stage" as result0
+    rule0 --> result0: yes
+    rule0 --> rule1: no
+    state "Closed explicitly or reclassified out of tracked work?" as rule1
+    state "Closed" as result1
+    rule1 --> result1: yes
+    rule1 --> rule2: no
+    state "A linked question is open or has an unsent pick?" as rule2
+    state "Waiting" as result2
+    rule2 --> result2: yes
+    rule2 --> rule3: no
+    state "A linked contribution or question started this round?" as rule3
+    state "Exploring" as result3
+    rule3 --> result3: yes
+    rule3 --> rule4: no
+    state "Captured" as rule4
+```
+
+| Scope | First matching fact | Stage |
+| --- | --- | --- |
+| Decision revision | A later decision supersedes this revision | Superseded |
+| Decision revision | A linked report attests full delivery | Shipped |
+| Decision revision | At least one delivery report is linked | Implementation reported |
+| Decision revision | A decision is recorded | Decided |
+| Topic | A current decision revision exists | Current revision stage |
+| Topic | Closed explicitly or reclassified out of tracked work | Closed |
+| Topic | A linked question is open or has an unsent pick | Waiting |
+| Topic | A linked contribution or question started this round | Exploring |
+| Topic | A tracked topic has been captured | Captured |
+
+Lifecycle markers are recorded by Inbox authors of kind `agent`.
+The person can steer in prose or answer a native question.
+
+| Marker | Effect |
+| --- | --- |
+| `T1: Title — Need → EXPLORE` | Captures a topic. Classes are EXPLORE, CONSENT, FIX, ANSWER, NOTE. Only EXPLORE and CONSENT first enter the live index. |
+| `decision: Outcome` | Records a decision revision. |
+| `Topic: msg_capture/T1` | Links work or a question to a topic. A restated capture reclassifies it. |
+| `Resolves: msg_capture/T1, msg_capture/T2` | Links a decision or closing note to its topics. |
+| `Implements: msg_decision` | Links delivery evidence to specific decision revisions. |
+| `Supersedes: msg_old` | Marks an earlier decision revision as replaced. |
+| `closed: Reason` / `dropped: Reason` | Closes topics named in `Resolves:`. |
+| `Shipped: Summary` | Attests completion for all decisions named in the report's `Implements:` header. |
+
+| Native question state | Display | Waits on person |
+| --- | --- | --- |
+| `open` | Open | Yes |
+| `picked` | Pending (unsent pick) | Yes |
+| `sent` | Answered | No |
+| `closed` | Closed | No |
+| `superseded` | Superseded | No |
+| Other | Unknown (native state) | No |
+
+<!-- workstream-model:end -->
 
 ## 4. Independent reviews, blind fences, and handoffs
 

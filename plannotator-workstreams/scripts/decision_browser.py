@@ -11,6 +11,8 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import Screen
 from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, Static
+
+from workstream_model import TEXTUAL_STAGE_STYLES
 from textual.widgets.option_list import Option
 
 
@@ -140,7 +142,8 @@ class ReaderScreen(Screen):
         if index is None:
             return
         self.detail = self.app.read_detail(index)
-        title, status, metadata, color, body, discussion, sources = self.detail
+        title, status, metadata, stage, body, discussion, sources = self.detail
+        color = TEXTUAL_STAGE_STYLES.get(stage, "")
         card = self.query_one("#reader-card")
         reader = self.query_one(VerticalScroll)
         scroll = reader.scroll_y

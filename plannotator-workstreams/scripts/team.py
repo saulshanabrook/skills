@@ -19,6 +19,8 @@ import time
 from typing import Optional
 from uuid import UUID
 
+import workstream_model as model
+
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID",
          "agy": "ANTIGRAVITY_CONVERSATION_ID"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
@@ -198,18 +200,20 @@ def scan(journal, state, thread, initial=False, limit=16):
 ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
 ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"},
                    "agy": {"agy", "antigravity"}}
-DECISION_LINE = re.compile(r"^(?:decision:|`decision:`|`decision`:)[ \t]+(.+)$", re.IGNORECASE)
+DECISION_LINE = re.compile(
+    rf"^(?:{model.DECISION}:|`{model.DECISION}:`|`{model.DECISION}`:)[ \t]+(.+)$", re.IGNORECASE,
+)
 MESSAGE_OR_TOPIC = re.compile(r"msg_[A-Za-z0-9]+(?:/T[1-9][0-9]*)?")
 CAPTURE_LINE = re.compile(
     r"(T[1-9][0-9]*):[ \t]+(.+?)[ \t]+[—–-][ \t]+(.+?)[ \t]+(?:→|⇒|->|=>)[ \t]+"
-    r"(EXPLORE|CONSENT|FIX|ANSWER|NOTE)[ \t]*",
+    rf"({'|'.join(model.CAPTURE_CLASSES)})[ \t]*",
     re.IGNORECASE,
 )
 CAPTURE_SLOT = re.compile(r"T[1-9][0-9]*:", re.IGNORECASE)
 CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
-RECORD_HEADER = re.compile(r"(Topic|Resolves|Implements|Supersedes):[ \t]+(.+)", re.IGNORECASE)
-SHIPPED_SUMMARY = re.compile(r"Shipped:[ \t]+\S", re.IGNORECASE)
-CLOSE_LINE = re.compile(r"(?:closed|dropped):[ \t]+(.+)", re.IGNORECASE)
+RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
+SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
+CLOSE_LINE = re.compile(rf"(?:{'|'.join(model.CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
 HOST_LABEL = re.compile(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
 
 
@@ -235,7 +239,7 @@ class DecisionEntry:
     date: str
     author: str
     title: str
-    status: str
+    stage: str
     details: str = ""
     outcome: str = ""
     question_key: str = ""
@@ -243,6 +247,11 @@ class DecisionEntry:
     question: Optional[dict] = None
     deliveries: tuple = ()
     topic: Optional[Topic] = None
+    stage_detail: str = ""
+
+    @property
+    def status(self):
+        return f"{self.stage} ({self.stage_detail})" if self.stage_detail else self.stage
 
 
 class DecisionEntries(list):
@@ -285,9 +294,9 @@ def record_headers(body):
 
 def question_entry(message, name, question):
     state = question["state"]
-    status = {"sent": "Answered", "picked": "Pending (unsent pick)"}.get(
-        state, state.replace("_", " ").capitalize(),
-    )
+    stage, stage_detail, _ = model.QUESTION_STATES.get(state, model.UNKNOWN_QUESTION_STATE)
+    if stage == model.UNKNOWN_QUESTION_STATE[0]:
+        stage_detail = state
     details = []
     outcome = ""
     if state == "sent" and (answer := question.get("answer")):
@@ -299,7 +308,8 @@ def question_entry(message, name, question):
             details.append(f"**Note**  {answer['note']}")
     return DecisionEntry(
         message["id"], message["created_at"], name, " ".join(question["prompt"].split()),
-        status, "\n\n".join(details), outcome=outcome, question_key=question["key"], question=question,
+        stage, "\n\n".join(details), outcome=outcome, question_key=question["key"], question=question,
+        stage_detail=stage_detail,
     )
 
 
@@ -319,10 +329,13 @@ def decision_entries(thread):
         date = message["created_at"]
         author = message["author"]
         name = author.get("name") or author["kind"]
-        headers, outcome, closure, details = record_headers(message.get("body") or "")
+        is_agent = author["kind"] == model.AGENT_KIND
+        if is_agent:
+            headers, outcome, closure, details = record_headers(message.get("body") or "")
+        else:
+            headers, outcome, closure, details = {}, "", "", ""
         targets = tuple(dict.fromkeys(headers.get("topic", ())))
         scoped = [topics[key] for key in targets if key in topics]
-        is_agent = author["kind"] == "agent"
         reclassified = set()
 
         if is_agent:
@@ -338,7 +351,7 @@ def decision_entries(thread):
                     break
                 slot, title, need, process = match.groups()
                 slot, process = slot.upper(), process.upper()
-                tracked = process in ("EXPLORE", "CONSENT")
+                tracked = process in model.TRACKED_CLASSES
                 if "topic" in headers:
                     matching = [topic for topic in scoped if topic.key.endswith("/" + slot)]
                     if len(matching) != 1:
@@ -346,7 +359,7 @@ def decision_entries(thread):
                         continue
                     topic = matching[0]
                     reclassified.add(topic.key)
-                    was_tracked = topic.process in ("EXPLORE", "CONSENT")
+                    was_tracked = topic.process in model.TRACKED_CLASSES
                     topic.title, topic.need, topic.process = title, need, process
                     topic.visible |= tracked
                     if tracked != was_tracked:
@@ -366,10 +379,10 @@ def decision_entries(thread):
             decisions[mid] = DecisionEntry(mid, date, name, outcome, "Decided", details)
             ordered.append(decisions[mid])
 
-        if is_agent and (outcome or closure):
+        if outcome or closure:
             for key in dict.fromkeys(headers.get("resolves", ())):
                 topic = topics.get(key)
-                if topic is None or topic.process not in ("EXPLORE", "CONSENT"):
+                if topic is None or topic.process not in model.TRACKED_CLASSES:
                     continue
                 topic.activity = max(topic.activity, date)
                 topic.sources[mid] = message
@@ -380,7 +393,7 @@ def decision_entries(thread):
                 else:
                     topic.revision, topic.closure = "", closure
 
-        if is_agent and details:
+        if details:
             for target in set(headers.get("implements", ())) & decisions.keys():
                 reports.setdefault(target, []).append((message, details))
                 if SHIPPED_SUMMARY.match(details):
@@ -394,7 +407,7 @@ def decision_entries(thread):
 
         for question in message.get("questions") or []:
             entry = question_entry(message, name, question)
-            context_headers, *_ = record_headers(question.get("context") or "")
+            context_headers = record_headers(question.get("context") or "")[0] if is_agent else {}
             links = tuple(dict.fromkeys(context_headers.get("topic", targets)))
             topic = topics.get(links[0]) if len(links) == 1 else None
             if topic is None:
@@ -410,9 +423,10 @@ def decision_entries(thread):
                 topic.sources[reply["id"]] = reply
 
     for mid, entry in decisions.items():
-        status = "Superseded" if mid in superseded else ("Shipped" if mid in shipped else
-                 "Implementation reported" if mid in reports else "Decided")
-        decisions[mid] = replace(entry, status=status, replaced_by=superseded.get(mid, ""),
+        stage = model.project_stage(
+            model.DECISION_RULES, replaced=mid in superseded, attested=mid in shipped, reported=mid in reports,
+        )
+        decisions[mid] = replace(entry, stage=stage, replaced_by=superseded.get(mid, ""),
                                  deliveries=tuple(reports.get(mid, ())))
 
     entries = []
@@ -425,17 +439,16 @@ def decision_entries(thread):
             capture_id, _, _ = topic.key.partition("/")
             capture = by_id[capture_id]
             decision = decisions.get(topic.revision)
-            if decision:
-                status = decision.status
-            elif topic.closure or topic.process not in ("EXPLORE", "CONSENT"):
-                status = "Closed"
-            elif any(card.question["state"] in ("open", "picked") for card in topic.questions):
-                status = "Waiting"
-            else:
-                status = "Exploring" if topic.exploring else "Captured"
+            stage = model.project_stage(
+                model.TOPIC_RULES, revision_stage=decision.stage if decision else "",
+                closed=bool(topic.closure) or topic.process not in model.TRACKED_CLASSES,
+                waiting=any(model.QUESTION_STATES.get(card.question["state"], model.UNKNOWN_QUESTION_STATE)[2]
+                            for card in topic.questions),
+                exploring=topic.exploring,
+            )
             entries.append(DecisionEntry(
                 capture_id, capture["created_at"], capture["author"].get("name") or "agent",
-                topic.title, status, decision.details if decision else topic.closure,
+                topic.title, stage, decision.details if decision else topic.closure,
                 outcome=decision.title if decision else "", replaced_by=decision.replaced_by if decision else "",
                 deliveries=decision.deliveries if decision else (), topic=topic,
             ))

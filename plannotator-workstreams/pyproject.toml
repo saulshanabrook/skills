@@ -15,4 +15,4 @@ workstream-thread = "team:main"
 
 [tool.setuptools]
 package-dir = {"" = "scripts"}
-py-modules = ["workspace", "team", "native_session", "session_live", "decision_browser"]
+py-modules = ["workspace", "team", "native_session", "session_live", "decision_browser", "workstream_model"]

@@ -20,6 +20,7 @@ from rich.table import Table
 from rich.text import Text
 
 import team
+import workstream_model as model
 from native_session import launch_directory
 from session_live import is_session_live
 
@@ -243,12 +244,6 @@ def decision_label(entry):
     return "".join(ch for ch in label if ch.isprintable())
 
 
-DECISION_STATUS_STYLES = {"Answered": "green", "Decided": "cyan", "Open": "yellow",
-                          "Implementation reported": "cyan", "Shipped": "green",
-                          "Pending": "yellow", "Superseded": "dim", "Closed": "dim",
-                          "Captured": "cyan", "Exploring": "cyan", "Waiting": "yellow"}
-
-
 def render_decision_overview(thread, entries, columns):
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
@@ -263,13 +258,13 @@ def render_decision_overview(thread, entries, columns):
     table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
     table.add_column("#", justify="right", width=len(str(len(entries))), no_wrap=True)
     table.add_column("WHEN (LOCAL)", width=16, no_wrap=True, style="dim")
-    table.add_column("STATUS", width=max(6, *(len(entry.status.split(" (")[0]) for entry in entries)),
+    table.add_column("STATUS", width=max(6, *(len(entry.stage) for entry in entries)),
                      no_wrap=True)
     table.add_column("TOPIC / OUTCOME / QUESTION", ratio=1, no_wrap=True, overflow="ellipsis")
     for index, entry in enumerate(entries, 1):
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
-        status = entry.status.split(" (")[0]
-        table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", Text(status, style=DECISION_STATUS_STYLES.get(status, "")),
+        status = entry.stage
+        table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", Text(status, style=model.STAGE_STYLES.get(status, "")),
                       Text(decision_label(entry)))
     with console.capture() as output:
         console.print(Text(f"Decisions for {title}", style="bold"))
@@ -379,18 +374,19 @@ def discussion_markdown(source, *, human):
     return reading_markdown(body, quoted=True)
 
 
-def question_sections(entry):
+def question_sections(entry, *, agent_authored):
     """Render a native question card's context, choices, and recommendation."""
     sections = []
     question = entry.question
     context = question.get("context") or ""
     if context:
-        headers, _, _, prose = team.record_headers(context)
-        if headers.get("topic"):
-            context = prose
+        if agent_authored:
+            headers, _, _, prose = team.record_headers(context)
+            if headers.get("topic"):
+                context = prose
         if context:
             sections.extend(("**Context**", context))
-    answer = (question.get("answer") or {}) if entry.status == "Answered" else {}
+    answer = (question.get("answer") or {}) if entry.stage == "Answered" else {}
     picked = answer.get("selected") or []
     choices = []
     for choice in question.get("choices") or []:
@@ -420,7 +416,9 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 sections.append("## Questions")
             for question in entry.topic.questions:
                 sections.extend((f"### {question.title}", question.status))
-                sections.extend(question_sections(question))
+                sections.extend(question_sections(
+                    question, agent_authored=by_id[question.message_id]["author"]["kind"] == model.AGENT_KIND,
+                ))
                 if question.details:
                     sections.append(question.details)
                 sources.append(("Question", f"{question.message_id}/{question.question_key}"))
@@ -430,9 +428,11 @@ def decision_detail_sections(thread, entries, selected, *, human):
         if entry.question:
             if entry.outcome and entry.title != entry.outcome:
                 sections.append(f"**Question**  {entry.title}")
-            sections.extend(question_sections(entry))
+            sections.extend(question_sections(
+                entry, agent_authored=by_id[entry.message_id]["author"]["kind"] == model.AGENT_KIND,
+            ))
             question = entry.question
-            if entry.status == "Answered" and (reply := question.get("sent_reply_id")):
+            if entry.stage == "Answered" and (reply := question.get("sent_reply_id")):
                 sources.append(("Reply", reply))
                 for index, candidate in enumerate(entries, 1):
                     if candidate.question_key:
@@ -518,11 +518,6 @@ def match_decision_item(entries, item):
 def decision_snapshot(thread, entries):
     from textual.content import Content
 
-    status_styles = {
-        status: f"ansi_bright_{style}" if style in ("green", "cyan", "yellow") else style
-        for status, style in DECISION_STATUS_STYLES.items()
-    }
-
     def read_detail(index):
         (entry, body, discussion, sources), = decision_detail_sections(
             thread, entries, entries[index:index + 1], human=True,
@@ -532,13 +527,12 @@ def decision_snapshot(thread, entries):
         if entry.deliveries:
             count = len(entry.deliveries)
             metadata += f" · {count} {'report' if count == 1 else 'reports'}"
-        color = status_styles.get(entry.status.split(" (")[0], "")
         ids = [("Source", entry.topic.key if entry.topic else entry.message_id), *sources]
-        return (decision_label(entry), entry.status, metadata, color, body, discussion,
+        return (decision_label(entry), entry.status, metadata, entry.stage, body, discussion,
                 "\n".join(f"{label} {mid}" for label, mid in ids))
 
     rows = {}
-    statuses = [entry.status.split(" (")[0] for entry in entries]
+    statuses = [entry.stage for entry in entries]
     status_width = max(10, *(len(status) for status in statuses)) if statuses else 10
     now = datetime.now().astimezone()
     for entry, status in zip(entries, statuses):
@@ -548,7 +542,7 @@ def decision_snapshot(thread, entries):
             question = entry.title.replace("`", "")
             label += f" — {question}"
         when = f"{timestamp:%m-%d %H:%M}"
-        if entry.topic and status in ("Captured", "Exploring", "Waiting"):
+        if entry.topic and status in model.OPEN_TOPIC_STAGES:
             activity = datetime.fromisoformat(entry.topic.activity.replace("Z", "+00:00"))
             minutes = max(0, int((now - activity).total_seconds() // 60))
             if minutes < 60:
@@ -561,7 +555,7 @@ def decision_snapshot(thread, entries):
         address = entry.topic.key if entry.topic else entry.message_id
         rows[(address, entry.question_key)] = Content.assemble(
             (f"{when:<11}  ", "dim"),
-            (f"{status:<{status_width}}  ", status_styles.get(status, "")),
+            (f"{status:<{status_width}}  ", model.TEXTUAL_STAGE_STYLES[status]),
             label,
         )
 
