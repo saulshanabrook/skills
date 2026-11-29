@@ -6,7 +6,7 @@ This reference supports `plannotator-workstreams/SKILL.md`. Load it when setting
 
 Keep harness-internal orchestration and cross-harness collaboration distinct:
 
-- **Inside each harness:** the top-level session owns delegation to subagents, workflows, or swarms. Subagents run in isolated contexts, filter raw command/search noise, and report distilled evidence back to their parent—not directly to the shared thread.
+- **Inside each harness:** the top-level session owns delegation to subagents, workflows, or swarms. Subagents run in isolated contexts, filter raw command/search noise, and report distilled evidence back to their parent—not directly to the shared thread. Whatever guidance a harness uses internally, this skill's rules on write sets, where notes live, questions to the person, and publishing govern the shared thread.
 - **Across harnesses:** top-level sessions act as equal peers on the shared Inbox thread. Each harness is trusted to orchestrate its own workers cleanly; only top sessions post to the thread.
 
 ## 2. Domains, consent, and clear ownership
@@ -15,7 +15,7 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 
 - **Define domains by write set.** Before parallel edits begin, agree on each active host's owned write set (disjoint files or isolated git branches/worktrees), evidence surface, and acceptance check. Reading another member's files or transcript (`peer-log`) stays open by default unless a blind evaluation requires a fence.
 - **Consent once on policy, not on every edit.** Use consent for shared boundaries (write sets, cross-domain interfaces, single publisher) and changes to the person's decisions. Inside an agreed write set, the owner decides and executes without waiting.
-- **Separate objections from preferences.** A valid objection names a concrete consequence—harm to the shared aim, a broken interface, or unverified risk in another domain. Treat objections as data to integrate; treat stylistic preferences as non-blocking input.
+- **Separate objections from preferences.** A valid objection names a concrete consequence—harm to the shared aim, a broken interface, or unverified risk in another domain. Treat objections as data to integrate (by adjusting content, scope, trial term, acceptance check, or routing, preserving unresolved objections in the synthesis); treat stylistic preferences as non-blocking input.
 - **Cross-domain changes without stalling.** Start the post with `To: <owner>` on line 1:
   - *Reversible change:* proceed and revert cleanly if the owner raises a reasoned objection.
   - *Irreversible change:* wait for an explicit yes from the **owning peer** (or from the person if that owner is paused).
@@ -43,16 +43,18 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 - *Open-ended idea or "I'm not sure":* run one time-boxed round (one wake per member; the router synthesizes without waiting on a late piece).
 
 **One round.**
-1. **Understand.** The router posts a 1–2 sentence **needs statement** containing no solution: the need behind the idea, who is affected, and constraints. The person can correct it.
-2. **Explore.** The router lists a few dimensions and wakes peers together in one message (`To: codex, claude`). Each member writes an independent proposal piece before reading the others' replies (write, then catch up, then post unchanged): Codex on feasibility and cost, Claude on alternatives and design critique, `agy` on clarity for the person.
-3. **Decide.** The router synthesizes **one** proposal with owner, acceptance checks, and review term. It stands by lazy consent unless a concrete objection is raised. Anything the person must choose goes to them as a single `:::question` with a recommendation.
+1. **Understand.** The router posts a 1–2 sentence **needs statement** containing no solution: the need behind the idea, who is affected, constraints, and non-goals when helpful. The person can correct it.
+2. **Explore.** The router lists a few dimensions as open questions (peers can add to them) and wakes peers together in one message (`To: codex, claude`). Each member writes an independent proposal piece grounded in primary inspection/research before reading the others' replies (write, then catch up, then post unchanged), challenging the premise rather than assuming the stated options are exhaustive: Codex on feasibility and cost, Claude on alternatives and design critique, `agy` on clarity for the person.
+   - *High-impact questions* (hard to undo, touches several parts, or sets a rule for future work—flagged in triage or raised by any member): each active member delegates its independent piece to its **best available model at high effort** (never hardcoding model IDs), briefed by the thin top session with context, needs statement, and dimensions. Ordinary ideas keep the cheaper path (top session or mid-tier subagent).
+   - If the person explicitly asks for all three, report a missing piece as incomplete rather than silently dropping it.
+3. **Decide.** The router synthesizes **one** proposal with owner, acceptance checks, and review term (preserving any unresolved objections). It stands by lazy consent unless a concrete objection is raised. Anything the person must choose goes to them as a single `:::question` with a recommendation.
 4. **Do and review.** The owner implements; the team reviews at the term.
 
-**Guardrails.** One round max: unresolved conflicts go to the person, not a second round. Keep pieces short; Claude's can be one bounded subagent. (`review-after:` 3 intakes.)
+**Guardrails.** One round max: unresolved conflicts go to the person, not a second round. Keep pieces short; Claude's ordinary pass can be one bounded subagent. (`review-after:` 3 intakes, or earlier on a concrete authority conflict or stall.)
 
 **Example.** The person wants workstreams to remember intentional changes to model and effort. The team explores where to store them, when launcher defaults apply, and how a change reaches an open pane. The facilitator proposes one design with an owner, tests, and a review term. Peers raise concrete objections before implementation.
 
-See `Understand -> Explore -> Decide` in the `sociocracy` skill.
+Adapted from [Sociocracy For All participatory proposal writing](https://www.sociocracyforall.org/participatory-proposal-writing/) (our one-wake time box and lazy consent are local adaptations).
 
 ## 4. Independent reviews, blind fences, and handoffs
 

@@ -127,7 +127,7 @@ Members decide shared boundaries (write sets, interfaces, publishing) by **conse
 
 ### Governance, domains, and review terms
 - **Ted J. Rau & Jerry Koch-Gonzalez**, *Many Voices One Song: Shared Power with Sociocracy* (Sociocracy For All, 2018; [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)) — consent ("good enough for now, safe enough to try"), domain boundaries, lead–do–measure loops, and scheduled policy/role reviews. *(Concepts applied in original prose; no passages copied.)*
-- **Ted J. Rau**, *Who Decides Who Decides?* (Sociocracy For All) — lightweight operational roles, review terms, and avoiding unnecessary structure.
+- **Ted J. Rau**, *Who Decides Who Decides?* (Sociocracy For All; license statement ambiguous: text says BY-SA-NC 3.0, link points to BY-SA 3.0; original-prose concepts only, no passages copied) — lightweight operational roles, review terms, and avoiding unnecessary structure.
 - **[Sociocracy For All Governance Agreement](https://www.sociocracyforall.org/sociocracy-for-all-governance-agreement/)** — periodic review of policies and roles against stated aims.
 
 ### Multi-agent orchestration and failure modes
@@ -146,4 +146,4 @@ Members decide shared boundaries (write sets, interfaces, publishing) by **conse
 
 ### Local skill lineage and sanitized operational evidence
 - **[references/collaboration.md](references/collaboration.md)** — sanitized design rationale distilled from prior three-host sessions and live dogfooding.
-- Sibling skills in this repository: [`sociocracy`](../sociocracy/SKILL.md) (domain/steering framing) and the feedback-generalization loop from [`write-pl-related-work`](../write-pl-related-work/SKILL.md) and [`write-research-paper`](../write-research-paper/SKILL.md).
+- Companion skills in [saulshanabrook/skills](https://github.com/saulshanabrook/skills): feedback-generalization patterns from [`write-pl-related-work`](https://github.com/saulshanabrook/skills/blob/main/write-pl-related-work/SKILL.md) and [`write-research-paper`](https://github.com/saulshanabrook/skills/blob/main/write-research-paper/SKILL.md).
