@@ -44,8 +44,9 @@ Routine bug fixes and factual questions go straight to their domain owner. Open-
 ```mermaid
 flowchart TD
     req["Your request"] --> cap["Capture and triage"]
-    cap -->|"routine fix or answer"| fix["Handled directly"]
-    cap -->|"open-ended or shared boundary"| exp["Captured / Exploring"]
+    cap -->|"quick answer or note"| fix["Handled directly"]
+    cap -->|"tracked fix, explore, or consent"| exp["Captured / Exploring"]
+    exp -->|"direct fix delivery"| fixed["Shipped (direct fix)"]
     exp <-->|"optional question"| wait["Waiting"]
     exp -->|"consent"| dec["Decided"]
     dec -->|"partial report"| rep["Implementation reported"]

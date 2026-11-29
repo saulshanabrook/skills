@@ -494,7 +494,7 @@ def decision_detail_sections(thread, entries, selected, *, human):
                     changes = re.sub(r"(?m)^ {2}(?=\d+\. |- )", "", changes)
                     sections.extend(("## What changes", changes.strip()))
                 details = rest[0] if rest else ""
-        if not entry.question_key and (not entry.topic or entry.topic.revision):
+        if not entry.question_key and (not entry.topic or entry.topic.revision or entry.deliveries):
             heading = "Previous implementation" if entry.topic and entry.topic.reopening else "Implementation"
             sections.append(f"## {heading}" if human else f"**{heading}**")
             deliveries = entry.deliveries

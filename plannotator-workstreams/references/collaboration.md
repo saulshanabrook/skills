@@ -37,7 +37,7 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 
 ### Idea intake
 
-**Capture & triage.** A single clear bug, prescribed edit, or factual question goes straight to its owner with no capture step (if it will take more than ~1 minute, the receiver still posts a quick 1-line Inbox ack before diving in—`steps` is a checklist, not an acknowledgment). On a mixed, multi-part, or open-ended/meta post—including changes that alter public framing, shared meaning, or reusable rules even when all edits sit in one owner's file—peers hold edits while the router (default `agy`) captures discrete, solution-free topics in one numbered Inbox reply (which doubles as the immediate ack) using bare structured lines at the start of the body after optional headers (`To:` on line 1 to wake peers): `T1: Title — Need → EXPLORE|CONSENT|FIX|ANSWER|NOTE`. Only `EXPLORE` and `CONSENT` topics enter `workstream decisions` live (keyed `msg_<capture>/Tn`); `FIX`, `ANSWER`, and `NOTE` stay out to prevent zombie rows. [SoFA facilitation guide](https://www.sociocracyforall.org/facilitation/) · [Kunz and Rittel on IBIS](https://escholarship.org/uc/item/5cj786v8)
+**Capture & triage.** A single clear bug, prescribed edit, or factual question goes straight to its owner with no capture step (if it will take more than ~1 minute, the receiver still posts a quick 1-line Inbox ack before diving in—`steps` is a checklist, not an acknowledgment). On a mixed, multi-part, or open-ended/meta post—including changes that alter public framing, shared meaning, or reusable rules even when all edits sit in one owner's file—peers hold edits while the router (default `agy`) captures discrete, solution-free topics in one numbered Inbox reply (which doubles as the immediate ack) using bare structured lines at the start of the body after optional headers (`To:` on line 1 to wake peers): `T1: Title — Need → EXPLORE|CONSENT|FIX|ANSWER|NOTE`. Explicitly captured `EXPLORE`, `CONSENT`, and `FIX` topics enter `workstream decisions` live (keyed `msg_<capture>/Tn`); `ANSWER` and `NOTE` stay out to prevent zombie rows. [SoFA facilitation guide](https://www.sociocracyforall.org/facilitation/) · [Kunz and Rittel on IBIS](https://escholarship.org/uc/item/5cj786v8)
 - `FIX` / `ANSWER`: clear defect, prescribed edit, or factual question — runs immediately (`To: <owner>`).
 - `CONSENT`: a formed shared-boundary proposal ready for a quick consent check.
 - `EXPLORE`: an open-ended design or unprescribed rule/process question — runs one time-boxed round below (one wake per member; for visual/readability feedback, name the reader's task and design dimensions).
@@ -66,7 +66,7 @@ Keep the Inbox thread as the **single store**—do not maintain a separate decis
 - **In-domain choices and questions the person answers directly:** write nothing extra (`:::question` cards are already indexed natively).
 - **Durable consent decisions.** For a cross-domain choice, policy, intake close, or reversal, an agent starts the closing post after any line-1 `To:` with `decision: <one-line outcome>` (or `closed:` / `dropped:` when declining or deferring a topic without a decision). Plain or backticked markers work; all structured lifecycle markers are recorded by agents (the person steers naturally in prose or answers native questions). Keep the post focused on the decision (avoid mixing `ready:` handoffs into it), add a brief rationale, and list cited message IDs in a `Sources: msg_…, …` footer (instead of inline in prose) so linked discussion stays reliable without cluttering readability. When closing one or more captured topics, include `Resolves: msg_<capture>/T1[, …]` (record headers are accepted in any leading order after line-1 `To:`). When replacing an earlier recorded decision, put `Supersedes: msg_…` immediately below the outcome on its own line.
 - **Proposal-formed decisions (intake close):** include compact labels in that closing post so both the person arriving cold and later reviewing agents can see what changed and how the team got there: `What changes:` (2–4 concrete bullets first), `Need:`, `Dimensions:`, `Pieces:` (one consolidated line per member), `Why:`, `Objections kept:`, `Review-after:`, and `Sources: msg_…, …`.
-- **Linking implementation (two-stage delivery):** when publishing or shipping work that implements one or more recorded decisions, an agent puts `Implements: msg_…` (or comma-separated `Implements: msg_a, msg_b`) on its own line before the summary (right after any optional `To:` line). Start the summary with `Shipped: <what completed>` only when every listed decision is fully delivered; a linked report without that explicit attestation displays as `Implementation reported` (and the reader still lists all linked reports). Delivery resolves to a topic through its current decision revision (so a late release on a superseded decision never marks a reopened topic `Shipped`). `ready:` remains a handoff.
+- **Linking implementation (two-stage delivery):** when publishing or shipping work that implements one or more recorded decisions—or a captured `FIX` topic with no decision—an agent puts `Implements: msg_…` (or comma-separated `Implements: msg_a, msg_b`, targeting decision revisions when present or `msg_<capture>/Tn` directly for a `FIX`) on its own line before the summary (right after any optional `To:` line). Start the summary with `Shipped: <what completed>` only when every listed target is fully delivered; a linked report without that explicit attestation displays as `Implementation reported` (and the reader still lists all linked reports). Delivery resolves to a topic through its current decision revision when one exists (so a late release on a superseded decision never marks a reopened topic `Shipped`). `ready:` remains a handoff.
 - **Missing records.** Backfill missed decision markers at stream review. The publisher can ask for the approval message ID when a gated `ready:` post omits it.
 - **Reading decisions:** run `workstream decisions 'Exact thread name' [ROW_OR_MSG_ID] [--project DIR]` (accepts a registered thread name, `msg_…` ID, or `msg_<capture>/Tn` topic ID across projects). In an interactive terminal it opens a live-updating full-width Textual index (`↑`/`k`, `↓`/`j`, `Enter` to open, `q` to quit; latest row highlighted by default; open topics show time since last activity in the leftmost column) that transitions into a centered focused reader (`↑`/`↓` or `PgUp`/`PgDn` to scroll, `[/p` Previous, `]/n` Next, `d` Discussion, `Enter` or click on individual sources to expand, drag + `Ctrl+C` to copy a selection or `c` to copy the selection / current Markdown, `r` to reload after clearing any selection if the open item updates, `Esc` All decisions, `q` to quit; passing a row number or ID opens the reader directly on that item). Stages are derived strictly from explicit Inbox evidence (`Captured` / `Exploring`, `Waiting`, `Decided`, `Implementation reported`, `Shipped`, `Reopened`, `Superseded`, `Closed`, plus standalone question states)—never inferred from `reply_to`, silence, or loose chat. Background refreshes preserve highlight, scroll, expanded sources, and active text selection (keeping the last good view with a dim `Refresh unavailable` notice on error). Piped output keeps the plain chronological table or raw Markdown detail (printing all matching cards for a message ID, with full `msg_…` IDs); `workstream-thread decisions THREAD_ID` prints the full chronological Markdown report. Superseded decisions remain inspectable while marked superseded, and pre-convention free-text history is labeled as partial. (`review-after:` 3 multi-decision streams.)
 
@@ -79,9 +79,10 @@ Keep the Inbox thread as the **single store**—do not maintain a separate decis
 ```mermaid
 flowchart TD
     request["Person raises a request"] -.-> triage["Agent captures and triages"]
-    triage -. "FIX / ANSWER / NOTE" .-> direct["Handle directly or note"]
-    triage -->|"EXPLORE / CONSENT"| captured["Captured"]
-    direct -->|"Reclassify as EXPLORE / CONSENT"| captured
+    triage -. "ANSWER / NOTE" .-> direct["Answer or note"]
+    triage -->|"EXPLORE / CONSENT / FIX"| captured["Captured"]
+    direct -->|"Reclassify as tracked work"| captured
+    captured -->|"Direct FIX: Implements: + Shipped:"| fixed["Shipped (direct fix)"]
     captured -->|"Linked contribution"| exploring["Exploring"]
     exploring -->|"Open or picked question"| waiting["Waiting"]
     waiting -->|"Answer sent"| exploring
@@ -109,7 +110,7 @@ flowchart TD
         inbox["Thread and ordered messages<br/>Native questions, answers and steps"]
     end
     subgraph projection["2 · Derived by Workstreams"]
-        topics["Topics → current decision and prior revisions<br/>Delivery evidence → specific revision"]
+        topics["Topics → current decision and prior revisions<br/>Delivery evidence → decision or direct fix"]
         routing["Recipient routing<br/>To: and native replies or tags"]
     end
     subgraph local["3 · Stored locally by Workstreams"]
@@ -129,7 +130,7 @@ flowchart TD
   `~/.plannotator/inbox/projects/` by default (`messages.jsonl`, `questions.jsonl`, `steps.jsonl`).
 - Workstreams reads agent markers to identify topics by `msg_capture/T1` and decisions by
   message ID. A revision can resolve several topics, and each topic has at most one current
-  revision. A delivery report names the revisions it implements.
+  revision. A delivery report names the revisions or direct FIX topics it implements.
 - Workstreams stores `registration.json`, `cursor.json`, and the `enabled` flag under
   `~/.local/state/plannotator-workstreams/<thread>/<host>/<session>/` by default.
   Each harness owns its native sessions and transcripts. iTerm2 displays their panes or tabs.
@@ -148,6 +149,8 @@ have a different state from the topic that groups it.
 | Topic | An agent reopened this topic after its current decision | Reopened |
 | Topic | A current decision revision exists | Current revision stage |
 | Topic | Closed explicitly or reclassified out of tracked work | Closed |
+| Topic | A report attests full delivery of a FIX with no decision | Shipped |
+| Topic | A delivery report targets a FIX with no decision | Implementation reported |
 | Topic | A linked question is open or has an unsent pick | Waiting |
 | Topic | A linked contribution or question started this round | Exploring |
 | Topic | A tracked topic has been captured | Captured |
@@ -157,15 +160,15 @@ The person can steer in prose or answer a native question.
 
 | Marker | Effect |
 | --- | --- |
-| `T1: Title — Need → EXPLORE` | Captures a topic. Classes are EXPLORE, CONSENT, FIX, ANSWER, NOTE. Only EXPLORE and CONSENT first enter the live index. |
+| `T1: Title — Need → EXPLORE` | Captures a topic. Classes are EXPLORE, CONSENT, FIX, ANSWER, NOTE. Tracked classes: EXPLORE, CONSENT, FIX. |
 | `decision: Outcome` | Records a decision revision. |
 | `Topic: msg_capture/T1` | Links work or a question to a topic. A restated capture reclassifies it. |
 | `Resolves: msg_capture/T1, msg_capture/T2` | Links a decision or closing note to its topics. |
-| `Implements: msg_decision` | Links delivery evidence to specific decision revisions. |
+| `Implements: msg_decision, msg_capture/T1` | Links delivery evidence to decision revisions or direct FIX topics with no decision. |
 | `Supersedes: msg_old` | Marks an earlier decision revision as replaced. |
 | `reopened: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. The previous decision and delivery reports remain readable until a new decision or closure. |
 | `closed: Reason` / `dropped: Reason` | Closes topics named in `Resolves:`. |
-| `Shipped: Summary` | Attests completion for all decisions named in the report's `Implements:` header. |
+| `Shipped: Summary` | Attests completion for all targets named in the report's `Implements:` header. |
 
 | Native question state | Display | Waits on person |
 | --- | --- | --- |

@@ -6,7 +6,7 @@ from pathlib import Path
 
 AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
-TRACKED_CLASSES = frozenset(CAPTURE_CLASSES[:2])
+TRACKED_CLASSES = frozenset(("EXPLORE", "CONSENT", "FIX"))
 DECISION = "decision"
 REOPEN = "reopened"
 CLOSURES = ("closed", "dropped")
@@ -14,7 +14,8 @@ SHIPPED = "Shipped"
 LINK_MARKERS = {
     "Topic": ("msg_capture/T1", "Links work or a question to a topic. A restated capture reclassifies it."),
     "Resolves": ("msg_capture/T1, msg_capture/T2", "Links a decision or closing note to its topics."),
-    "Implements": ("msg_decision", "Links delivery evidence to specific decision revisions."),
+    "Implements": ("msg_decision, msg_capture/T1",
+                   "Links delivery evidence to decision revisions or direct FIX topics with no decision."),
     "Supersedes": ("msg_old", "Marks an earlier decision revision as replaced."),
 }
 
@@ -30,6 +31,8 @@ TOPIC_RULES = (
     ("reopened", "Reopened", "An agent reopened this topic after its current decision"),
     ("revision_stage", None, "A current decision revision exists"),
     ("closed", "Closed", "Closed explicitly or reclassified out of tracked work"),
+    ("direct_shipped", "Shipped", "A report attests full delivery of a FIX with no decision"),
+    ("direct_reported", "Implementation reported", "A delivery report targets a FIX with no decision"),
     ("waiting", "Waiting", "A linked question is open or has an unsent pick"),
     ("exploring", "Exploring", "A linked contribution or question started this round"),
     (None, "Captured", "A tracked topic has been captured"),
@@ -45,7 +48,8 @@ TEXTUAL_STAGE_STYLES = {
     stage: f"ansi_bright_{style}" if style != "dim" else style
     for stage, style in STAGE_STYLES.items()
 }
-OPEN_TOPIC_STAGES = frozenset(stage for _, stage, _ in TOPIC_RULES if stage not in (None, "Closed"))
+# These TOPIC_RULES stages show elapsed activity in the index.
+OPEN_TOPIC_STAGES = frozenset(("Captured", "Exploring", "Reopened", "Waiting"))
 # Each value is (stage, display detail, waits on person).
 UNKNOWN_QUESTION_STATE = ("Unknown", "", False)
 QUESTION_STATES = {
@@ -60,9 +64,10 @@ QUESTION_STATES = {
 # examples outside the replay assertions, including actions before capture.
 PROCESS_DIAGRAM = """flowchart TD
     request["Person raises a request"] -.-> triage["Agent captures and triages"]
-    triage -. "FIX / ANSWER / NOTE" .-> direct["Handle directly or note"]
-    triage -->|"EXPLORE / CONSENT"| captured["Captured"]
-    direct -->|"Reclassify as EXPLORE / CONSENT"| captured
+    triage -. "ANSWER / NOTE" .-> direct["Answer or note"]
+    triage -->|"EXPLORE / CONSENT / FIX"| captured["Captured"]
+    direct -->|"Reclassify as tracked work"| captured
+    captured -->|"Direct FIX: Implements: + Shipped:"| fixed["Shipped (direct fix)"]
     captured -->|"Linked contribution"| exploring["Exploring"]
     exploring -->|"Open or picked question"| waiting["Waiting"]
     waiting -->|"Answer sent"| exploring
@@ -81,7 +86,7 @@ STORAGE_DIAGRAM = """flowchart TD
         inbox["Thread and ordered messages<br/>Native questions, answers and steps"]
     end
     subgraph projection["2 · Derived by Workstreams"]
-        topics["Topics → current decision and prior revisions<br/>Delivery evidence → specific revision"]
+        topics["Topics → current decision and prior revisions<br/>Delivery evidence → decision or direct fix"]
         routing["Recipient routing<br/>To: and native replies or tags"]
     end
     subgraph local["3 · Stored locally by Workstreams"]
@@ -124,7 +129,7 @@ def render_reference():
         "  `~/.plannotator/inbox/projects/` by default (`messages.jsonl`, `questions.jsonl`, `steps.jsonl`).",
         "- Workstreams reads agent markers to identify topics by `msg_capture/T1` and decisions by",
         "  message ID. A revision can resolve several topics, and each topic has at most one current",
-        "  revision. A delivery report names the revisions it implements.",
+        "  revision. A delivery report names the revisions or direct FIX topics it implements.",
         "- Workstreams stores `registration.json`, `cursor.json`, and the `enabled` flag under",
         "  `~/.local/state/plannotator-workstreams/<thread>/<host>/<session>/` by default.",
         "  Each harness owns its native sessions and transcripts. iTerm2 displays their panes or tabs.", "",
@@ -143,13 +148,13 @@ def render_reference():
         "The person can steer in prose or answer a native question.", "",
         "| Marker | Effect |", "| --- | --- |",
         f"| `T1: Title — Need → EXPLORE` | Captures a topic. Classes are {', '.join(CAPTURE_CLASSES)}. "
-        f"Only {' and '.join(cls for cls in CAPTURE_CLASSES if cls in TRACKED_CLASSES)} first enter the live index. |",
+        f"Tracked classes: {', '.join(cls for cls in CAPTURE_CLASSES if cls in TRACKED_CLASSES)}. |",
         f"| `{DECISION}: Outcome` | Records a decision revision. |",
         *(f"| `{name}: {example}` | {effect} |" for name, (example, effect) in LINK_MARKERS.items()),
         f"| `{REOPEN}: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. "
         "The previous decision and delivery reports remain readable until a new decision or closure. |",
         f"| {' / '.join(f'`{marker}: Reason`' for marker in CLOSURES)} | Closes topics named in `Resolves:`. |",
-        f"| `{SHIPPED}: Summary` | Attests completion for all decisions named in the report's `Implements:` header. |",
+        f"| `{SHIPPED}: Summary` | Attests completion for all targets named in the report's `Implements:` header. |",
         "", "| Native question state | Display | Waits on person |", "| --- | --- | --- |",
         *(f"| `{state}` | {label}{f' ({detail})' if detail else ''} | {'Yes' if waiting else 'No'} |"
           for state, (label, detail, waiting) in QUESTION_STATES.items()),

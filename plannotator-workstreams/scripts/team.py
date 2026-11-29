@@ -368,6 +368,9 @@ def decision_entries(thread):
                     topic = matching[0]
                     reclassified.add(topic.key)
                     was_tracked = topic.process in model.TRACKED_CLASSES
+                    if process != "FIX":
+                        reports.pop(topic.key, None)
+                        shipped.discard(topic.key)
                     topic.title, topic.need, topic.process = title, need, process
                     topic.visible |= tracked
                     if tracked != was_tracked:
@@ -395,6 +398,8 @@ def decision_entries(thread):
                 topic.activity = max(topic.activity, date)
                 topic.sources[mid] = message
                 topic.reopening = ""
+                reports.pop(key, None)
+                shipped.discard(key)
                 if outcome:
                     topic.revision, topic.closure = mid, ""
                     topic.revisions.append(mid)
@@ -411,10 +416,12 @@ def decision_entries(thread):
                     topic.sources[mid] = message
 
         if details:
-            for target in set(headers.get("implements", ())) & decisions.keys():
-                reports.setdefault(target, []).append((message, details))
-                if SHIPPED_SUMMARY.match(details):
-                    shipped.add(target)
+            for target in dict.fromkeys(headers.get("implements", ())):
+                topic = topics.get(target)
+                if target in decisions or (topic and topic.process == "FIX" and not topic.revision and not topic.closure):
+                    reports.setdefault(target, []).append((message, details))
+                    if SHIPPED_SUMMARY.match(details):
+                        shipped.add(target)
 
         for topic in scoped:
             topic.activity = max(topic.activity, date)
@@ -459,6 +466,7 @@ def decision_entries(thread):
             stage = model.project_stage(
                 model.TOPIC_RULES, reopened=bool(topic.reopening), revision_stage=decision.stage if decision else "",
                 closed=bool(topic.closure) or topic.process not in model.TRACKED_CLASSES,
+                direct_shipped=topic.key in shipped, direct_reported=topic.key in reports,
                 waiting=any(model.QUESTION_STATES.get(card.question["state"], model.UNKNOWN_QUESTION_STATE)[2]
                             for card in topic.questions),
                 exploring=topic.exploring,
@@ -467,7 +475,7 @@ def decision_entries(thread):
                 capture_id, capture["created_at"], capture["author"].get("name") or "agent",
                 topic.title, stage, decision.details if decision else topic.closure,
                 outcome=decision.title if decision else "", replaced_by=decision.replaced_by if decision else "",
-                deliveries=decision.deliveries if decision else (), topic=topic,
+                deliveries=decision.deliveries if decision else tuple(reports.get(topic.key, ())), topic=topic,
             ))
         elif entry.message_id not in absorbed or entry.question_key:
             entries.append(entry if entry.question_key else decisions[entry.message_id])
@@ -502,6 +510,10 @@ def render_decisions(thread, entries):
             if entry.topic.revision:
                 label = "Previous decision" if entry.topic.reopening else "Decision"
                 lines.extend((f"**{label}**  {entry.outcome} · `{entry.topic.revision}`", ""))
+            elif entry.deliveries:
+                lines.extend(("**Implementation**", ""))
+                for _, report in entry.deliveries:
+                    lines.extend((report, ""))
         if entry.details:
             lines.extend((entry.details, ""))
         if entry.status == "Answered" and entry.question and entry.question.get("sent_reply_id"):

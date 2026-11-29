@@ -47,6 +47,7 @@ class WorkstreamModelTest(unittest.TestCase):
         ):
             revision_stage, closed, waiting, exploring = facts
             actual = model.project_stage(model.TOPIC_RULES, reopened=False, revision_stage=revision_stage,
+                                         direct_shipped=False, direct_reported=False,
                                          closed=closed, waiting=waiting, exploring=exploring)
             self.assertEqual(actual, expected)
 
@@ -143,3 +144,40 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertEqual(revised.deliveries, ())
         add("msg_end", f"Resolves: {target}\nclosed: Close after the second decision.")
         self.assertEqual(topic().stage, "Closed")
+
+    def test_direct_fix_requires_linked_delivery_and_yields_to_a_decision(self):
+        thread = {"thread_id": "msg_request", "messages": []}
+        messages = thread["messages"]
+
+        def post(mid, body, kind="agent"):
+            messages.append({"id": mid, "created_at": f"2026-01-01T12:{len(messages):02}:00Z",
+                             "author": {"kind": kind}, "body": body})
+
+        post("msg_request", "Fix the serialization format.", kind="person")
+        post("msg_capture", "To: agy, claude\n\nT1: Fix serialization — Preserve exact values → FIX\n"
+                            "T2: Explain the output — Help the reader inspect it → ANSWER")
+        post("msg_unstructured", "Shipped locally, with tests.")
+        (entry,) = team.decision_entries(thread)
+        self.assertEqual((entry.topic.key, entry.stage), ("msg_capture/T1", "Captured"))
+        post("msg_partial", "Implements: msg_capture/T1\n\nThe implementation awaits review.")
+        self.assertEqual(team.decision_entries(thread)[0].stage, "Implementation reported")
+        post("msg_delivery", "To: agy\nImplements: msg_capture/T1, msg_capture/T2\n"
+                             "Shipped: Committed the serialization fix locally.")
+        (entry,) = team.decision_entries(thread)
+        self.assertEqual(entry.stage, "Shipped")
+        self.assertFalse(entry.topic.revision)
+        self.assertEqual([report["id"] for report, _ in entry.deliveries], ["msg_partial", "msg_delivery"])
+        self.assertIn("Committed the serialization fix", team.render_decisions(thread, [entry]))
+        direct = team.decision_entries({**thread, "messages": [*messages[:3], messages[-1]]})
+        self.assertEqual(direct[0].stage, "Shipped")
+        reclassified = {**messages[-1], "id": "msg_reclassified",
+                        "body": "Topic: msg_capture/T1\nT1: Review serialization — Choose a format → EXPLORE"}
+        (entry,) = team.decision_entries({**thread, "messages": [*messages, reclassified]})
+        self.assertEqual((entry.stage, entry.deliveries), ("Captured", ()))
+        post("msg_decision", "Resolves: msg_capture/T1\ndecision: Adopt a different format")
+        post("msg_late", "Implements: msg_capture/T1\nShipped: Finished the original fix.")
+        (entry,) = team.decision_entries(thread)
+        self.assertEqual(entry.stage, "Decided")
+        self.assertEqual(entry.deliveries, ())
+        post("msg_followup", "Implements: msg_decision\nShipped: Delivered the new format.")
+        self.assertEqual(team.decision_entries(thread)[0].stage, "Shipped")

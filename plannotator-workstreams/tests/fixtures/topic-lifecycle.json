@@ -18,7 +18,7 @@
         "kind": "agent",
         "name": "Facilitator"
       },
-      "body": "To: codex, claude\n\nT1: Keep decision history — Give the reader the rationale → EXPLORE\nT2: Fix unread indicator - Explain changing delivery state -> FIX",
+      "body": "To: codex, claude\n\nT1: Keep decision history — Give the reader the rationale → EXPLORE\nT2: Fix unread indicator - Explain changing delivery state -> NOTE",
       "reply_to": "msg_trigger"
     },
     {
