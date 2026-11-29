@@ -77,9 +77,11 @@ workstream resume 'My task thread'
 
 You can list, pause, or resume workstreams from any directory. If names collide, pass the thread ID or add `--project DIR`. Add `--dry-run` to preview a launch, pause, or resume.
 
+**What pausing does.** `workstream pause` turns off Inbox wake notifications for the selected agent and saves its place in the thread. `workstream list` marks the agent as `(paused)`. The agent keeps running in its iTerm2 pane, so you can let it finish and quit it when ready. After the session closes, `workstream resume` reopens it and prompts the agent to rejoin the thread and catch up.
+
 **Working directories.** Start new sessions in the same project directory by default. Work can span repositories or git worktrees as the task evolves. `workstream resume` reopens each session in its saved directory, and `STATE.md` records who owns which checkout.
 
-**What `workstream` configures automatically.** Every launch disables permission prompts with each host's bypass flag and labels panes `Thread (host)` (passing `--name` to Claude). Fresh sessions start at medium effort—with Claude on the `sonnet` alias—so top-level coordinators stay responsive and delegate heavy work to subagents. Resumed sessions keep any model or effort you changed in the TUI, and paused hosts receive a catch-up prompt when resumed.
+**What `workstream` configures automatically.** Every launch disables permission prompts with each host's bypass flag and labels panes `Thread (host)` (passing `--name` to Claude). Fresh sessions start at medium effort—with Claude on the `sonnet` alias—so top-level coordinators stay responsive and delegate heavy work to subagents. Resumed sessions keep any model or effort you changed in the TUI.
 
 ---
 
