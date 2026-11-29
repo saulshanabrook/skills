@@ -319,8 +319,13 @@ class WorkspaceTest(unittest.TestCase):
             post("msg_unrelated", self.thread, person, "Another task"),
             post("msg_evidence", self.thread, agent, "Earlier evidence\n\n# Source heading\n\n```md\n# Keep this code\n```"),
             post("msg_request", self.thread, person, "Find the need"),
-            post("msg_approach1", "msg_request", agent, "First approach"),
+            post("msg_approach1", "msg_request", agent, "To: codex\n\nFirst approach"),
             post("msg_approach2", "msg_request", agent, "Second approach"),
+            post("msg_feedback", "msg_approach1", person,
+                 "# Feedback on your messages\n\nThe following feedback is on the text of your messages in this thread, "
+                 "one section per message.\n\n## Feedback on your message from 8:00 PM (msg_approach1)\n\n"
+                 "I've reviewed this message and have 1 piece of feedback:\n\n### 1. Feedback on: First approach\n"
+                 "> Keep the source available."),
             post("msg_close", "msg_approach1", agent, "decision: Use the first approach\nWhy: Evidence (`msg_evidence`).\n\n"
                  "Keep (msg_unknown) and `copy (msg_evidence)`.\n\n```md\nKeep (msg_evidence)\n```"),
             post("msg_later", "msg_request", person, "Implements: msg_close\nPerson paste"),
@@ -346,7 +351,13 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("Why: Evidence.", body)
         self.assertIn("Keep (msg_unknown) and `copy (msg_evidence)`", body)
         self.assertIn("```md\nKeep (msg_evidence)\n```", body)
-        self.assertIn("`msg_evidence`", discussion)
+        self.assertTrue(any(mid == "msg_evidence" for _, _, mid in discussion))
+        sources_by_id = {mid: content for _, content, mid in discussion}
+        self.assertEqual(sources_by_id["msg_approach1"], "First approach")
+        feedback = sources_by_id["msg_feedback"]
+        self.assertNotIn("Feedback on your message", feedback)
+        self.assertIn("First approach", feedback)
+        self.assertIn("> Keep the source available.", feedback)
         self.assertEqual(sources, [("Implementation report", "msg_release")])
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):

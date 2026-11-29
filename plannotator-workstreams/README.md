@@ -88,7 +88,7 @@ You can list, inspect decisions, pause, or resume workstreams from any directory
 
 ### Reviewing decisions
 
-`workstream decisions` lists Inbox question cards and closing `decision:` posts in chronological order. In a terminal it opens an interactive split view; piping shows a plain chronological table (the outcome when available, or the question while open). This example pipes the table for `My task thread`.
+`workstream decisions` lists Inbox question cards and closing `decision:` posts in chronological order. In a terminal it opens an interactive index with a dedicated reader for each decision. Piping shows a plain chronological table (the outcome when available, or the question while open). This example pipes the table for `My task thread`.
 
 ```text
 $ workstream decisions 'My task thread' | cat
@@ -125,7 +125,7 @@ Render the table with Rich inside `workstream` so the watcher hook can stay on s
 ```
 
 - **How it works.** The text after `decision:` becomes the list outcome and the detail title, `What changes:` summarizes the agreed changes, and `Supersedes: msg_…` immediately below the outcome marks an earlier decision superseded. Publisher updates with `Implements: msg_…` appear as an **Implementation** block right below the decision. Open a `decision:` row to see its changes, implementation, rationale, and expandable linked discussion (cited messages and traced Inbox replies). Open a `:::question` row to see its context, options with the answer marked, recommendation rationale, any note, and the row number of any linked closing decision.
-- **Interactive TUI and piped output.** In a terminal, `workstream decisions 'My task thread'` opens an interactive Textual split view (selecting the latest row by default): use `↑`/`↓` or `j`/`k` to choose a row, `Tab` to move focus between the list and details, `Enter` or click on the discussion header to expand it, and `q` to quit (pass a row number or message ID to preselect the row or first matching card). When piped, `workstream decisions` emits plain text tables or full Markdown with message IDs (all matching cards for a message ID). Use `workstream-thread decisions THREAD_ID` for the full chronological Markdown report.
+- **Interactive TUI and piped output.** In a terminal, `workstream decisions 'My task thread'` opens a full-width Textual index (latest row selected by default): use `↑`/`k` and `↓`/`j` to move, `Enter` to open a centered focused reader, `[/p` and `]/n` for Previous/Next, `d` to jump to Discussion (and `Enter` or click on individual sources to expand), `Esc` to return to All decisions without losing your place, and `q` to quit (pass a row number or message ID to open the reader directly on that item). When piped, `workstream decisions` emits plain text tables or full Markdown with message IDs (all matching cards for a message ID). Use `workstream-thread decisions THREAD_ID` for the full chronological Markdown report.
 
 ---
 

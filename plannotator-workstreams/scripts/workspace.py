@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from textwrap import shorten
 from uuid import UUID
 
 from rich.console import Console
@@ -309,6 +310,13 @@ FEEDBACK_ENVELOPE = re.compile(
     r"\A# Feedback on your messages\n\nThe following feedback is on the text of your messages in this thread,"
     r"[^\n]*\n\n(?=## Feedback on your message from )"
 )
+FEEDBACK_PREAMBLE = re.compile(
+    r"^## Feedback on your message from [^\n]*\n+I've reviewed this message and have [^\n]*:\n+",
+    re.MULTILINE,
+)
+FEEDBACK_QUOTE = re.compile(r"(?m)^### \d+\. Feedback on:[ \t]*(.*)$")
+CHANGES_HEADING = re.compile(r"\A(?:- )?(?:\*\*What changes:\*\*|What changes:)[ \t]*", re.IGNORECASE)
+RATIONALE_START = re.compile(r"(?m)^(?=(?:- )?(?:\*\*)?(?:Need|Dimensions|Pieces|Why|Objections kept|Review-after):)")
 
 
 def implementation_reports(thread, entries):
@@ -355,6 +363,18 @@ def reading_markdown(body, *, linked_ids=(), quoted=False):
     return "".join(lines)
 
 
+def discussion_markdown(source, *, human):
+    body = source["body"]
+    if human:
+        if source["author"]["kind"] == "agent":
+            body = team.message_content(body)
+        elif FEEDBACK_ENVELOPE.match(body):
+            body = FEEDBACK_ENVELOPE.sub("", body)
+            body = FEEDBACK_PREAMBLE.sub("", body)
+            body = FEEDBACK_QUOTE.sub(lambda match: "**Selected text**\n\n" + match[1].strip(), body)
+    return reading_markdown(body, quoted=True)
+
+
 def decision_detail_sections(thread, entries, selected, reports, *, human):
     by_id = {message["id"]: message for message in thread["messages"]}
     for entry in selected:
@@ -397,8 +417,17 @@ def decision_detail_sections(thread, entries, selected, reports, *, human):
             details = details.removeprefix(entry.outcome).lstrip()
         discussion = [] if entry.question_key else decision_discussion(thread, entry)
         linked_ids = {source["id"] for source in discussion}
+        if human:
+            details = reading_markdown(details, linked_ids=linked_ids)
+            if not entry.question_key and (heading := CHANGES_HEADING.match(details)):
+                changes, *rest = RATIONALE_START.split(details[heading.end():].lstrip(), maxsplit=1)
+                if changes.strip():
+                    # The numbered list under an Inbox heading is indented under the original bullet.
+                    changes = re.sub(r"(?m)^ {2}(?=\d+\. |- )", "", changes)
+                    sections.extend(("## What changes", changes.strip()))
+                details = rest[0] if rest else ""
         if not entry.question_key:
-            sections.append("**Implementation**")
+            sections.append("## Implementation" if human else "**Implementation**")
             deliveries = reports.get(entry.message_id, ())
             if not deliveries:
                 sections.append("No implementation report linked.")
@@ -407,16 +436,24 @@ def decision_detail_sections(thread, entries, selected, reports, *, human):
                 sections.extend((f"Reported by {author}", reading_markdown(report, quoted=True)))
                 sources.append(("Implementation report", source["id"]))
         if details:
-            sections.append(reading_markdown(details, linked_ids=linked_ids) if human else details)
+            if human and not entry.question_key:
+                sections.append("## Rationale")
+            sections.append(details)
         discussion_sections = []
         for source in discussion:
             author = source["author"].get("name") or source["author"]["kind"].capitalize()
-            body = source["body"]
-            if human and source["author"]["kind"] == "person":
-                body = FEEDBACK_ENVELOPE.sub("", body)
-            label = f"### {author} · `{source['id']}`"
-            discussion_sections.extend((label, reading_markdown(body, quoted=True)))
-        yield entry, "\n\n".join(sections), "\n\n".join(discussion_sections), sources
+            body = discussion_markdown(source, human=human)
+            if human:
+                time = datetime.fromisoformat(source["created_at"].replace("Z", "+00:00")).astimezone()
+                preview = next((line.strip(" #*->`\t") for line in body.splitlines()
+                                if line.strip(" #*->`\t") not in ("", "Selected text")), "")
+                label = f"{author} · {time:%H:%M}"
+                if preview:
+                    label += f" · {shorten(preview, 48, placeholder='…')}"
+            else:
+                label = f"### {author} · `{source['id']}`"
+            discussion_sections.append((label, body, source["id"]))
+        yield entry, "\n\n".join(sections), discussion_sections, sources
 
 
 def print_decision_detail(thread, entries, selected):
@@ -430,19 +467,22 @@ def print_decision_detail(thread, entries, selected):
             print()
         footer = "\n\n".join(f"{label} `{mid}`" for label, mid in sources)
         if discussion:
-            body = f"{body}\n\n## Linked discussion\n\n{discussion}"
+            transcript = "\n\n".join(f"{label}\n\n{content}" for label, content, _ in discussion)
+            body = f"{body}\n\n## Linked discussion\n\n{transcript}"
         print(f"# {title}\n\n{entry.status} · {metadata} · `{entry.message_id}`\n\n{body}\n\n{footer}".rstrip())
 
 
-def browse_decisions(thread, entries, initial):
+def browse_decisions(thread, entries, initial, *, open_reader=False):
     try:
         from decision_browser import DecisionBrowser
+        from textual.content import Content
     except ModuleNotFoundError as exc:
         if exc.name != "textual":
             raise
         raise ValueError("Update the Workstreams tool installation with uv tool install -e to load Textual.") from exc
 
     reports = implementation_reports(thread, entries)
+    status_styles = dict(DECISION_STATUS_STYLES, Answered="ansi_bright_green")
 
     def read_detail(index):
         (entry, body, discussion, sources), = decision_detail_sections(
@@ -450,12 +490,24 @@ def browse_decisions(thread, entries, initial):
         )
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
-        color = DECISION_STATUS_STYLES.get(entry.status.split(" (")[0], "")
+        color = status_styles.get(entry.status.split(" (")[0], "")
         ids = [("Source", entry.message_id), *sources]
-        return entry.status, metadata, color, body, discussion, "\n".join(f"{label} {mid}" for label, mid in ids)
+        return (decision_label(entry), entry.status, metadata, color, body, discussion,
+                "\n".join(f"{label} {mid}" for label, mid in ids))
+
+    index_rows = []
+    for entry in entries:
+        timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
+        status = entry.status.split(" (")[0]
+        label = decision_label(entry)
+        if entry.question_key and entry.outcome and entry.outcome != entry.title and len(label.split()) <= 3:
+            question = entry.title.replace("`", "")
+            label += f" — {question}"
+        index_rows.append(Content.assemble((f"{timestamp:%m-%d %H:%M}  ", "dim"),
+                                           (f"{status:<10}  ", status_styles.get(status, "")), label))
 
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
-    DecisionBrowser(title, [decision_label(entry) for entry in entries], read_detail, initial).run()
+    DecisionBrowser(title, index_rows, read_detail, initial, open_reader=open_reader).run()
 
 
 def main():
@@ -508,7 +560,7 @@ def main():
             if not selected:
                 raise ValueError(f"No decision record matches {args.item!r}. Run workstream decisions THREAD to see the rows.")
             if sys.stdin.isatty() and sys.stdout.isatty():
-                browse_decisions(record, entries, entries.index(selected[0]))
+                browse_decisions(record, entries, entries.index(selected[0]), open_reader=True)
             else:
                 print_decision_detail(record, entries, selected)
             return

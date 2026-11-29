@@ -1,89 +1,184 @@
 """Interactive, read-only view of a Workstreams decision snapshot."""
 
-from rich.text import Text
+from rich.markup import escape
 from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import Collapsible, Footer, Markdown, OptionList, Static
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
+from textual.screen import Screen
+from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, Static
+
+
+class DecisionIndex(OptionList):
+    BINDINGS = [
+        Binding("down,j", "cursor_down", "Down", key_display="↓/j"),
+        Binding("up,k", "cursor_up", "Up", key_display="↑/k"),
+        Binding("enter", "select", "Open"),
+    ]
+
+
+class IndexScreen(Screen):
+    def compose(self) -> ComposeResult:
+        yield Static(self.app.thread_title, classes="thread-title", markup=False)
+        yield Static("Decisions", classes="screen-title", markup=False)
+        yield DecisionIndex(*self.app.index_rows, id="decisions", markup=False)
+        yield Footer()
+
+    def on_mount(self):
+        choices = self.query_one(OptionList)
+        choices.highlighted = self.app.initial
+        choices.focus()
+        self.call_after_refresh(choices.scroll_to_highlight)
+
+    @on(OptionList.OptionSelected, "#decisions")
+    def open_row(self, event):
+        self.app.push_screen(ReaderScreen(event.option_index))
+
+class DiscussionSource(Collapsible):
+    def __init__(self, title, body, message_id):
+        self.source_markdown = body
+        super().__init__(
+            Markdown(classes="source-body"),
+            Static(message_id, classes="muted", markup=False),
+            title=escape(title),
+            classes="discussion-source",
+        )
+
+    @on(Collapsible.Expanded)
+    async def load_source(self):
+        content = self.query_one(Markdown)
+        if content.source != self.source_markdown:
+            await content.update(self.source_markdown)
+
+
+class ReaderScreen(Screen):
+    BINDINGS = [
+        Binding("escape,backspace", "index", "All decisions", key_display="Esc"),
+        Binding("left_square_bracket,p", "previous_decision", "Previous", key_display="[/p"),
+        Binding("right_square_bracket,n", "next_decision", "Next", key_display="]/n"),
+        Binding("d", "discussion", "Discussion"),
+        Binding("j", "scroll_down", "Scroll down", show=False),
+        Binding("k", "scroll_up", "Scroll up", show=False),
+    ]
+
+    def __init__(self, index):
+        super().__init__()
+        self.index = index
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="reader-toolbar"):
+            with Vertical(id="reader-toolbar-content"):
+                yield Static(self.app.thread_title, classes="thread-title", markup=False)
+                with Horizontal(id="reader-actions"):
+                    yield Button("All decisions", id="index", compact=True)
+                    yield Button("Previous", id="previous", compact=True)
+                    yield Button("Next", id="next", compact=True)
+        with VerticalScroll(id="reader-scroll"):
+            yield Vertical(id="reader-card")
+        yield Footer()
+
+    async def on_mount(self):
+        await self.show_decision()
+
+    async def show_decision(self):
+        title, status, metadata, color, body, discussion, sources = self.app.read_detail(self.index)
+        card = self.query_one("#reader-card")
+        await card.remove_children()
+        content = [
+            Static(title, id="outcome", markup=False),
+            Static(Content.assemble((status, color), f" · {metadata} · {self.index + 1} of {len(self.app.index_rows)}"),
+                   classes="muted", markup=False),
+            Markdown(body, id="decision-body"),
+        ]
+        if discussion:
+            content.append(Static(f"Linked discussion · {len(discussion)} sources", classes="section-title", markup=False))
+            content.extend(DiscussionSource(label, detail, mid) for label, detail, mid in discussion)
+        if sources:
+            content.append(Static(sources, id="sources", classes="muted", markup=False))
+        await card.mount(*content)
+        self.query_one("#previous", Button).disabled = self.index == 0
+        self.query_one("#next", Button).disabled = self.index == len(self.app.index_rows) - 1
+        reader = self.query_one(VerticalScroll)
+        reader.focus()
+        self.call_after_refresh(reader.scroll_home, animate=False, immediate=True)
+
+    @on(Button.Pressed, "#index")
+    def action_index(self):
+        choices = self.app.screen_stack[-2].query_one(OptionList)
+        choices.highlighted = self.index
+        self.app.pop_screen()
+        choices.focus()
+        self.app.call_after_refresh(choices.scroll_to_highlight)
+
+    @on(Button.Pressed, "#previous")
+    async def action_previous_decision(self):
+        if self.index > 0:
+            self.index -= 1
+            await self.show_decision()
+
+    @on(Button.Pressed, "#next")
+    async def action_next_decision(self):
+        if self.index < len(self.app.index_rows) - 1:
+            self.index += 1
+            await self.show_decision()
+
+    def action_discussion(self):
+        sections = list(self.query(DiscussionSource))
+        if not sections:
+            return
+        target = next((section for section in sections if section.has_focus_within), sections[0])
+        target.collapsed = not target.collapsed
+        target.scroll_visible(animate=False, top=True)
+
+    def action_scroll_down(self):
+        self.query_one(VerticalScroll).scroll_down(animate=False)
+
+    def action_scroll_up(self):
+        self.query_one(VerticalScroll).scroll_up(animate=False)
 
 
 class DecisionBrowser(App):
     ENABLE_COMMAND_PALETTE = False
-    BINDINGS = [
-        Binding("j", "next_decision", "Next"),
-        Binding("k", "previous_decision", "Previous"),
-        Binding("q", "quit", "Quit"),
-    ]
+    BINDINGS = [Binding("q", "quit", "Quit")]
     CSS = """
-    #workstream { height: auto; padding: 0 1; text-style: bold; }
-    #panes { height: 1fr; }
-    #decisions { width: 1fr; height: 1fr; min-width: 16; max-width: 48; }
-    #detail { width: 2fr; height: 1fr; padding: 0 1; }
+    .thread-title { height: auto; padding: 0 2; color: $text-muted; }
+    .screen-title, .section-title { height: auto; text-style: bold; }
+    .screen-title { padding: 0 2; }
+    #decisions {
+        width: 1fr; height: 1fr; padding: 0 1; border: none;
+        text-wrap: nowrap; text-overflow: ellipsis;
+    }
+    #decisions > .option-list--option-hover { background: transparent; }
+    #reader-toolbar { height: auto; align-horizontal: center; }
+    #reader-toolbar-content { width: 1fr; max-width: 92; height: auto; }
+    #reader-actions { height: auto; padding: 0 2; }
+    #reader-actions Button { margin: 0 1 0 0; min-width: 9; }
+    #reader-scroll { height: 1fr; align-horizontal: center; }
+    #reader-card { width: 1fr; max-width: 92; height: auto; padding: 1 2; }
     #outcome { height: auto; text-style: bold; }
-    #metadata, #sources { height: auto; color: $text-muted; }
-    #decision-body, #discussion { max-width: 96; }
-    #decision-body { margin-top: 1; }
+    .muted { height: auto; color: $text-muted; }
+    #decision-body, #sources, .section-title { margin-top: 1; }
     Markdown { padding: 0; }
+    MarkdownH1, MarkdownH2, MarkdownH3, MarkdownH4, MarkdownH5, MarkdownH6 {
+        text-style: none; color: $text-muted; padding: 0; margin: 1 0 0 0; text-align: left;
+    }
+    MarkdownBlock > .code_inline { color: $text-muted; background: transparent; }
+    MarkdownFence { overflow-x: auto; }
+    MarkdownFence > Label { width: 1fr; }
+    .discussion-source { padding: 0; border: none; }
+    CollapsibleTitle { text-wrap: nowrap; text-overflow: ellipsis; }
     """
 
-    def __init__(self, thread_title, labels, read_detail, initial):
+    def __init__(self, thread_title, index_rows, read_detail, initial, *, open_reader=False):
         super().__init__()
         self.thread_title = thread_title
-        self.labels = labels
+        self.index_rows = index_rows
         self.read_detail = read_detail
         self.initial = initial
-        self.current = None
-        self.discussion = ""
-
-    def compose(self) -> ComposeResult:
-        yield Static(self.thread_title, id="workstream", markup=False)
-        with Horizontal(id="panes"):
-            yield OptionList(*(Text.assemble((f"{row}  ", "dim"), title, no_wrap=True, overflow="ellipsis")
-                               for row, title in enumerate(self.labels, 1)), id="decisions")
-            with VerticalScroll(id="detail"):
-                yield Static(id="outcome", markup=False)
-                yield Static(id="metadata", markup=False)
-                yield Markdown(id="decision-body")
-                yield Collapsible(Markdown(id="discussion-body"), title="Linked discussion", id="discussion")
-                yield Static(id="sources", markup=False)
-        yield Footer()
+        self.open_reader = open_reader
 
     async def on_mount(self):
-        choices = self.query_one(OptionList)
-        choices.highlighted = self.initial
-        choices.focus()
-        choices.scroll_to_highlight()
-        await self.show_decision(self.initial)
-
-    @on(OptionList.OptionHighlighted, "#decisions")
-    async def show_highlighted(self, event):
-        if event.option_index == event.option_list.highlighted:
-            await self.show_decision(event.option_index)
-
-    @on(Collapsible.Expanded, "#discussion")
-    async def load_discussion(self):
-        await self.query_one("#discussion-body", Markdown).update(self.discussion)
-
-    async def show_decision(self, index):
-        if index == self.current:
-            return
-        self.current = index
-        status, metadata, color, body, discussion, sources = self.read_detail(index)
-        self.discussion = discussion
-        disclosure = self.query_one("#discussion", Collapsible)
-        disclosure.collapsed = True
-        disclosure.display = bool(discussion)
-        self.query_one("#outcome", Static).update(self.labels[index])
-        self.query_one("#metadata", Static).update(Text.assemble(
-            (status, color), f" · {metadata} · {index + 1} of {len(self.labels)}",
-        ))
-        await self.query_one("#decision-body", Markdown).update(body)
-        self.query_one("#sources", Static).update(sources)
-        self.query_one("#detail", VerticalScroll).scroll_home(animate=False, immediate=True)
-
-    def action_next_decision(self):
-        self.query_one(OptionList).action_cursor_down()
-
-    def action_previous_decision(self):
-        self.query_one(OptionList).action_cursor_up()
+        await self.push_screen(IndexScreen())
+        if self.open_reader:
+            await self.push_screen(ReaderScreen(self.initial))
