@@ -127,6 +127,7 @@ Members decide shared boundaries (write sets, interfaces, publishing) by **conse
 
 ### Governance, domains, and review terms
 - **Ted J. Rau & Jerry Koch-Gonzalez**, *Many Voices One Song: Shared Power with Sociocracy* (Sociocracy For All, 2018; [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)) — consent ("good enough for now, safe enough to try"), domain boundaries, lead–do–measure loops, and scheduled policy/role reviews. *(Concepts applied in original prose; no passages copied.)*
+- **Ted J. Rau & Jerry Koch-Gonzalez** describe how to define aims, roles, and domains (§3.3) and agree on evaluation criteria before reviewing a change (§3.2.5). [From Here to There: The Sociocracy Implementation Companion](https://www.sociocracyforall.org/from-here-to-there/) (Sociocracy For All, 2025, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)).
 - **Ted J. Rau**, *Who Decides Who Decides?* (Sociocracy For All; license statement ambiguous: text says BY-SA-NC 3.0, link points to BY-SA 3.0; original-prose concepts only, no passages copied) — lightweight operational roles, review terms, and avoiding unnecessary structure.
 - **[Sociocracy For All Governance Agreement](https://www.sociocracyforall.org/sociocracy-for-all-governance-agreement/)** — periodic review of policies and roles against stated aims.
 
