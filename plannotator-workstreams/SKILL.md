@@ -11,7 +11,7 @@ Use one Inbox thread per work stream on the same Mac and OS account, keyed by it
 
 ## Install CLI commands (one-time per Mac)
 
-Install `workstream` and `workstream-thread` onto `PATH` from the installed skill folder (`~/.agents/skills/plannotator-workstreams`, or `~/p/skills/plannotator-workstreams` in a direct checkout) using an editable `uv` tool install:
+Install `workstream` and `workstream-thread` onto `PATH` from the installed skill folder (`~/.agents/skills/plannotator-workstreams`, or `~/p/skills/plannotator-workstreams` in a direct checkout) using an editable `uv` tool install **before** enabling Claude Code's plugin hook (add `--managed-python` if you want `uv` to manage Python instead of using the OS interpreter):
 
 ```sh
 uv tool install -e ~/.agents/skills/plannotator-workstreams

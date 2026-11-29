@@ -140,7 +140,7 @@ No implementation report linked.
 
 ### Claude Code · `msg_example02`
 
-Render the table with Rich inside `workstream` so the watcher hook can stay on system Python.
+Render the table with Rich inside `workstream` so terminal output is readable and piped output stays plain text.
 ```
 
 ---
