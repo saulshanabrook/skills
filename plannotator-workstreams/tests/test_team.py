@@ -313,6 +313,47 @@ class SharedThreadTest(unittest.TestCase):
         self.assertLess(output.index("Use a ledger"), output.index("Use one option?"))
         self.assertLess(output.index("Use one option?"), output.index("Use the Inbox"))
 
+    def test_window_decisions_reads_saved_payload_from_loopback(self):
+        fixture = Path(__file__).parent / "fixtures" / "inbox-window-thread.json"
+        config = self.root / "inbox.json"
+        config.write_text(json.dumps({"port": 61603}))
+        with fixture.open("rb") as body, patch.object(team, "HTTPConnection") as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.read.side_effect = body.read
+            record = team.read_window_decisions(config, "msg_fixture", Path("/example/project"))
+            connect.assert_called_once_with("127.0.0.1", 61603, timeout=2)
+            connect.return_value.request.assert_called_once_with("GET", "/api/inbox/threads/msg_fixture")
+            connect.return_value.close.assert_called_once()
+            self.assertEqual(team.decision_entries(record)[0].status, "Pending (unsent pick)")
+            response.status = 503
+            with self.assertRaisesRegex(ValueError, "HTTP 503"):
+                team.read_window_decisions(config, "msg_fixture", None)
+
+    def test_decision_delivery_can_link_multiple_decisions_without_implying_completion(self):
+        def post(message_id, body):
+            return {"id": message_id, "created_at": "2026-01-01T12:00:00Z",
+                    "author": {"kind": "agent"}, "body": body}
+
+        thread = {"messages": [
+            post("msg_early", "Implements: msg_a\nShipped: Not linked yet"),
+            post("msg_a", "decision: First"),
+            post("msg_b", "decision: Second"),
+            post("msg_c", "decision: Third"),
+            post("msg_partial", "Implements: msg_a, msg_b, msg_a\n\nPublished the docs only."),
+            post("msg_full", "To: agy\nImplements: msg_b, `msg_c`\n\nShipped: Reader and documentation."),
+            post("msg_new", "decision: Replace first\nSupersedes: msg_a"),
+        ]}
+        first, second, third, new = team.decision_entries(thread)
+        self.assertEqual(first.status, "Superseded")
+        self.assertEqual(second.status, "Shipped")
+        self.assertEqual(third.status, "Shipped")
+        self.assertEqual(new.status, "Decided")
+        self.assertEqual([report["id"] for report, _ in first.deliveries], ["msg_partial"])
+        self.assertEqual([report["id"] for report, _ in second.deliveries], ["msg_partial", "msg_full"])
+        thread["messages"].pop()
+        self.assertEqual(team.decision_entries(thread)[0].status, "Implementation reported")
+
     def test_decisions_reports_no_records_for_freeform_only_threads(self):
         thread = {"thread_id": self.thread, "messages": [
             {"id": self.thread, "created_at": "2026-11-28T00:00:00Z", "author": {"kind": "person"},

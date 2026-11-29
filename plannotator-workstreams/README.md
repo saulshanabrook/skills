@@ -95,8 +95,8 @@ $ workstream decisions 'My task thread' | cat
 Decisions for My task thread
 #  WHEN (LOCAL)      STATUS    OUTCOME / QUESTION
 1  2026-11-28 16:42  Answered  Launch agents in split panes
-2  2026-11-28 17:17  Recorded  Keep decision records in Inbox
-3  2026-11-28 17:44  Recorded  Use Rich directly in the Workstreams CLI
+2  2026-11-28 17:17  Decided   Keep decision records in Inbox
+3  2026-11-28 17:44  Decided   Use Rich directly in the Workstreams CLI
 
 Run workstream decisions THREAD ROW to read the details.
 Older decisions recorded only in prose may be missing.
@@ -108,7 +108,7 @@ Pass a row number or message ID to read the rationale and linked discussion. Thi
 $ workstream decisions 'My task thread' 3 | cat
 # Use Rich directly in the Workstreams CLI
 
-Recorded · Antigravity · 2026-11-28 17:44 · `msg_example03`
+Decided · Antigravity · 2026-11-28 17:44 · `msg_example03`
 
 - Need: Make decision history easier to scan in the terminal.
 - Dimensions: Terminal readability, piped output, and hook dependencies.
@@ -124,8 +124,8 @@ Recorded · Antigravity · 2026-11-28 17:44 · `msg_example03`
 Render the table with Rich inside `workstream` so the watcher hook can stay on system Python.
 ```
 
-- **How it works.** The text after `decision:` becomes the list outcome and the detail title, `What changes:` summarizes the agreed changes, and `Supersedes: msg_…` immediately below the outcome marks an earlier decision superseded. Publisher updates with `Implements: msg_…` appear as an **Implementation** block right below the decision. Open a `decision:` row to see its changes, implementation, rationale, and expandable linked discussion (cited messages and traced Inbox replies). Open a `:::question` row to see its context, options with the answer marked, recommendation rationale, any note, and the row number of any linked closing decision.
-- **Interactive TUI and piped output.** In a terminal, `workstream decisions 'My task thread'` opens a full-width Textual index (latest row selected by default): use `↑`/`k` and `↓`/`j` to move, `Enter` to open a centered focused reader, `[/p` and `]/n` for Previous/Next, `d` to jump to Discussion (and `Enter` or click on individual sources to expand), `Esc` to return to All decisions without losing your place, and `q` to quit (pass a row number or message ID to open the reader directly on that item). Drag across text and press `Ctrl+C` to copy an excerpt. Press `c` with nothing selected to copy the decision and any expanded discussion as Markdown. When piped, `workstream decisions` emits plain text tables or full Markdown with message IDs (all matching cards for a message ID). Use `workstream-thread decisions THREAD_ID` for the full chronological Markdown report.
+- **How it works.** The text after `decision:` becomes the list outcome and the detail title, `What changes:` summarizes the agreed changes, and `Supersedes: msg_…` immediately below the outcome marks an earlier decision superseded. Publisher updates with `Implements: msg_…` (or comma-separated `Implements: msg_a, msg_b`) appear as an **Implementation** block right below the decision; starting the summary with `Shipped: <what completed>` attests full delivery (`Shipped`), while an unattested link shows `Implementation reported`. Stages are derived strictly from explicit Inbox signals (`Decided`, `Implementation reported`, `Shipped`, `Superseded`, plus native question states). Open a `decision:` row to see its changes, implementation, rationale, and expandable linked discussion (cited messages and traced Inbox replies). Open a `:::question` row to see its context, options with the answer marked, recommendation rationale, any note, and the row number of any linked closing decision.
+- **Interactive live TUI and piped output.** In a terminal, `workstream decisions 'My task thread'` opens a live-updating full-width Textual index (latest row selected by default) that refreshes in the background without losing your highlight, scroll position, expanded discussion, or active text selection (keeping the last good view with a dim `Refresh unavailable` notice if the local Inbox service is temporarily unreachable). Use `↑`/`k` and `↓`/`j` to move, `Enter` to open a centered focused reader, `[/p` and `]/n` for Previous/Next, `d` to jump to Discussion (and `Enter` or click on individual sources to expand), `r` to reload if the open decision updates, `Esc` to return to All decisions without losing your place, and `q` to quit (pass a row number or message ID to open the reader directly on that item). Drag across text and press `Ctrl+C` to copy an excerpt. Press `c` with nothing selected to copy the decision and any expanded discussion as Markdown. When piped, `workstream decisions` emits plain text tables or full Markdown with message IDs (all matching cards for a message ID). Use `workstream-thread decisions THREAD_ID` for the full chronological Markdown report.
 
 ---
 

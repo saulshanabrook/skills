@@ -1,16 +1,17 @@
-"""Interactive, read-only view of a Workstreams decision snapshot."""
+"""Interactive, read-only view of live Workstreams decisions."""
 
 import subprocess
 import sys
 
 from rich.markup import escape
-from textual import on
+from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import Screen
 from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, Static
+from textual.widgets.option_list import Option
 
 
 class DecisionIndex(OptionList):
@@ -25,22 +26,52 @@ class IndexScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Static(self.app.thread_title, classes="thread-title", markup=False)
         yield Static("Decisions", classes="screen-title", markup=False)
-        yield DecisionIndex(*self.app.index_rows, id="decisions", markup=False)
+        yield Static("Loading decisions…", id="index-status", classes="live-status", markup=False)
+        yield DecisionIndex(id="decisions", markup=False)
         yield Footer()
 
     def on_mount(self):
+        self.query_one(OptionList).focus()
+
+    def update_rows(self, previous):
         choices = self.query_one(OptionList)
-        choices.highlighted = self.app.initial
-        choices.focus()
-        self.call_after_refresh(choices.scroll_to_highlight)
+        old_keys = list(previous)
+        new_keys = list(self.app.rows)
+        prefix = 0
+        for old, new in zip(old_keys, new_keys):
+            if old != new:
+                break
+            if previous[old] != self.app.rows[new]:
+                choices.replace_option_prompt_at_index(prefix, self.app.rows[new])
+            prefix += 1
+        if prefix == len(old_keys) == len(new_keys):
+            return
+
+        # Normal appends never touch existing items or the viewport. For a card
+        # inserted into an earlier message, rebuild only the affected tail.
+        highlighted = choices.highlighted
+        selected = old_keys[highlighted] if highlighted is not None else None
+        scroll = choices.scroll_y
+        for index in range(len(old_keys) - 1, prefix - 1, -1):
+            choices.remove_option_at_index(index)
+        choices.add_options(Option(self.app.rows[key]) for key in new_keys[prefix:])
+        if not old_keys and new_keys:
+            choices.highlighted = len(new_keys) - 1
+            self.call_after_refresh(choices.scroll_to_highlight)
+        elif prefix < len(old_keys):
+            choices.highlighted = (new_keys.index(selected) if selected in self.app.rows
+                                   else min(highlighted or 0, len(new_keys) - 1) if new_keys else None)
+            self.call_after_refresh(choices.scroll_to, y=scroll, animate=False, immediate=True)
 
     @on(OptionList.OptionSelected, "#decisions")
     def open_row(self, event):
-        self.app.push_screen(ReaderScreen(event.option_index))
+        key = list(self.app.rows)[event.option_index]
+        self.app.push_screen(ReaderScreen(key))
 
 
 class DiscussionSource(Collapsible):
     def __init__(self, title, body, message_id):
+        self.message_id = message_id
         self.source_markdown = body
         super().__init__(
             Markdown(classes="source-body"),
@@ -63,13 +94,19 @@ class ReaderScreen(Screen):
         Binding("right_square_bracket,n", "next_decision", "Next", key_display="]/n"),
         Binding("d", "discussion", "Discussion"),
         Binding("c", "copy_decision", "Copy"),
+        Binding("r", "reload_decision", "Update", show=False),
         Binding("j", "scroll_down", "Scroll down", show=False),
         Binding("k", "scroll_up", "Scroll up", show=False),
     ]
 
-    def __init__(self, index):
+    def __init__(self, key):
         super().__init__()
-        self.index = index
+        self.key = key
+        self.detail = None
+
+    @property
+    def index(self):
+        return list(self.app.rows).index(self.key) if self.key in self.app.rows else None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="reader-toolbar"):
@@ -79,6 +116,7 @@ class ReaderScreen(Screen):
                     yield Button("All decisions", id="index", compact=True)
                     yield Button("Previous", id="previous", compact=True)
                     yield Button("Next", id="next", compact=True)
+                yield Static("", id="reader-status", classes="live-status", markup=False)
         with VerticalScroll(id="reader-scroll"):
             yield Vertical(id="reader-card")
         yield Footer()
@@ -86,13 +124,38 @@ class ReaderScreen(Screen):
     async def on_mount(self):
         await self.show_decision()
 
-    async def show_decision(self):
-        title, status, metadata, color, body, discussion, sources = self.app.read_detail(self.index)
+    def update_status(self):
+        status = self.app.refresh_status
+        index = self.index
+        if index is None:
+            status = status or "Decision is no longer in the index"
+        elif self.detail != self.app.read_detail(index):
+            status = status or "Decision updated · press r to reload"
+        self.query_one("#reader-status", Static).update(status)
+        self.query_one("#previous", Button).disabled = index is None or index == 0
+        self.query_one("#next", Button).disabled = index is None or index == len(self.app.rows) - 1
+
+    async def show_decision(self, *, preserve_position=False):
+        index = self.index
+        if index is None:
+            return
+        self.detail = self.app.read_detail(index)
+        title, status, metadata, color, body, discussion, sources = self.detail
         card = self.query_one("#reader-card")
+        reader = self.query_one(VerticalScroll)
+        scroll = reader.scroll_y
+        expanded = set()
+        focused_source = None
+        if preserve_position:
+            for source in self.query(DiscussionSource):
+                if not source.collapsed:
+                    expanded.add(source.message_id)
+                if source.has_focus_within:
+                    focused_source = source.message_id
         await card.remove_children()
         content = [
             Static(title, id="outcome", markup=False),
-            Static(Content.assemble((status, color), f" · {metadata} · {self.index + 1} of {len(self.app.index_rows)}"),
+            Static(Content.assemble((status, color), f" · {metadata} · {index + 1} of {len(self.app.rows)}"),
                    classes="muted", markup=False),
             Markdown(body, id="decision-body"),
         ]
@@ -102,31 +165,44 @@ class ReaderScreen(Screen):
         if sources:
             content.append(Static(sources, id="sources", classes="muted", markup=False))
         await card.mount(*content)
-        self.query_one("#previous", Button).disabled = self.index == 0
-        self.query_one("#next", Button).disabled = self.index == len(self.app.index_rows) - 1
-        reader = self.query_one(VerticalScroll)
-        reader.focus()
-        self.call_after_refresh(reader.scroll_home, animate=False, immediate=True)
+        for source in self.query(DiscussionSource):
+            if source.message_id in expanded:
+                source.collapsed = False
+                await source.load_source()
+            if source.message_id == focused_source:
+                source.query_one("CollapsibleTitle").focus(scroll_visible=False)
+        if not preserve_position:
+            reader.focus()
+        self.call_after_refresh(reader.scroll_to, y=scroll if preserve_position else 0,
+                                animate=False, immediate=True)
+        self.update_status()
 
     @on(Button.Pressed, "#index")
     def action_index(self):
         choices = self.app.screen_stack[-2].query_one(OptionList)
-        choices.highlighted = self.index
+        if self.index is not None:
+            choices.highlighted = self.index
         self.app.pop_screen()
         choices.focus()
         self.app.call_after_refresh(choices.scroll_to_highlight)
 
     @on(Button.Pressed, "#previous")
     async def action_previous_decision(self):
-        if self.index > 0:
-            self.index -= 1
+        index = self.index
+        if index is not None and index > 0:
+            self.key = list(self.app.rows)[index - 1]
             await self.show_decision()
 
     @on(Button.Pressed, "#next")
     async def action_next_decision(self):
-        if self.index < len(self.app.index_rows) - 1:
-            self.index += 1
+        index = self.index
+        if index is not None and index < len(self.app.rows) - 1:
+            self.key = list(self.app.rows)[index + 1]
             await self.show_decision()
+
+    async def action_reload_decision(self):
+        if not self.selections and self.index is not None:
+            await self.show_decision(preserve_position=True)
 
     def action_discussion(self):
         sections = list(self.query(DiscussionSource))
@@ -141,7 +217,9 @@ class ReaderScreen(Screen):
         if selection:
             self.app.copy_to_clipboard(selection)
             return
-        title, status, metadata, _, body, _, sources = self.app.read_detail(self.index)
+        if self.detail is None:
+            return
+        title, status, metadata, _, body, _, sources = self.detail
         sections = [f"# {title}", f"{status} · {metadata}", body]
         for source in self.query(DiscussionSource):
             if not source.collapsed:
@@ -161,6 +239,7 @@ class DecisionBrowser(App):
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [Binding("q", "quit", "Quit")]
     CSS = """
+    .live-status { height: 1; padding: 0 2; color: $text-muted; }
     .thread-title { height: auto; padding: 0 2; color: $text-muted; }
     .screen-title, .section-title { height: auto; text-style: bold; }
     .screen-title { padding: 0 2; }
@@ -189,13 +268,65 @@ class DecisionBrowser(App):
     CollapsibleTitle { text-wrap: nowrap; text-overflow: ellipsis; }
     """
 
-    def __init__(self, thread_title, index_rows, read_detail, initial, *, open_reader=False):
+    def __init__(self, thread_title, load_snapshot, item=None):
         super().__init__()
         self.thread_title = thread_title
-        self.index_rows = index_rows
-        self.read_detail = read_detail
-        self.initial = initial
-        self.open_reader = open_reader
+        self.load_snapshot = load_snapshot
+        self.item = item
+        self.rows = {}
+        self.read_detail = None
+        self.refresh_status = ""
+        self.refresh_worker = None
+        self.snapshot = None
+
+    def request_refresh(self):
+        if self.refresh_worker is None or self.refresh_worker.is_finished:
+            self.refresh_worker = self.fetch_snapshot()
+
+    @work(thread=True)
+    def fetch_snapshot(self):
+        try:
+            snapshot = self.load_snapshot()
+        except (AttributeError, KeyError, TypeError, ValueError):
+            self.call_from_thread(self.apply_snapshot, None)
+        else:
+            self.call_from_thread(self.apply_snapshot, snapshot)
+
+    def apply_snapshot(self, snapshot):
+        index_screen = self.screen_stack[1]
+        previous_status = self.refresh_status
+        changed = snapshot is not None and snapshot is not self.snapshot
+        if snapshot is None:
+            self.refresh_status = "Refresh unavailable"
+        else:
+            self.refresh_status = "" if snapshot[1] else "No recorded decisions or question cards"
+        if not changed and previous_status == self.refresh_status:
+            return
+        if changed:
+            previous = self.rows
+            self.snapshot = snapshot
+            self.thread_title, self.rows, self.read_detail = snapshot
+            index_screen.update_rows(previous)
+            for screen in self.screen_stack[1:]:
+                title = screen.query_one(".thread-title", Static)
+                if title.content != self.thread_title:
+                    title.update(self.thread_title)
+        index_screen.query_one("#index-status", Static).update(self.refresh_status)
+        if isinstance(self.screen, ReaderScreen):
+            if self.screen.detail is not None:
+                self.screen.update_status()
+        elif snapshot is not None and self.item is not None:
+            item, self.item = self.item, None
+            keys = list(self.rows)
+            if item.isdecimal():
+                number = int(item)
+                selected = keys[number - 1:number] if number else []
+            else:
+                selected = [key for key in keys if key[0] == item]
+            if selected:
+                self.push_screen(ReaderScreen(selected[0]))
+            else:
+                self.notify(f"No decision record matches {item!r}.", severity="warning")
 
     def copy_to_clipboard(self, text):
         if sys.platform == "darwin":
@@ -213,5 +344,5 @@ class DecisionBrowser(App):
 
     async def on_mount(self):
         await self.push_screen(IndexScreen())
-        if self.open_reader:
-            await self.push_screen(ReaderScreen(self.initial))
+        self.request_refresh()
+        self.set_interval(2, self.request_refresh)

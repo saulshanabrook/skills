@@ -243,8 +243,9 @@ def decision_label(entry):
     return "".join(ch for ch in label if ch.isprintable())
 
 
-DECISION_STATUS_STYLES = {"Answered": "green", "Recorded": "cyan", "Open": "yellow",
-                          "Pending": "yellow", "Superseded": "dim"}
+DECISION_STATUS_STYLES = {"Answered": "green", "Decided": "cyan", "Open": "yellow",
+                          "Implementation reported": "cyan", "Shipped": "green",
+                          "Pending": "yellow", "Superseded": "dim", "Closed": "dim"}
 
 
 def render_decision_overview(thread, entries, columns):
@@ -301,7 +302,6 @@ def decision_discussion(thread, entry):
     return [source for mid, source in messages.items() if mid in linked and source.get("body")]
 
 
-IMPLEMENTATION_LINE = re.compile(r"Implements:[ \t]+`?(msg_[A-Za-z0-9]+)`?[ \t]*", re.IGNORECASE)
 MESSAGE_REFERENCE = re.compile(r"\bmsg_[A-Za-z0-9]+\b")
 CITATION_GROUP = re.compile(r"[ \t]+\((`?msg_[A-Za-z0-9]+`?(?:,\s+`?msg_[A-Za-z0-9]+`?)*)\)")
 SOURCES_LINE = re.compile(r"- (?:\*\*Sources:\*\*|Sources:)[ \t]+(`?msg_[A-Za-z0-9]+`?(?:,\s+`?msg_[A-Za-z0-9]+`?)*)\s*")
@@ -317,21 +317,6 @@ FEEDBACK_PREAMBLE = re.compile(
 FEEDBACK_QUOTE = re.compile(r"(?m)^### \d+\. Feedback on:[ \t]*(.*)$")
 CHANGES_HEADING = re.compile(r"\A(?:- )?(?:\*\*What changes:\*\*|What changes:)[ \t]*", re.IGNORECASE)
 RATIONALE_START = re.compile(r"(?m)^(?=(?:- )?(?:\*\*)?(?:Need|Dimensions|Pieces|Why|Objections kept|Review-after):)")
-
-
-def implementation_reports(thread, entries):
-    decision_ids = {entry.message_id for entry in entries if not entry.question_key}
-    reports = {}
-    seen = set()
-    for message in thread["messages"]:
-        if message["author"]["kind"] == "agent":
-            first, _, report = team.message_content(message.get("body") or "").partition("\n")
-            match = IMPLEMENTATION_LINE.fullmatch(first.rstrip())
-            if match and match[1] in seen and report.strip():
-                reports.setdefault(match[1], []).append((message, report.strip()))
-        if message["id"] in decision_ids:
-            seen.add(message["id"])
-    return reports
 
 
 def reading_markdown(body, *, linked_ids=(), quoted=False):
@@ -375,7 +360,7 @@ def discussion_markdown(source, *, human):
     return reading_markdown(body, quoted=True)
 
 
-def decision_detail_sections(thread, entries, selected, reports, *, human):
+def decision_detail_sections(thread, entries, selected, *, human):
     by_id = {message["id"]: message for message in thread["messages"]}
     for entry in selected:
         sections = []
@@ -428,7 +413,7 @@ def decision_detail_sections(thread, entries, selected, reports, *, human):
                 details = rest[0] if rest else ""
         if not entry.question_key:
             sections.append("## Implementation" if human else "**Implementation**")
-            deliveries = reports.get(entry.message_id, ())
+            deliveries = entry.deliveries
             if not deliveries:
                 sections.append("No implementation report linked.")
             for source, report in deliveries:
@@ -457,9 +442,8 @@ def decision_detail_sections(thread, entries, selected, reports, *, human):
 
 
 def print_decision_detail(thread, entries, selected):
-    reports = implementation_reports(thread, entries)
     for index, (entry, body, discussion, sources) in enumerate(
-            decision_detail_sections(thread, entries, selected, reports, human=False)):
+            decision_detail_sections(thread, entries, selected, human=False)):
         title = decision_label(entry)
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
@@ -472,42 +456,69 @@ def print_decision_detail(thread, entries, selected):
         print(f"# {title}\n\n{entry.status} · {metadata} · `{entry.message_id}`\n\n{body}\n\n{footer}".rstrip())
 
 
-def browse_decisions(thread, entries, initial, *, open_reader=False):
-    try:
-        from decision_browser import DecisionBrowser
-        from textual.content import Content
-    except ModuleNotFoundError as exc:
-        if exc.name != "textual":
-            raise
-        raise ValueError("Update the Workstreams tool installation with uv tool install -e to load Textual.") from exc
+def decision_snapshot(thread, entries):
+    from textual.content import Content
 
-    reports = implementation_reports(thread, entries)
-    status_styles = dict(DECISION_STATUS_STYLES, Answered="ansi_bright_green")
+    status_styles = {
+        status: f"ansi_bright_{style}" if style in ("green", "cyan", "yellow") else style
+        for status, style in DECISION_STATUS_STYLES.items()
+    }
 
     def read_detail(index):
         (entry, body, discussion, sources), = decision_detail_sections(
-            thread, entries, entries[index:index + 1], reports, human=True,
+            thread, entries, entries[index:index + 1], human=True,
         )
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
+        if entry.deliveries:
+            count = len(entry.deliveries)
+            metadata += f" · {count} {'report' if count == 1 else 'reports'}"
         color = status_styles.get(entry.status.split(" (")[0], "")
         ids = [("Source", entry.message_id), *sources]
         return (decision_label(entry), entry.status, metadata, color, body, discussion,
                 "\n".join(f"{label} {mid}" for label, mid in ids))
 
-    index_rows = []
-    for entry in entries:
+    rows = {}
+    statuses = [entry.status.split(" (")[0] for entry in entries]
+    status_width = max(10, *(len(status) for status in statuses)) if statuses else 10
+    for entry, status in zip(entries, statuses):
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
-        status = entry.status.split(" (")[0]
         label = decision_label(entry)
         if entry.question_key and entry.outcome and entry.outcome != entry.title and len(label.split()) <= 3:
             question = entry.title.replace("`", "")
             label += f" — {question}"
-        index_rows.append(Content.assemble((f"{timestamp:%m-%d %H:%M}  ", "dim"),
-                                           (f"{status:<10}  ", status_styles.get(status, "")), label))
+        rows[(entry.message_id, entry.question_key)] = Content.assemble(
+            (f"{timestamp:%m-%d %H:%M}  ", "dim"),
+            (f"{status:<{status_width}}  ", status_styles.get(status, "")),
+            label,
+        )
 
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
-    DecisionBrowser(title, index_rows, read_detail, initial, open_reader=open_reader).run()
+    return title, rows, read_detail
+
+
+def browse_decisions(thread, project, item):
+    try:
+        from decision_browser import DecisionBrowser
+    except ModuleNotFoundError as exc:
+        if exc.name != "textual":
+            raise
+        raise ValueError("Update the Workstreams tool installation with uv tool install -e to load Textual.") from exc
+
+    data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
+    inbox_file = Path(data_dir) / "inbox" / "inbox.json"
+
+    previous = snapshot = None
+
+    def refresh():
+        nonlocal previous, snapshot
+        record = team.read_window_decisions(inbox_file, thread, project)
+        if record != previous:
+            snapshot = decision_snapshot(record, team.decision_entries(record))
+            previous = record
+        return snapshot
+
+    DecisionBrowser(thread, refresh, item).run()
 
 
 def main():
@@ -544,13 +555,13 @@ def main():
                 thread, _, project = resolve_thread(
                     thread, project.expanduser() if project else Path.cwd(), registered=project is None,
                 )
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                browse_decisions(thread, project, args.item)
+                return
             record = team.read_decision_thread(thread, project)
             entries = team.decision_entries(record)
             if not args.item:
-                if entries and sys.stdin.isatty() and sys.stdout.isatty():
-                    browse_decisions(record, entries, len(entries) - 1)
-                else:
-                    print(render_decision_overview(record, entries, 100))
+                print(render_decision_overview(record, entries, 100))
                 return
             if args.item.isdecimal():
                 index = int(args.item)
@@ -559,10 +570,7 @@ def main():
                 selected = [entry for entry in entries if entry.message_id == args.item]
             if not selected:
                 raise ValueError(f"No decision record matches {args.item!r}. Run workstream decisions THREAD to see the rows.")
-            if sys.stdin.isatty() and sys.stdout.isatty():
-                browse_decisions(record, entries, entries.index(selected[0]), open_reader=True)
-            else:
-                print_decision_detail(record, entries, selected)
+            print_decision_detail(record, entries, selected)
             return
         if args.action == "pause":
             if args.cwd:

@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from textual.containers import VerticalScroll
-from textual.widgets import Markdown, OptionList
+from textual.widgets import Markdown, OptionList, Static
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from decision_browser import DecisionBrowser, DiscussionSource, IndexScreen, ReaderScreen
@@ -18,11 +18,17 @@ def read_detail(index):
     )
 
 
+def snapshot(labels):
+    return "Workstream", {(f"msg_{i}", ""): label for i, label in enumerate(labels)}, read_detail
+
+
 class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_index_reader_navigation_and_independent_source(self):
         labels = ["Recorded  Use the Inbox to keep provenance through " * 4, "Answered  Yes — Keep the native report?"]
-        app = DecisionBrowser("Workstream", labels, read_detail, initial=1)
+        app = DecisionBrowser("Workstream", lambda: snapshot(labels))
         async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
             self.assertIsInstance(app.screen, IndexScreen)
             self.assertEqual(app.screen.query_one(OptionList).highlighted, 1)
             await pilot.press("k", "enter")
@@ -45,9 +51,10 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("q")
 
     async def test_item_opens_reader_and_returns_to_index(self):
-        app = DecisionBrowser("Workstream", ["Recorded  First", "Recorded  Second"], read_detail,
-                              initial=1, open_reader=True)
+        app = DecisionBrowser("Workstream", lambda: snapshot(["Decided  First", "Decided  Second"]), "msg_1")
         async with app.run_test(size=(200, 48)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
             self.assertIsInstance(app.screen, ReaderScreen)
             self.assertEqual(app.screen.query_one("#decision-body", Markdown).source, "Decision body 1")
             await pilot.click("#index")
@@ -55,8 +62,10 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.screen.query_one(OptionList).highlighted, 1)
 
     async def test_copy_selection_or_decision(self):
-        app = DecisionBrowser("Workstream", ["Recorded  First"], read_detail, initial=0, open_reader=True)
+        app = DecisionBrowser("Workstream", lambda: snapshot(["Decided  First"]), "1")
         async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
             with patch("decision_browser.sys.platform", "darwin"), patch("decision_browser.subprocess.run") as pbcopy:
                 await pilot.press("c")
                 clipboard = pbcopy.call_args.kwargs["input"]
@@ -72,3 +81,83 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.mouse_up("#outcome", offset=(7, 0))
                 await pilot.press("ctrl+c")
                 self.assertEqual(pbcopy.call_args.kwargs["input"], "Decision")
+
+
+    async def test_live_refresh_preserves_index_and_open_reader(self):
+        first = ("msg_first", "")
+        question = ("msg_question", "q-key")
+        new = ("msg_new", "")
+        rows = {}
+        updated = False
+        offline = False
+
+        def load():
+            if offline:
+                raise ValueError("Offline")
+            body = "New implementation report" if updated else "Original decision body"
+
+            def detail(index):
+                return (
+                    "First decision", "Shipped" if updated else "Decided", "Agent", "cyan",
+                    "\n\n".join([body] * 35),
+                    [("Reviewer · Discussion", "Discussion source content", "msg_source")],
+                    "Source msg_first",
+                )
+            return "Workstream", dict(rows), detail
+
+        async def refresh(app, pilot):
+            app.request_refresh()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+        app = DecisionBrowser("Workstream", load)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            index = app.screen
+            choices = index.query_one(OptionList)
+            self.assertEqual(choices.option_count, 0)
+            rows.update({first: "Decided First", question: "Open Question"})
+            await refresh(app, pilot)
+            self.assertEqual(choices.highlighted, 1)
+            await pilot.press("k", "enter", "d")
+            reader = app.screen
+            source = reader.query_one(DiscussionSource)
+            scroll = reader.query_one(VerticalScroll)
+            source.query_one("CollapsibleTitle").focus(scroll_visible=False)
+            await pilot.pause()
+            await pilot.mouse_down(source.query_one("MarkdownParagraph"), offset=(0, 0))
+            await pilot.hover(source.query_one("MarkdownParagraph"), offset=(10, 0))
+            await pilot.mouse_up(source.query_one("MarkdownParagraph"), offset=(10, 0))
+            selection = reader.get_selected_text()
+            self.assertEqual(selection, "Discussion ")
+            position = scroll.scroll_y
+            self.assertGreater(position, 0)
+            focus = app.focused
+
+            rows.update({first: "Shipped First", question: "Answered Question", new: "Decided New"})
+            updated = True
+            await refresh(app, pilot)
+            self.assertEqual(reader.key, first)
+            self.assertEqual(reader.get_selected_text(), selection)
+            self.assertIs(app.focused, focus)
+            self.assertEqual(scroll.scroll_y, position)
+            self.assertFalse(source.collapsed)
+            self.assertIn("press r to reload", reader.query_one("#reader-status", Static).content)
+            self.assertEqual(choices.highlighted, 0)
+            self.assertEqual(choices.option_count, 3)
+            self.assertEqual(choices.get_option_at_index(1).prompt, "Answered Question")
+
+            offline = True
+            await refresh(app, pilot)
+            self.assertEqual(reader.query_one("#reader-status", Static).content, "Refresh unavailable")
+            self.assertFalse(source.collapsed)
+            offline = False
+            await refresh(app, pilot)
+            await pilot.press("r")
+            self.assertIn("Original decision body", reader.query_one("#decision-body", Markdown).source)
+            reader.clear_selection()
+            await pilot.press("r")
+            self.assertIn("New implementation report", reader.query_one("#decision-body", Markdown).source)
+            self.assertFalse(reader.query_one(DiscussionSource).collapsed)
+            self.assertEqual(scroll.scroll_y, position)

@@ -1,0 +1,19 @@
+{
+  "serverSession": "fixture",
+  "cursor": 42,
+  "thread": {
+    "thread_id": "msg_fixture",
+    "thread_name": "Example workstream",
+    "project": {"root": "/example/project"},
+    "messages": [
+      {
+        "id": "msg_question",
+        "created_at": "2026-01-01T12:00:00Z",
+        "author": {"kind": "agent", "name": "Reviewer"},
+        "questions": [
+          {"key": "q-example", "prompt": "Use the shared Inbox?", "state": "picked"}
+        ]
+      }
+    ]
+  }
+}

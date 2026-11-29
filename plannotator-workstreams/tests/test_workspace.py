@@ -338,6 +338,7 @@ class WorkspaceTest(unittest.TestCase):
             workspace.print_decision_detail(record, entries, entries)
         report = output.getvalue()
         self.assertTrue(report.startswith("# Use the first approach\n"))
+        self.assertIn("Implementation reported ·", report)
         self.assertIn("### Claude Code · `msg_approach2`", report)
         self.assertIn("Why: Evidence (`msg_evidence`).", report)
         self.assertIn("#### Source heading", report)
@@ -346,8 +347,7 @@ class WorkspaceTest(unittest.TestCase):
             self.assertIn(body, report)
         for body in ("Overall workstream goal", "Another task", "Person paste", "Indented example", "Fenced example"):
             self.assertNotIn(body, report)
-        reports = workspace.implementation_reports(record, entries)
-        (_, body, discussion, sources), = workspace.decision_detail_sections(record, entries, entries, reports, human=True)
+        (_, body, discussion, sources), = workspace.decision_detail_sections(record, entries, entries, human=True)
         self.assertIn("Why: Evidence.", body)
         self.assertIn("Keep (msg_unknown) and `copy (msg_evidence)`", body)
         self.assertIn("```md\nKeep (msg_evidence)\n```", body)

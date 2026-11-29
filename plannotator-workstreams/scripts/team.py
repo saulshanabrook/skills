@@ -5,6 +5,7 @@ import contextlib
 from dataclasses import dataclass
 import fcntl
 import hashlib
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -198,6 +199,11 @@ ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
 ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"},
                    "agy": {"agy", "antigravity"}}
 DECISION_LINE = re.compile(r"^(?:decision:|`decision:`|`decision`:)[ \t]+(.+)$", re.IGNORECASE)
+IMPLEMENTATION_LINE = re.compile(
+    r"Implements:[ \t]+(`?msg_[A-Za-z0-9]+`?(?:[ \t]*,[ \t]*`?msg_[A-Za-z0-9]+`?)*)[ \t]*",
+    re.IGNORECASE,
+)
+SHIPPED_SUMMARY = re.compile(r"Shipped:[ \t]+\S", re.IGNORECASE)
 SUPERSEDES_LINE = re.compile(r"^Supersedes:[ \t]+`?(msg_[A-Za-z0-9]+)`?[ \t]*$", re.IGNORECASE | re.MULTILINE)
 
 
@@ -213,6 +219,7 @@ class DecisionEntry:
     question_key: str = ""
     replaced_by: str = ""
     question: Optional[dict] = None
+    deliveries: tuple = ()
 
 
 def message_content(body):
@@ -226,9 +233,12 @@ def decision_entries(thread):
     """Collect native question cards and explicit decision posts in thread order."""
     decisions = {}
     superseded = {}
+    reports = {}
+    shipped = set()
     messages = thread["messages"]
     for message in messages:
-        first, _, details = message_content((message.get("body") or "").lstrip()).lstrip().partition("\n")
+        content = message_content(message.get("body") or "")
+        first, _, details = content.lstrip().partition("\n")
         match = DECISION_LINE.fullmatch(first.rstrip())
         if match:
             mid = message["id"]
@@ -236,6 +246,15 @@ def decision_entries(thread):
             if replaces and replaces[1] in decisions:
                 superseded[replaces[1]] = mid
             decisions[mid] = match[1], details.strip()
+        if message["author"]["kind"] == "agent" and details.strip():
+            header = content.partition("\n")[0]
+            report = IMPLEMENTATION_LINE.fullmatch(header.rstrip())
+            if report:
+                targets = {mid.strip().strip("`") for mid in report[1].split(",")}
+                for mid in targets & decisions.keys():
+                    reports.setdefault(mid, []).append((message, details.strip()))
+                    if SHIPPED_SUMMARY.match(details.lstrip()):
+                        shipped.add(mid)
 
     entries = []
     for message in messages:
@@ -245,9 +264,16 @@ def decision_entries(thread):
         name = author.get("name") or author["kind"]
         if mid in decisions:
             outcome, details = decisions[mid]
-            status = "Superseded" if mid in superseded else "Recorded"
+            if mid in superseded:
+                status = "Superseded"
+            elif mid in shipped:
+                status = "Shipped"
+            elif mid in reports:
+                status = "Implementation reported"
+            else:
+                status = "Decided"
             entries.append(DecisionEntry(mid, date, name, outcome, status, details,
-                                         replaced_by=superseded.get(mid, "")))
+                                         replaced_by=superseded.get(mid, ""), deliveries=tuple(reports.get(mid, ()))))
         for question in message.get("questions") or []:
             state = question["state"]
             status = {"sent": "Answered", "picked": "Pending (unsent pick)"}.get(state, state.replace("_", " ").capitalize())
@@ -299,6 +325,32 @@ def read_decision_thread(thread, project):
         return json.loads(response)["thread"]
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         raise ValueError(f"Could not read decisions for {thread}: {exc}") from exc
+
+
+def read_window_decisions(inbox_file, thread, project):
+    """Read the local Inbox window's thread view without recording an agent read."""
+    if not THREAD_ID.fullmatch(thread):
+        raise ValueError("Expected an Inbox thread ID")
+    try:
+        port = json.loads(inbox_file.read_text())["port"]
+        if type(port) is not int or not 0 < port < 65536:
+            raise ValueError("Invalid Inbox port")
+        connection = HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            connection.request("GET", f"/api/inbox/threads/{thread}")
+            response = connection.getresponse()
+            if response.status != 200:
+                raise ValueError(f"Inbox returned HTTP {response.status}")
+            record = json.load(response)["thread"]
+        finally:
+            connection.close()
+        if record["thread_id"] != thread or not isinstance(record["messages"], list):
+            raise ValueError("Unexpected Inbox thread payload")
+        if project is not None and Path(record["project"]["root"]).resolve() != project.resolve():
+            raise ValueError("Thread belongs to a different Inbox project")
+        return record
+    except (OSError, HTTPException, AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Could not refresh decisions for {thread}: {exc}") from exc
 
 
 def notices(posts, session, host, history=None, preview_limit=None):
