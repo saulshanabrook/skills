@@ -1,10 +1,10 @@
 # Plannotator Workstreams
 
-**Run Codex, Claude Code, and Antigravity on one task—each in its own iTerm2 pane, sharing one Plannotator Inbox thread.**
+**Run Codex, Claude Code, and Antigravity together on one task, and watch what they decide and ship live.**
 
-Workstreams tracks which agent sessions belong to each task, so you can pause a host when it nears a usage limit and resume that same session later while the others keep working.
+Each host runs in its own iTerm2 pane over one shared Plannotator Inbox thread, so you can pause or resume any session across usage limits while [`workstream decisions`](#reviewing-decisions) tracks open questions, recorded decisions, and shipped work in your terminal.
 
-| Split iTerm2 workspace (`agy`, `codex`, `claude`) | Shared Plannotator Inbox thread (decisions, `To:` wakes & live checklist) |
+| Split iTerm2 workspace (`agy`, `codex`, `claude`) | Shared Plannotator Inbox thread (questions, `To:` wakes & live checklist) |
 | --- | --- |
 | ![Antigravity, Codex, and Claude Code running together in a split iTerm2 window](assets/iterm-workstream.png) | ![Shared Plannotator Inbox thread showing an answered decision card, To: peer coordination, and the live steps checklist](assets/plannotator-inbox-thread.png) |
 
@@ -13,6 +13,7 @@ Workstreams tracks which agent sessions belong to each task, so you can pause a 
 - Watch each session live and steer it directly from its pane.
 - Keep work moving as usage limits shift across providers.
 - Pair different models' strengths across synthesis, implementation, and independent review.
+- Inspect open questions, durable decisions, and shipped deliveries live without digging through raw chat.
 
 ## How it works
 
@@ -24,8 +25,9 @@ Workstreams tracks which agent sessions belong to each task, so you can pause a 
 
 ### What it adds
 
-1. **Session tracking and targeted delivery.** Workstreams records which native session IDs belong to each thread and where each session left off in the Inbox. Use `workstream` to list registered workstreams, launch agents in iTerm2, or pause individual sessions. When you resume, the launcher uses each session's saved working directory. Addressed replies wake their recipients. Every agent can catch up on the full thread when it returns.
-2. **Coordination and decision history.** Agents agree on file ownership and who publishes, then work independently within their areas. Clear instructions go straight to the owner, while open-ended ideas go through a quick design round before anyone edits files. Durable choices close with a `decision:` post, so `workstream decisions` lets you scan Inbox questions and recorded decisions and drill into the full rationale and linked discussion. One steward manages questions and checklists. These practices draw on sociocracy and multi-agent research. [Agent instructions](SKILL.md) · [Collaboration guide](references/collaboration.md)
+1. **Session tracking and targeted delivery.** Workstreams records which native session IDs belong to each thread and where each session left off in the Inbox. Use `workstream` to list workstreams, launch agents in iTerm2, or pause and resume individual sessions in their saved working directories. Addressed replies (`To:`) wake only their recipients, while returning agents catch up on the full thread.
+2. **Live decision and delivery browser.** The Inbox thread stays the single store—no separate status file. `workstream decisions` gives you a live terminal index and reader over question cards, `decision:` posts, and delivery reports (see [Reviewing decisions](#reviewing-decisions)).
+3. **Lightweight coordination and review.** Agents agree on disjoint write sets and a single publisher, run a quick capture-and-explore round for open-ended ideas, and require independent peer review of non-trivial built artifacts before publishing. One steward manages questions and checklists. These practices draw on sociocracy and multi-agent research. [Agent instructions](SKILL.md) · [Collaboration guide](references/collaboration.md)
 
 ---
 
@@ -86,29 +88,45 @@ You can list, inspect decisions, pause, or resume workstreams from any directory
 
 **What `workstream` configures automatically.** Every launch disables permission prompts with each host's bypass flag and labels panes `Thread (host)` (passing `--name` to Claude). Every `workstream start` (including `--session`) and `workstream resume` applies medium effort and the `sonnet` model for Claude so top-level coordinators stay responsive and delegate heavy work to subagents; Codex and Antigravity use their native model defaults. Use the controls in an already-running pane for a one-off change.
 
-### Reviewing decisions
+---
 
-`workstream decisions` lists Inbox question cards and closing `decision:` posts in chronological order. In a terminal it opens an interactive index with a dedicated reader for each decision. Piping shows a plain chronological table (the outcome when available, or the question while open). This example pipes the table for `My task thread`.
+## Reviewing decisions
+
+`workstream decisions 'My task thread'` opens a live-updating Textual browser over the thread's native `:::question` cards and closing `decision:` posts—without recurring status posts or a separate status file.
+
+![Live Textual decision index showing Answered, Shipped, Superseded, Implementation reported, Decided, and Open stages](assets/decisions-index.png)
+
+- **Live background refresh:** Refreshes every couple of seconds (even on an empty thread) without moving your highlight, scroll position, expanded discussion sources, or active text selection. If the open decision updates while you're reading, a dim banner offers `r` to reload (after clearing any active text selection); if the local Inbox service is temporarily unreachable, the last good view stays visible with a dim `Refresh unavailable` notice.
+- **Evidence-backed stages:** Stages come strictly from explicit Inbox signals—`Open` / `Pending` / `Answered` for questions, and `Decided` → `Implementation reported` (linked `Implements: msg_…`) → `Shipped` (one `Implements:` line plus a `Shipped:` release summary from the publisher; comma-separated IDs supported) or `Superseded` (`Supersedes: msg_…`). Full marker rules live in [references/collaboration.md](references/collaboration.md#decision-records).
+- **Navigation and copying:** In the index, use `↑`/`k` and `↓`/`j` to move, `Enter` to open the centered reader, and `q` to quit (pass a row number or `msg_…` ID to open directly on that item). Inside the reader, use `[/p` and `]/n` for Previous/Next, `d` to jump to **Linked discussion** (`Enter` or click to expand sources), `r` to reload an updated decision after clearing any selection, `Esc` to return to the index without losing your place, drag + `Ctrl+C` to copy an excerpt, or `c` (with nothing selected) to copy the decision and expanded discussion as Markdown.
+
+![Focused decision reader showing Shipped status, Implementation summary, What changes, and expandable Linked discussion](assets/decisions-reader.png)
+
+### Piped and scriptable output
+
+When piped, `workstream decisions` emits a plain chronological table or raw Markdown with full `msg_…` IDs (printing all matching cards for a message ID). Use `workstream-thread decisions THREAD_ID` for the full chronological Markdown report.
 
 ```text
 $ workstream decisions 'My task thread' | cat
 Decisions for My task thread
 #  WHEN (LOCAL)      STATUS    OUTCOME / QUESTION
 1  2026-11-28 16:42  Answered  Launch agents in split panes
-2  2026-11-28 17:17  Decided   Keep decision records in Inbox
+2  2026-11-28 17:17  Shipped   Keep decision records in Inbox
 3  2026-11-28 17:44  Decided   Use Rich directly in the Workstreams CLI
 
 Run workstream decisions THREAD ROW to read the details.
 Older decisions recorded only in prose may be missing.
 ```
 
-Pass a row number or message ID to read the rationale and linked discussion. This example pipes the detail view to show its Markdown.
-
 ```text
 $ workstream decisions 'My task thread' 3 | cat
 # Use Rich directly in the Workstreams CLI
 
 Decided · Antigravity · 2026-11-28 17:44 · `msg_example03`
+
+**Implementation**
+
+No implementation report linked.
 
 - Need: Make decision history easier to scan in the terminal.
 - Dimensions: Terminal readability, piped output, and hook dependencies.
@@ -123,9 +141,6 @@ Decided · Antigravity · 2026-11-28 17:44 · `msg_example03`
 
 Render the table with Rich inside `workstream` so the watcher hook can stay on system Python.
 ```
-
-- **How it works.** The text after `decision:` becomes the list outcome and the detail title, `What changes:` summarizes the agreed changes, and `Supersedes: msg_…` immediately below the outcome marks an earlier decision superseded. Publisher updates with `Implements: msg_…` (or comma-separated `Implements: msg_a, msg_b`) appear as an **Implementation** block right below the decision; starting the summary with `Shipped: <what completed>` attests full delivery (`Shipped`), while an unattested link shows `Implementation reported`. Stages are derived strictly from explicit Inbox signals (`Decided`, `Implementation reported`, `Shipped`, `Superseded`, plus native question states). Open a `decision:` row to see its changes, implementation, rationale, and expandable linked discussion (cited messages and traced Inbox replies). Open a `:::question` row to see its context, options with the answer marked, recommendation rationale, any note, and the row number of any linked closing decision.
-- **Interactive live TUI and piped output.** In a terminal, `workstream decisions 'My task thread'` opens a live-updating full-width Textual index (latest row selected by default) that refreshes in the background without losing your highlight, scroll position, expanded discussion, or active text selection (keeping the last good view with a dim `Refresh unavailable` notice if the local Inbox service is temporarily unreachable). Use `↑`/`k` and `↓`/`j` to move, `Enter` to open a centered focused reader, `[/p` and `]/n` for Previous/Next, `d` to jump to Discussion (and `Enter` or click on individual sources to expand), `r` to reload if the open decision updates, `Esc` to return to All decisions without losing your place, and `q` to quit (pass a row number or message ID to open the reader directly on that item). Drag across text and press `Ctrl+C` to copy an excerpt. Press `c` with nothing selected to copy the decision and any expanded discussion as Markdown. When piped, `workstream decisions` emits plain text tables or full Markdown with message IDs (all matching cards for a message ID). Use `workstream-thread decisions THREAD_ID` for the full chronological Markdown report.
 
 ---
 
