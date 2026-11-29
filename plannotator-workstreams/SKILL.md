@@ -19,19 +19,20 @@ uv tool install -e ~/.agents/skills/plannotator-workstreams
 
 ## Launch, resume, or pause an iTerm2 workspace
 
-**The person** runs `workstream` from a terminal (an already-running agent must pass `--host` only for *other* hosts—never its own—to avoid opening a duplicate session). `workstream` accepts an exact thread name or `msg_…` ID:
+Put commands people run under `workstream` and use `workstream-thread` for subscriptions, agent messages, and hooks. When an agent launches teammates, it selects only the other hosts with `--host` to avoid opening a duplicate session.
 
 ```sh
 workstream list [--all] [--project "$PROJECT"]
 workstream start 'Exact thread name' --host codex --host claude --host agy --project "$PROJECT"
 workstream start 'Exact thread name' --session claude=UUID --host agy --project "$PROJECT"
+workstream decisions 'Exact thread name'
 workstream resume 'Exact thread name' --project "$PROJECT"
 workstream pause 'Exact thread name' --host claude --project "$PROJECT"
 ```
 
 Use `--layout tabs` for tabs, `--cwd HOST=DIR` to override a host's launch directory, and `--dry-run` to preview a launch, pause, or resume. On `start`, `--session HOST=UUID` implicitly selects that host and reopens the native session in its saved directory. An unregistered session receives a prompt to join. If it is already live, use its open pane to join. On `resume` or `pause`, `--session HOST=UUID` selects an existing registration.
 
-`workstream list` shows registered workstreams across projects, including whether a host is paused. Use `--all` to include archived Inbox threads or `--project DIR` to filter. `pause` and `resume` find registered workstreams across projects by name or ID, including archived threads. For duplicate names, use the thread ID or `--project DIR`.
+`workstream list` shows registered workstreams across projects, including whether a host is paused. Use `--all` to include archived Inbox threads or `--project DIR` to filter. `decisions`, `pause`, and `resume` find registered workstreams across projects by name or ID, including archived threads. For duplicate names, use the thread ID or `--project DIR`.
 
 Every launch disables permission prompts with each host's bypass flag, labels panes `Thread (host)`, and passes `--name` to Claude. `resume` uses each session's saved directory, skips already-live sessions, and prompts paused sessions to rejoin and catch up. `pause` turns off selected subscriptions and keeps their cursors. Quit the open terminal pane separately.
 
@@ -86,18 +87,18 @@ Only the person or an agent acting on their explicit request may change stored s
 
 Any thread that more than one agent works on gets one tiny `~/p/workstreams/<stream-slug>/STATE.md` in the local private `~/p/workstreams` git repo (ordinary one-off single-agent Inbox questions do not need one). `<stream-slug>` lowercases the thread name and replaces non-alphanumeric runs with hyphens; the facilitator creates it at thread start, heads it `as of: <message id>`, lists each host's checkout/worktree and write set, and rewrites (and commits locally) only at domain splits, pauses, handoffs, or close. Maintain the thread's Plannotator `steps` checklist through the facilitator (single owner, so the person sees one live checklist of open vs. finished items). Never add a remote or push `~/p/workstreams` without the person's explicit approval. Never leave untracked notes inside project repos (git worktrees strand them): store private stream notes and raw references in `~/p/workstreams/<stream-slug>/`, and check notes into a project repo only when collaborators need them.
 
-Read the local journal offline or inspect peer JSONL transcripts (`transcript_full.jsonl` alongside `transcript.jsonl` for agy when present):
+Review decisions, read the local journal offline, or inspect peer JSONL transcripts (`transcript_full.jsonl` alongside `transcript.jsonl` for agy when present):
 
 ```sh
+workstream decisions 'Exact thread name'
 workstream-thread threads --project "$PROJECT"
 workstream-thread history "$THREAD_ID" --project "$PROJECT"
 workstream-thread history --all --project "$PROJECT" --after "$LAST_MESSAGE_ID" --limit 50
-workstream-thread decisions "$THREAD_ID" --project "$PROJECT"
 workstream-thread catch-up "$THREAD_ID" --project "$PROJECT" --host "$HOST" --limit 50 --mark-read
 workstream-thread peer-log "$THREAD_ID" --peer agy
 ```
 
-`threads` emits JSON Lines. Add `--json` to `history` or `catch-up` for full JSON Lines records. Omit `--mark-read` to preview `catch-up`. `decisions` uses the local Inbox service to print a chronological Markdown view of question cards and `decision:` posts. It marks unsent picks as pending. Keep transcript paths and cursors in local state. Post only findings the task needs.
+`threads` emits JSON Lines. Add `--json` to `history` or `catch-up` for full JSON Lines records. Omit `--mark-read` to preview `catch-up`. `workstream decisions` uses the local Inbox service to print a chronological Markdown view of question cards and `decision:` posts. It marks unsent picks as pending. Keep transcript paths and cursors in local state. Post only findings the task needs.
 
 ## Evolve this skill from feedback, friction, and stream reviews
 

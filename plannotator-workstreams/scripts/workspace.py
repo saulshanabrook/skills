@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List Plannotator workstreams or open agent panes for an Inbox thread."""
+"""List Plannotator workstreams, review decisions, or manage agent panes."""
 
 import argparse
 from base64 import b64encode
@@ -50,22 +50,20 @@ def host_options(entries):
     return result
 
 
-def selected_members(args, project_path):
-    sessions = {host: str(UUID(value)) for host, value in host_options(args.session).items()}
-    if args.project is None and args.action in ("pause", "resume"):
-        matches = [(title, Path(root), thread) for title, root, _, thread in registered_workstreams()
-                   if args.thread in (thread, title)]
+def resolve_thread(thread, project_path, *, registered=False):
+    if registered:
+        matches = [(title, Path(root), tid) for title, root, _, tid in registered_workstreams()
+                   if thread in (tid, title)]
         if len(matches) != 1:
             if matches:
-                choices = ", ".join(f"{thread} in {root}" for _, root, thread in matches)
-                raise ValueError(f"Multiple registered workstreams match {args.thread!r}. "
+                choices = ", ".join(f"{tid} in {root}" for _, root, tid in matches)
+                raise ValueError(f"Multiple registered workstreams match {thread!r}. "
                                  f"Use a thread ID or --project DIR: {choices}")
-            raise ValueError(f"No registered workstream matches {args.thread!r}. Run workstream list.")
+            raise ValueError(f"No registered workstream matches {thread!r}. Run workstream list.")
         title, project_path, thread = matches[0]
     else:
         project = project_path.resolve(strict=True)
         rows = team.project_history(team.journal_for(project))
-        thread = args.thread
         if thread not in rows or rows[thread][1]["thread_id"] != thread:
             matches = [record["id"] for _, record in rows.values()
                        if record["id"] == record["thread_id"] and
@@ -75,6 +73,14 @@ def selected_members(args, project_path):
             thread = matches[0]
         record = rows[thread][1]
         title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
+    return thread, title, project_path
+
+
+def selected_members(args, project_path):
+    sessions = {host: str(UUID(value)) for host, value in host_options(args.session).items()}
+    thread, title, project_path = resolve_thread(
+        args.thread, project_path, registered=args.project is None and args.action in ("pause", "resume"),
+    )
     registered = {host: {} for host in team.HOSTS}
     for file in sorted(team.roster_dir(thread).glob("*/*/registration.json")):
         registration = json.loads(file.read_text())
@@ -249,7 +255,7 @@ def list_workstreams(project, *, include_resolved=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("list", "start", "resume", "pause"))
+    parser.add_argument("action", choices=("list", "decisions", "start", "resume", "pause"))
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name (required except for list)")
     parser.add_argument("--project", type=Path, help="Inbox project directory (start defaults to the current directory)")
     parser.add_argument("--host", choices=team.HOSTS, action="append", default=[], help="Repeat to select multiple hosts")
@@ -270,6 +276,16 @@ def main():
             parser.error("--all applies only to list")
         if not args.thread:
             parser.error(f"{args.action} requires a thread name or ID")
+        if args.action == "decisions":
+            if args.host or args.session or args.cwd or args.layout or args.dry_run:
+                parser.error("decisions accepts only a thread name or ID and --project DIR")
+            thread, project = args.thread, args.project
+            if not team.THREAD_ID.fullmatch(thread):
+                thread, _, project = resolve_thread(
+                    thread, project.expanduser() if project else Path.cwd(), registered=project is None,
+                )
+            print(team.read_decisions(thread, project))
+            return
         if args.action == "pause":
             if args.cwd:
                 parser.error("--cwd applies only to start or resume")

@@ -18,6 +18,7 @@ from uuid import UUID
 
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID",
          "agy": "ANTIGRAVITY_CONVERSATION_ID"}
+THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
 
 
 def save(path, data):
@@ -40,7 +41,7 @@ def workstreams_state_dir():
 
 
 def roster_dir(thread):
-    if not re.fullmatch(r"msg_[A-Za-z0-9]+", thread):
+    if not THREAD_ID.fullmatch(thread):
         raise ValueError("Supply the Inbox thread ID returned by send_message or read_thread")
     return workstreams_state_dir() / thread
 
@@ -254,6 +255,19 @@ def render_decisions(thread):
     return "\n".join(lines).rstrip()
 
 
+def read_decisions(thread, project):
+    roster_dir(thread)  # Validate the ID without requiring a registration.
+    request = {"thread_id": thread, "format": "full"}
+    if project is not None:
+        request["project_path"] = str(project.expanduser().absolute())
+    try:
+        response = subprocess.check_output(["plannotator", "inbox", "call", "read_thread", "-"],
+                                           input=json.dumps(request), text=True)
+        return render_decisions(json.loads(response)["thread"])
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"Could not read decisions for {thread}: {exc}") from exc
+
+
 def notices(posts, session, host, history=None, preview_limit=None):
     aliases = ADDRESS_ALIASES[host] | {"all"}
     parts = []
@@ -415,13 +429,9 @@ def main():
                                if key not in {"action", "thread", "project"}):
             p.error("Use decisions THREAD_ID [--project DIR]")
         try:
-            roster_dir(a.thread)  # Validate the thread ID without requiring a registration.
-            request = {"thread_id": a.thread, "project_path": str(a.project.expanduser().absolute()), "format": "full"}
-            response = subprocess.check_output(["plannotator", "inbox", "call", "read_thread", "-"],
-                                               input=json.dumps(request), text=True)
-            print(render_decisions(json.loads(response)["thread"]))
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-            p.exit(1, f"Could not read decisions for {a.thread}: {exc}\n")
+            print(read_decisions(a.thread, a.project))
+        except ValueError as exc:
+            p.exit(1, f"{exc}\n")
         return
     if a.mark_read and a.action != "catch-up":
         p.error("--mark-read applies only to catch-up")

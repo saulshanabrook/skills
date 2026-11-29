@@ -281,6 +281,23 @@ class WorkspaceTest(unittest.TestCase):
         (_, command), = self.plan("resume", thread=self.title, project=None)
         self.assertIn(f"rejoin Inbox thread {self.thread} in {shlex.quote(str(project))}", shlex.split(command)[-1])
 
+    def test_decisions_uses_the_registered_project_for_a_name_and_accepts_a_bare_id(self):
+        project = self.root / "another project"
+        project.mkdir()
+        self.register("codex", self.root, project=project)
+        args = ["workspace", "decisions", self.title]
+        self.patch(sys, "argv", args)
+        read = self.patch(workspace.team, "read_decisions", return_value="# Decision history")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace.main()
+        read.assert_called_once_with(self.thread, project)
+        self.assertEqual(output.getvalue(), "# Decision history\n")
+
+        args[2] = "msg_unregistered"
+        with contextlib.redirect_stdout(io.StringIO()):
+            workspace.main()
+        read.assert_called_with("msg_unregistered", None)
+
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
         sid = self.register("claude", self.root)
         self.add_thread(self.thread, self.title, resolved_at="2026-11-28T00:00:00Z")

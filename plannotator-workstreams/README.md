@@ -71,6 +71,9 @@ workstream start 'My task thread' --host claude --host agy
 # Replace UUID with the saved Claude session ID and start a fresh Antigravity session.
 workstream start 'My task thread' --session claude=UUID --host agy
 
+# Review questions and recorded decisions without replaying the chat
+workstream decisions 'My task thread'
+
 # Pause one host when conserving quota (stops Inbox wakes, keeps its cursor; close its pane when ready)
 workstream pause 'My task thread' --host claude
 
@@ -78,7 +81,7 @@ workstream pause 'My task thread' --host claude
 workstream resume 'My task thread'
 ```
 
-You can list, pause, or resume workstreams from any directory. `workstream list` hides threads you archive in Plannotator Inbox. Use `--all` to see them again. If names collide, pass the thread ID or add `--project DIR`. Add `--dry-run` to preview a launch, pause, or resume.
+You can list, inspect decisions, pause, or resume workstreams from any directory. `workstream list` hides threads you archive in Plannotator Inbox. Use `--all` to see them again. If names collide, pass the thread ID or add `--project DIR`. Add `--dry-run` to preview a launch, pause, or resume.
 
 **Adding a saved session.** Pass `--session HOST=UUID` to `workstream start` to reopen that agent's saved session and prompt it to join. If the session is already running, ask it to join from its open pane.
 
@@ -105,7 +108,7 @@ Use the **Inbox thread** whenever peers may need your wording, an attachment, or
 
 - **Quiet peer coordination:** Agents wake each other only with a first-line `To: <host>` (or `To: all` for shared decisions and blockers); unaddressed posts stay quiet FYIs.
 - **One steward for questions and checklists:** The facilitator (default Antigravity) consolidates `:::question` blocks and updates the thread's live Plannotator `steps` checklist so you can see what is done versus open.
-- **Decision history.** Run `workstream-thread decisions THREAD_ID` for a chronological Markdown view of Inbox question cards and posts marked `decision:`. Proposal records include the dimensions, consolidated pieces, and reasoning. Add `--project DIR` to point to another Inbox project. Older decisions recorded only in prose may be missing.
+- **Decision history.** Run `workstream decisions 'My task thread'` for a chronological Markdown view of Inbox question cards and posts marked `decision:`. Use a registered workstream name or thread ID from any directory. Add `--project DIR` when names collide. Proposal records include the dimensions, consolidated pieces, and reasoning. Older decisions recorded only in prose may be missing.
 - **Domain-based routing:** If you reply to whichever post carried an attachment, the receiving agent checks whether another host owns the work and hands it off.
 
 ---
