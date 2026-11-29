@@ -137,11 +137,10 @@ Stop spawning or continuing agents when:
 
 ## References
 
-Use these only for theory-grounded process design or unresolved governance questions. Search targeted terms; do not load whole books or quote long passages.
+Use these references for theory-grounded process design or unresolved governance questions. Look up the relevant section.
 
-These books are Creative Commons source material, not public domain. Prefer paraphrase or brief excerpts. For substantial copied/adapted text outside private working notes, include title, authors, SoFA/publisher, license link, and change note; respect attribution and ShareAlike, and verify the exact license before publication. `Many Voices One Song` states CC BY-SA 3.0. `Who Decides Who Decides?` locally states Attribution-ShareAlike Non-commercial 3.0 but links to CC BY-SA 3.0; treat substantial reuse conservatively as NonCommercial + ShareAlike until verified.
+- Ted J. Rau on aims, domains, consent, objections, feedback, and circle formation. [Who Decides Who Decides?](https://www.sociocracyforall.org/who-decides-who-decides/)
+- Ted J. Rau and Jerry Koch-Gonzalez on circles, linking, feedback loops, and governance pitfalls. [Many Voices One Song](https://www.sociocracyforall.org/product/many-voices-one-song-english-print/)
+- Sociocracy For All's explanation of gathering dimensions, drafting proposal pieces, and synthesizing a proposal. [Participatory proposal writing](https://www.sociocracyforall.org/participatory-proposal-writing/)
 
-- `/Users/saul/Documents/who-decides-who-decides.txt`: Ted J. Rau, aims, domains, consent, objections, feedback, circle formation.
-- `/Users/saul/Documents/many-voices-one-song.txt`: Ted J. Rau and Jerry Koch-Gonzalez, circle definitions, linking, feedback loops, governance pitfalls, too-many-circles failure modes.
-- `/Users/saul/p/sociocracy-skill/reports/2026-05-11-operational-steering-gates-proposal.md`: consented local proposal behind the operational steering gates.
-- `/Users/saul/p/sociocracy-skill/reports/2026-05-11-git-checkpoints-diff-proposal.md`: consented local proposal behind git checkpoints.
+This skill describes the practices in original prose. SoFA's Creative Commons Library identifies both titles under CC BY-SA 4.0. The 2018 English edition of *Many Voices One Song* states CC BY-SA 3.0. An edition of *Who Decides Who Decides?* describes a noncommercial 3.0 license and links to the BY-SA 3.0 deed. Verify the terms on the specific version before reusing its text, and include attribution and a change note for adaptations. [SoFA Creative Commons Library](https://github.com/sociocracyforall/Creative-Commons-library)
