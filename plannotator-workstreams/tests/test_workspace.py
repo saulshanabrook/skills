@@ -413,7 +413,7 @@ class WorkspaceTest(unittest.TestCase):
         entries = workspace.decision_rows(workspace.team.decision_entries(thread))
         self.assertEqual([entry.title for entry in entries],
                          ["Prevent stale reads", "Explore index changes", "Keep stable keys"])
-        _, rows, _, select, _, header = workspace.decision_snapshot(thread, entries)
+        _, rows, _, select, _, header, _ = workspace.decision_snapshot(thread, entries)
         self.assertIn("Decision", header)
         self.assertEqual(select("1"), 0)
         self.assertEqual(select("msg_fix/T1"), 0)
@@ -478,7 +478,7 @@ class WorkspaceTest(unittest.TestCase):
         fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
         record = dict(fixture, messages=fixture["messages"][:7])
         entries = workspace.team.decision_entries(record)
-        title, rows, detail, select, _, _ = workspace.decision_snapshot(record, entries)
+        title, rows, detail, select, *_ = workspace.decision_snapshot(record, entries)
         self.assertEqual(title, "Decision history")
         self.assertEqual(list(rows)[:2], [("msg_capture/T1", ""), ("msg_capture/T2", "")])
         self.assertEqual(select("msg_question/q-visibility"), 1)
@@ -491,7 +491,7 @@ class WorkspaceTest(unittest.TestCase):
 
         record = dict(fixture, messages=fixture["messages"][:12])
         entries = workspace.team.decision_entries(record)
-        _, updated_rows, detail, select, _, _ = workspace.decision_snapshot(record, entries)
+        _, updated_rows, detail, select, *_ = workspace.decision_snapshot(record, entries)
         self.assertEqual(list(rows), list(updated_rows))
         self.assertEqual(select("msg_revise"), 0)
         self.assertEqual(select("msg_capture/T1"), 0)

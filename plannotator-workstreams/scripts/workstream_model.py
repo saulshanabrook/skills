@@ -172,6 +172,8 @@ def render_reference():
         "Allowed reach: " + ", ".join(DELIVERY_REACHES) + ". |",
         "| `Topic: msg_decision` + `Measured: working — Evidence` | Records a measurement of the outcome on that revision "
         "or a direct FIX topic. Outcomes: " + ", ".join(CHECK_OUTCOMES) + ". |",
+        "| `Aim: Statement` | Records the current aim in the owning thread after the team has established it. "
+        "A revision uses `Supersedes: msg_previous_aim` and `Review date:`. |",
         "", "Delivery references and reach are reported by the author. The projection does not resolve them.",
         "Delivery fields can also appear together at the end of the attestation, as in",
         "`Shipped: Added the cache (ref: c0ffee1, reach: branch)`.",

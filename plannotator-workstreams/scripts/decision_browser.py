@@ -28,6 +28,9 @@ class IndexScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Static(self.app.thread_title, classes="thread-title", markup=False)
         yield Static("Status", classes="screen-title", markup=False)
+        aim = Static("", id="index-aim", markup=False)
+        aim.display = False
+        yield aim
         yield Static("Loading status…", id="index-status", classes="live-status", markup=False)
         yield Static("", id="index-columns", markup=False)
         yield DecisionIndex(id="decisions", markup=False)
@@ -247,6 +250,7 @@ class DecisionBrowser(App):
     .thread-title { height: auto; padding: 0 2; color: $text-muted; }
     .screen-title, .section-title { height: auto; text-style: bold; }
     .screen-title { padding: 0 2; }
+    #index-aim { height: auto; max-height: 6; padding: 0 2; color: $text-muted; }
     #index-columns { height: 1; padding: 0 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     #decisions {
         width: 1fr; height: 1fr; padding: 0 1; border: none;
@@ -312,6 +316,10 @@ class DecisionBrowser(App):
             self.snapshot = snapshot
             self.thread_title, self.rows, self.read_detail, select_item, _, *header_data = snapshot
             index_screen.query_one("#index-columns", Static).update(header_data[0] if header_data else "")
+            aim = index_screen.query_one("#index-aim", Static)
+            aim_text = header_data[1] if len(header_data) > 1 else ""
+            aim.update(aim_text)
+            aim.display = bool(aim_text)
             index_screen.update_rows(previous)
             for screen in self.screen_stack[1:]:
                 title = screen.query_one(".thread-title", Static)

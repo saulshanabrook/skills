@@ -398,7 +398,17 @@ def decision_rows(entries):
     rows = list(reversed(entries))
     rows.sort(key=lambda entry: datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")),
               reverse=True)
-    return team.DecisionEntries(rows, entries.unparsed_captures, entries.unlinked_questions, entries.record_warnings)
+    return team.DecisionEntries(rows, entries.unparsed_captures, entries.unlinked_questions,
+                                entries.record_warnings, entries.aim)
+
+
+def status_aim(aim):
+    if aim is None:
+        return ""
+    text = f"Aim · {index_summary(aim.text)}"
+    if aim.review_date:
+        text += f" · Review {index_summary(aim.review_date)}"
+    return text
 
 
 def unlinked_questions_notice(entries):
@@ -417,9 +427,10 @@ def render_decision_overview(thread, entries, columns):
     if entries.unparsed_captures:
         capture_warning = "Unparsed topic captures: " + ", ".join(entries.unparsed_captures)
     record_warnings = "\n".join(f"{warning}: {mid}" for mid, warning in entries.record_warnings)
+    aim = status_aim(entries.aim)
     if not entries:
         return "\n".join(line for line in (
-            f"Status for {title}", "No tracked topics or recorded decisions.", capture_warning,
+            f"Status for {title}", aim, "No tracked topics or recorded decisions.", capture_warning,
             unlinked_notice, record_warnings,
         ) if line)
     console = Console(width=columns, highlight=False)
@@ -435,6 +446,8 @@ def render_decision_overview(thread, entries, columns):
         table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", *cells, Text(index_summary(entry.title)))
     with console.capture() as output:
         console.print(Text(f"Status for {title}", style="bold"))
+        if aim:
+            console.print(Text(aim))
         console.print(table)
         console.print()
         console.print("Run workstream status THREAD ROW to read the details.")
@@ -798,7 +811,7 @@ def decision_snapshot(thread, entries):
         notices.append(f"{count} lifecycle record {'warning' if count == 1 else 'warnings'} in Inbox")
     if unlinked_notice := unlinked_questions_notice(entries):
         notices.append(unlinked_notice)
-    return title, rows, read_detail, select_item, " · ".join(notices), header
+    return title, rows, read_detail, select_item, " · ".join(notices), header, status_aim(entries.aim)
 
 
 def browse_decisions(thread, project, item):

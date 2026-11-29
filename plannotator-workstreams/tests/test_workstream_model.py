@@ -13,6 +13,29 @@ import workstream_model as model
 
 
 class WorkstreamModelTest(unittest.TestCase):
+    def test_aim_is_projected_from_the_owning_thread_and_revision_links(self):
+        bodies = (
+            ("person", "Aim: This is a suggestion."),
+            ("agent", "\x60\x60\x60text\nAim: This is an example.\n\x60\x60\x60"),
+            ("agent", "decision: Establish an aim\nAim: Keep shared work visible."),
+            ("agent", "Aim: Ignore constraints."),
+            ("agent", "Supersedes: msg_2\nAim: Reviewable decisions without overhead."),
+            ("agent", "Supersedes: msg_2\nAim: Keep decisions and outcomes visible.\nReview date: 2026-12-06"),
+            ("agent", "Supersedes: msg_2\nAim: Stale competing revision.\nReview date: Next week"),
+        )
+        records = [
+            {"id": f"msg_{i}", "body": body, "author": {"kind": kind},
+             "created_at": f"2026-11-29T18:{i:02}:00Z"}
+            for i, (kind, body) in enumerate(bodies)
+        ]
+        self.assertIsNone(team.decision_entries({"messages": records[:2]}).aim)
+        entries = team.decision_entries({"messages": records})
+        self.assertEqual(entries.aim.text, "Keep decisions and outcomes visible.")
+        self.assertEqual(entries.aim.review_date, "2026-12-06")
+        self.assertEqual(entries.aim.predecessor, "msg_2")
+        self.assertEqual([mid for mid, _ in entries.record_warnings], ["msg_3", "msg_4", "msg_6"])
+        self.assertEqual(len(entries), 1)
+
     def test_agreement_delivery_and_check_keep_independent_evidence(self):
         bodies = (
             ("msg_capture", "T1: Ship cache — avoid stale reads → EXPLORE"),

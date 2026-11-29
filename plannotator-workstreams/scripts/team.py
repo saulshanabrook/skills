@@ -236,6 +236,7 @@ COMMIT_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/commit/[a-f0-9]{7,
                         re.IGNORECASE)
 CLOSE_LINE = re.compile(rf"(?:{'|'.join(model.CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
 REOPEN_LINE = re.compile(rf"{model.REOPEN}:[ \t]+(\S.*)", re.IGNORECASE)
+AIM_LINE = re.compile(r"Aim:[ \t]+(\S.*)", re.IGNORECASE)
 HOST_LABEL = re.compile(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
 
 
@@ -286,6 +287,14 @@ class OutcomeCheck:
 
 
 @dataclass(frozen=True)
+class Aim:
+    message_id: str
+    text: str
+    review_date: str = ""
+    predecessor: str = ""
+
+
+@dataclass(frozen=True)
 class DecisionEntry:
     message_id: str
     date: str
@@ -310,11 +319,12 @@ class DecisionEntry:
 
 
 class DecisionEntries(list):
-    def __init__(self, entries, unparsed_captures, unlinked_questions=(), record_warnings=()):
+    def __init__(self, entries, unparsed_captures, unlinked_questions=(), record_warnings=(), aim=None):
         super().__init__(entries)
         self.unparsed_captures = tuple(unparsed_captures)
         self.unlinked_questions = tuple(unlinked_questions)
         self.record_warnings = tuple(record_warnings)
+        self.aim = aim
 
 
 def message_content(body):
@@ -409,6 +419,7 @@ def decision_entries(thread):
     unparsed = {}
     unlinked = []
     warnings = []
+    aim = None
     by_id = {message["id"]: message for message in thread["messages"]}
 
     for mid, message in by_id.items():
@@ -518,6 +529,15 @@ def decision_entries(thread):
 
         if details:
             first, _, rest = details.partition("\n")
+            if not (closure or reopening) and (match := AIM_LINE.fullmatch(first.rstrip())):
+                predecessors = tuple(dict.fromkeys(headers.get("supersedes", ())))
+                fields = record_metadata(rest)
+                review_date = fields.get("review date", fields.get("review-after", ""))
+                if ((aim is None and "supersedes" not in headers)
+                        or (aim and predecessors == (aim.message_id,) and review_date)):
+                    aim = Aim(mid, match[1].strip(), review_date, predecessors[0] if predecessors else "")
+                else:
+                    warnings.append((mid, "Aim revision needs its current predecessor and a review date"))
             check = CHECK_LINE.fullmatch(first.rstrip())
             withdrawal = WITHDRAW_LINE.fullmatch(first.rstrip())
             if first.lower().startswith(("measured:", "checked:")) and not check:
@@ -654,7 +674,7 @@ def decision_entries(thread):
             ))
         elif entry.message_id not in absorbed:
             entries.append(decisions[entry.message_id])
-    return DecisionEntries(entries, unparsed, unlinked, warnings)
+    return DecisionEntries(entries, unparsed, unlinked, warnings, aim)
 
 
 def render_decisions(thread, entries):
