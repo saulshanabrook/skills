@@ -89,10 +89,10 @@ Keep the Inbox thread as the default home for decisions (`workstream decisions`)
 
 `workstream decisions` projects live topics, questions, decisions, and deliveries from these agent-recorded headers (all optional after line-1 `To:`; full model in [references/collaboration.md](references/collaboration.md#executable-lifecycle-model)):
 
-- **Capture (`T1: Title — Need → EXPLORE|CONSENT|FIX|ANSWER|NOTE`):** Place bare `Tn:` lines at the start of the body. `EXPLORE` and `CONSENT` enter `workstream decisions` live (use them whenever a task has a real design, API, format, or scope choice). When a person starts a non-trivial task in a terminal pane rather than the Inbox, the receiving host posts the initial `T1:` line quoting the request as its first Inbox post, and the facilitator (`agy`) starts `steps` for multi-step work.
+- **Capture (`T1: Title — Need → EXPLORE|CONSENT|FIX|ANSWER|NOTE`):** Place plain `Tn:` lines—no bullet or bold—at the very start of the body right after any `To:` (for example, `T1: Add cache invalidation — prevent stale reads across restarts → EXPLORE`). `EXPLORE` and `CONSENT` enter `workstream decisions` live (use them whenever a task has a real design, API, format, or scope choice); `FIX`, `ANSWER`, and `NOTE` stay in the thread without live rows. When a person starts a task taking more than a minute or involving more than one agent in a terminal pane rather than the Inbox, the receiving host posts the initial `T1:` line quoting the request as its first Inbox post, and the facilitator (`agy`) starts `steps` for multi-step work.
 - **Link work (`Topic: msg_<capture>/T1`):** Add on Explore briefs, proposals, peer reviews, or linked `:::question` posts so they group under the live topic.
 - **Decide / close (`Resolves: msg_<capture>/T1` + `decision: <outcome>`):** Record the chosen design/policy (add `Supersedes: msg_…` when replacing an earlier decision, `reopened: <reason>` to loop back during review, or `closed:`/`dropped:` to decline/defer).
-- **Deliver (`Implements: msg_<decision>` + `Shipped: <summary>`):** Link completed work to its decision revision (and post a concise final summary both in the thread and in the person's pane).
+- **Deliver (`Implements: msg_<decision>` + `Shipped: <summary>`):** Link completed work to its decision revision in the thread, and answer the person concisely in the pane where they asked.
 
 Review decisions, read the local journal offline, or inspect peer JSONL transcripts (`transcript_full.jsonl` alongside `transcript.jsonl` for agy when present):
 

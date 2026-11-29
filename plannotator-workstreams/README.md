@@ -95,7 +95,7 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
    workstream start 'My task thread' --host claude --host agy
    ```
 
-   iTerm2 opens labeled split panes (`My task thread (claude)`, `My task thread (agy)`) running at medium effort (Claude on `sonnet`) so top-level coordinators stay responsive and delegate heavy work to subagents. In a brand-new folder, approve each host's one-time folder-trust prompt if it appears. From a linked git worktree, `workstream start` resolves the main repo's Inbox project automatically (or pass `--project DIR`).
+   iTerm2 opens labeled split panes (`My task thread (claude)`, `My task thread (agy)`) running at medium effort (Claude on `sonnet`) so top-level coordinators stay responsive and delegate heavy work to subagents. In a brand-new folder, approve each host's one-time folder-trust prompt (choose **Yes** if it appears). From a linked git worktree, `workstream start` resolves the main repo's Inbox project automatically (or pass `--project DIR`).
 3. **Watch topics, decisions, and deliveries live.** Open the live browser in another terminal tab from any directory:
 
    ```sh
