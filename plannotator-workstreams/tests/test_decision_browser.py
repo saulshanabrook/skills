@@ -7,7 +7,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Markdown, OptionList, Static
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from decision_browser import DecisionBrowser, DiscussionSource, IndexScreen, ReaderScreen
+from decision_browser import AimScreen, DecisionBrowser, DiscussionSource, IndexScreen, ReaderScreen
 
 
 def read_detail(index):
@@ -26,6 +26,25 @@ def snapshot(labels):
 
 
 class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
+    async def test_long_aim_can_be_opened_without_moving_the_selection(self):
+        aim = "Aim · " + "See the work and steer it without interruptions. " * 60 + "End of aim."
+        app = DecisionBrowser("Workstream", lambda: (*snapshot(["One", "Two"]), "Status", aim))
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            await pilot.press("down")
+            index = app.screen
+            self.assertEqual(index.query_one("#index-aim").size.height, 1)
+            await pilot.press("a")
+            self.assertIsInstance(app.screen, AimScreen)
+            self.assertEqual(app.screen.query_one("#aim-dialog Static", Static).content, aim)
+            self.assertGreater(app.screen.query_one(VerticalScroll).max_scroll_y, 0)
+            app.request_refresh()
+            await app.workers.wait_for_complete()
+            await pilot.press("escape")
+            self.assertIs(app.screen, index)
+            self.assertEqual(index.query_one(OptionList).highlighted, 1)
+
     async def test_index_reader_navigation_and_independent_source(self):
         labels = ["Recorded  Use the Inbox to keep provenance through " * 4, "Answered  Yes — Keep the native report?"]
         app = DecisionBrowser("Workstream", lambda: snapshot(labels))

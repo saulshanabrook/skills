@@ -375,9 +375,11 @@ def status_cells(entry):
         report = next((report for report in reversed(entry.deliveries)
                        if report.attested and report.reference), None)
         if report:
-            implementation = (report.reach.capitalize() if report.reach else "Implemented", "green")
+            implementation = (f"Done: {report.reach or 'ref only'}", "green")
         elif any(report.attested for report in entry.deliveries):
             implementation = ("Reported (no ref)", "cyan")
+        elif report := next((report for report in reversed(entry.deliveries) if report.partial), None):
+            implementation = (f"Partial: {report.reach}" if report.reach else "Partial", "cyan")
         else:
             implementation = ("Reported", "cyan")
     measure = ("—", "dim")
@@ -700,6 +702,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 author = source["author"].get("name") or "Agent"
                 if report.attested:
                     delivery_status = "Implemented" if report.reference else "Reported (no ref)"
+                elif report.partial:
+                    delivery_status = "Partial delivery"
                 else:
                     delivery_status = "Implementation reported"
                 description = f"**{delivery_status}** · {author}"
@@ -780,8 +784,10 @@ def decision_snapshot(thread, entries):
             count = len(entry.deliveries)
             metadata += f" · {count} {'report' if count == 1 else 'reports'}"
         ids = [("Source", entry.topic.key if entry.topic else entry.message_id), *sources]
-        status = decision_index_status(entry)
-        return (index_summary(entry.title), entry.status if entry.stage_detail else status, metadata, status, body, discussion,
+        summary = " · ".join(f"{column} {label}" for (column, _), (label, _) in zip(
+            STATUS_COLUMNS, status_cells(entry),
+        ))
+        return (index_summary(entry.title), summary, metadata, "", body, discussion,
                 "\n".join(f"{label} {mid}" for label, mid in ids))
 
     rows = {}
@@ -805,7 +811,7 @@ def decision_snapshot(thread, entries):
     count = len(entries.unparsed_captures)
     notices = []
     if count:
-        notices.append(f"Unparsed topic captures: {count}")
+        notices.append(f"Unparsed topic captures: {count} (IDs in piped status)")
     if entries.record_warnings:
         count = len(entries.record_warnings)
         notices.append(f"{count} lifecycle record {'warning' if count == 1 else 'warnings'} in Inbox")

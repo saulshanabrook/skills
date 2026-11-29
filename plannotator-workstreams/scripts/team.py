@@ -218,6 +218,7 @@ CAPTURE_SLOT = re.compile(r"T[1-9][0-9]*:", re.IGNORECASE)
 CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
 RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
+PARTIAL_SUMMARY = re.compile(rf"{model.PARTIAL}:[ \t]+\S", re.IGNORECASE)
 CHECK_LINE = re.compile(
     rf"(?:Measured|Checked):[ \t]+({'|'.join(model.CHECK_OUTCOMES)})(?:[ \t]+[—–-][ \t]+(\S.*))?",
     re.IGNORECASE,
@@ -277,6 +278,7 @@ class Delivery:
     reference: str = ""
     reach: str = ""
     reference_from_prose: bool = False
+    partial: bool = False
 
 
 @dataclass(frozen=True)
@@ -438,14 +440,24 @@ def decision_entries(thread):
         local_ref = any(LOCAL_TOPIC.fullmatch(key) for key in targets)
 
         if is_agent:
+            if predecessors := headers.get("corrects capture"):
+                topic = scoped[0] if len(targets) == len(scoped) == 1 else None
+                if topic:
+                    capture, _, slot = topic.key.partition("/")
+                    for predecessor in dict.fromkeys(predecessors):
+                        if (predecessor in unparsed and capture != predecessor
+                                and by_id[capture]["created_at"] >= by_id[predecessor]["created_at"]):
+                            unparsed[predecessor].discard(slot)
+                            if not unparsed[predecessor]:
+                                del unparsed[predecessor]
             for line in details.splitlines():
                 if not line.strip():
                     continue
                 match = CAPTURE_LINE.fullmatch(line)
                 if match is None:
-                    if CAPTURE_SLOT.match(line):
+                    if slot_match := CAPTURE_SLOT.match(line):
                         if CAPTURE_ARROW.search(line):
-                            unparsed[mid] = None
+                            unparsed.setdefault(mid, set()).add(slot_match[0][:-1].upper())
                         continue
                     break
                 slot, title, need, process = match.groups()
@@ -454,7 +466,7 @@ def decision_entries(thread):
                 if "topic" in headers and not local_ref:
                     matching = [topic for topic in scoped if topic.key.endswith("/" + slot)]
                     if len(matching) != 1:
-                        unparsed[mid] = None
+                        unparsed.setdefault(mid, set()).add(slot)
                         continue
                     topic = matching[0]
                     reclassified.add(topic.key)
@@ -567,12 +579,22 @@ def decision_entries(thread):
                         fields = record_metadata(details)
                         # Optional field lines can precede the attestation, but a
                         # quoted or fenced attestation is still ordinary prose.
-                        summary = next((line for line in details.splitlines() if line.strip() and not (
-                            (match := METADATA_LINE.fullmatch(line.rstrip()))
-                            and match[1].lower() in ("ref", "reach")
-                        )), "")
-                        attested = bool(SHIPPED_SUMMARY.match(summary))
-                        if attested and (inline := INLINE_DELIVERY.search(summary)):
+                        summaries = []
+                        for line in details.splitlines():
+                            match = METADATA_LINE.fullmatch(line.rstrip())
+                            if not line.strip() or (match and match[1].lower() in ("ref", "reach")):
+                                continue
+                            if SHIPPED_SUMMARY.match(line) or PARTIAL_SUMMARY.match(line):
+                                summaries.append(line)
+                            else:
+                                break
+                        summary = summaries[0] if summaries else ""
+                        attested = any(SHIPPED_SUMMARY.match(line) for line in summaries)
+                        partial = any(PARTIAL_SUMMARY.match(line) for line in summaries)
+                        if attested and partial:
+                            warnings.append((mid, "Conflicting Partial and Shipped markers"))
+                            attested = partial = False
+                        if (attested or partial) and (inline := INLINE_DELIVERY.search(summary)):
                             inline_parts = (inline[1] + ":" + inline[2]).split(",")
                             for part in inline_parts:
                                 field_name, _, value = part.partition(":")
@@ -583,7 +605,7 @@ def decision_entries(thread):
                             warnings.append((mid, "Unparsed delivery field: reach"))
                         if "ref" in fields and not fields["ref"]:
                             warnings.append((mid, "Unparsed delivery field: ref"))
-                        if attested and "ref" not in fields and "legacy ref" not in fields:
+                        if (attested or partial) and "ref" not in fields and "legacy ref" not in fields:
                             commit_urls = set(COMMIT_URL.findall(summary))
                             if len(commit_urls) == 1:
                                 fields["legacy ref"] = f"<{commit_urls.pop()}>"
@@ -592,7 +614,8 @@ def decision_entries(thread):
                         delivery = Delivery(message, details, attested,
                                             fields.get("ref", fields.get("legacy ref", "")),
                                             reach if reach in model.DELIVERY_REACHES else "",
-                                            reference_from_prose="ref" not in fields and "legacy ref" in fields)
+                                            reference_from_prose="ref" not in fields and "legacy ref" in fields,
+                                            partial=partial)
                     reports.setdefault(target, []).append(delivery)
                     if topic:
                         topic.activity = max(topic.activity, date)

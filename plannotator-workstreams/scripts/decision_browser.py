@@ -9,7 +9,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, Static
 
 from workstream_model import TEXTUAL_STAGE_STYLES
@@ -24,7 +24,25 @@ class DecisionIndex(OptionList):
     ]
 
 
+class AimScreen(ModalScreen):
+    BINDINGS = [Binding("escape", "dismiss", "Back", key_display="Esc")]
+
+    def __init__(self, aim):
+        super().__init__()
+        self.aim = aim
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="aim-dialog"):
+            yield Static(self.aim, markup=False)
+        yield Footer()
+
+    def on_mount(self):
+        self.query_one(VerticalScroll).focus()
+
+
 class IndexScreen(Screen):
+    BINDINGS = [Binding("a", "show_aim", "Full aim")]
+
     def compose(self) -> ComposeResult:
         yield Static(self.app.thread_title, classes="thread-title", markup=False)
         yield Static("Status", classes="screen-title", markup=False)
@@ -39,6 +57,16 @@ class IndexScreen(Screen):
 
     def on_mount(self):
         self.query_one(OptionList).focus()
+
+    def check_action(self, action, parameters):
+        if action == "show_aim":
+            return self.query_one("#index-aim", Static).display
+        return super().check_action(action, parameters)
+
+    def action_show_aim(self):
+        aim = self.query_one("#index-aim", Static)
+        if aim.display:
+            self.app.push_screen(AimScreen(str(aim.content)))
 
     def update_rows(self, previous):
         choices = self.query_one(OptionList)
@@ -97,7 +125,7 @@ class DiscussionSource(Collapsible):
 
 class ReaderScreen(Screen):
     BINDINGS = [
-        Binding("escape,backspace", "index", "All decisions", key_display="Esc"),
+        Binding("escape,backspace", "index", "Back to status", key_display="Esc"),
         Binding("left_square_bracket,p", "previous_decision", "Previous", key_display="[/p"),
         Binding("right_square_bracket,n", "next_decision", "Next", key_display="]/n"),
         Binding("d", "discussion", "Discussion"),
@@ -121,7 +149,7 @@ class ReaderScreen(Screen):
             with Vertical(id="reader-toolbar-content"):
                 yield Static(self.app.thread_title, classes="thread-title", markup=False)
                 with Horizontal(id="reader-actions"):
-                    yield Button("All decisions", id="index", compact=True)
+                    yield Button("Back to status", id="index", compact=True)
                     yield Button("Previous", id="previous", compact=True)
                     yield Button("Next", id="next", compact=True)
                 yield Static("", id="reader-status", classes="live-status", markup=False)
@@ -250,7 +278,9 @@ class DecisionBrowser(App):
     .thread-title { height: auto; padding: 0 2; color: $text-muted; }
     .screen-title, .section-title { height: auto; text-style: bold; }
     .screen-title { padding: 0 2; }
-    #index-aim { height: auto; max-height: 6; padding: 0 2; color: $text-muted; }
+    #index-aim { height: 1; padding: 0 2; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
+    AimScreen { align: center middle; }
+    #aim-dialog { width: 1fr; max-width: 92; height: auto; max-height: 80%; padding: 1 2; background: $panel; }
     #index-columns { height: 1; padding: 0 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     #decisions {
         width: 1fr; height: 1fr; padding: 0 1; border: none;
@@ -320,10 +350,11 @@ class DecisionBrowser(App):
             aim_text = header_data[1] if len(header_data) > 1 else ""
             aim.update(aim_text)
             aim.display = bool(aim_text)
+            index_screen.refresh_bindings()
             index_screen.update_rows(previous)
             for screen in self.screen_stack[1:]:
-                title = screen.query_one(".thread-title", Static)
-                if title.content != self.thread_title:
+                title = next(iter(screen.query(".thread-title").results(Static)), None)
+                if title is not None and title.content != self.thread_title:
                     title.update(self.thread_title)
         notice = self.snapshot[4] if self.snapshot is not None else ""
         index_screen.query_one("#index-status", Static).update(self.refresh_status)
@@ -333,7 +364,7 @@ class DecisionBrowser(App):
         if isinstance(self.screen, ReaderScreen):
             if self.screen.detail is not None:
                 self.screen.update_status()
-        elif snapshot is not None and self.item is not None:
+        elif self.screen is index_screen and snapshot is not None and self.item is not None:
             item, self.item = self.item, None
             selected = select_item(item)
             if selected is not None:

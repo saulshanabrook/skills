@@ -163,6 +163,7 @@ The person can steer in prose or answer a native question.
 | --- | --- |
 | `T1: Title — Need → EXPLORE` | Captures a topic. Classes are EXPLORE, CONSENT, FIX, ANSWER, NOTE. Tracked classes: EXPLORE, CONSENT, FIX. |
 | `decision: Outcome` | Records a decision revision. |
+| `Corrects capture: msg_bad` | Retires the warning for the valid replacement slot named in Topic:. |
 | `Topic: msg_capture/T1` | Links work or a question to a topic. A restated capture reclassifies it. |
 | `Resolves: msg_capture/T1, msg_capture/T2` | Links a decision or closing note to its topics. |
 | `Implements: msg_decision, msg_capture/T1` | Links delivery evidence to decision revisions or direct FIX topics with no decision. |
@@ -177,8 +178,11 @@ The person can steer in prose or answer a native question.
 | `Topic: msg_decision` + `Withdrawn: Reason` | Withdraws that exact decision revision and retains its implementation and measurements. |
 | `Ref: Reference` / `Reach: local` | Names a delivery reference and its reported destination independently. Allowed reach: local, branch, main, released. |
 | `Topic: msg_decision` + `Measured: working — Evidence` | Records a measurement of the outcome on that revision or a direct FIX topic. Outcomes: working, adjust, reopen. |
+| `Partial: Summary` | Records a delivered slice of the linked work with optional `Ref:` and `Reach:`. Only a `Shipped:` attestation completes its target. |
 | `Aim: Statement` | Records the current aim in the owning thread after the team has established it. A revision uses `Supersedes: msg_previous_aim` and `Review date:`. |
 
+Start with `Partial:` when work remains. Use `Shipped:` only when the whole target is done.
+A report with both markers is flagged and does not complete the target.
 Delivery references and reach are reported by the author. The projection does not resolve them.
 Delivery fields can also appear together at the end of the attestation, as in
 `Shipped: Added the cache (ref: c0ffee1, reach: branch)`.

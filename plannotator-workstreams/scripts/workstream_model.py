@@ -12,11 +12,13 @@ DECISION = "decision"
 REOPEN = "reopened"
 CLOSURES = ("closed", "dropped")
 SHIPPED = "Shipped"
+PARTIAL = "Partial"
 CHECK_OUTCOMES = ("working", "adjust", "reopen")
 DELIVERY_REACHES = ("local", "branch", "main", "released")
 AGREEMENT_FIELDS = ("Working if", "Review date", "Review-after", "Live", "In effect",
                     "Consent", "Implementation", "Delivery")
 LINK_MARKERS = {
+    "Corrects capture": ("msg_bad", "Retires the warning for the valid replacement slot named in Topic:."),
     "Topic": ("msg_capture/T1", "Links work or a question to a topic. A restated capture reclassifies it."),
     "Resolves": ("msg_capture/T1, msg_capture/T2", "Links a decision or closing note to its topics."),
     "Implements": ("msg_decision, msg_capture/T1",
@@ -172,9 +174,13 @@ def render_reference():
         "Allowed reach: " + ", ".join(DELIVERY_REACHES) + ". |",
         "| `Topic: msg_decision` + `Measured: working — Evidence` | Records a measurement of the outcome on that revision "
         "or a direct FIX topic. Outcomes: " + ", ".join(CHECK_OUTCOMES) + ". |",
+        "| `Partial: Summary` | Records a delivered slice of the linked work with optional `Ref:` and `Reach:`. "
+        "Only a `Shipped:` attestation completes its target. |",
         "| `Aim: Statement` | Records the current aim in the owning thread after the team has established it. "
         "A revision uses `Supersedes: msg_previous_aim` and `Review date:`. |",
-        "", "Delivery references and reach are reported by the author. The projection does not resolve them.",
+        "", "Start with `Partial:` when work remains. Use `Shipped:` only when the whole target is done.",
+        "A report with both markers is flagged and does not complete the target.",
+        "Delivery references and reach are reported by the author. The projection does not resolve them.",
         "Delivery fields can also appear together at the end of the attestation, as in",
         "`Shipped: Added the cache (ref: c0ffee1, reach: branch)`.",
         "Each measurement names one target. A missing or ambiguous target is flagged.",

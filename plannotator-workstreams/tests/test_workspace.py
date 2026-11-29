@@ -418,7 +418,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(select("1"), 0)
         self.assertEqual(select("msg_fix/T1"), 0)
         self.assertNotIn("\n", next(iter(rows.values())).plain)
-        self.assertEqual([value for value, _ in workspace.status_cells(entries[0])], ["—", "Branch", "Working"])
+        self.assertEqual([value for value, _ in workspace.status_cells(entries[0])], ["—", "Done: branch", "Working"])
         self.assertEqual([value for value, _ in workspace.status_cells(entries[2])], ["Live", "None", "—"])
 
     def test_decision_detail_includes_cited_posts_and_the_request_branch(self):
@@ -497,14 +497,14 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(select("msg_capture/T1"), 0)
         self.assertEqual([entry.topic.key for entry in workspace.match_decision_item(entries, "msg_joint")],
                          ["msg_capture/T1", "msg_capture/T2"])
-        self.assertEqual(detail(0)[1], "Reported (no ref)")
+        self.assertEqual(detail(0)[1], "Decision Recorded · Impl Reported (no ref) · Measure —")
         self.assertIn("## Decision", detail(0)[4])
         self.assertIn("## Implementation", detail(0)[4])
         self.assertIn("## Measure", detail(0)[4])
         self.assertIn("No measurement of the outcome recorded.", detail(0)[4])
         self.assertIn("Shipped: The reader now shows short descriptions.", detail(0)[4])
         self.assertNotIn("Late release", detail(0)[4])
-        self.assertEqual(detail(1)[1], "Superseded")
+        self.assertIn("Decision Superseded", detail(1)[1])
 
     def test_near_miss_capture_is_reported_in_index_without_creating_a_row(self):
         fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
@@ -515,7 +515,8 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(entries, [])
         self.assertEqual(entries.unparsed_captures, ("msg_capture",))
         self.assertIn("Unparsed topic captures: msg_capture", workspace.render_decision_overview(record, entries, 80))
-        self.assertEqual(workspace.decision_snapshot(record, entries)[4], "Unparsed topic captures: 1")
+        self.assertEqual(workspace.decision_snapshot(record, entries)[4],
+                         "Unparsed topic captures: 1 (IDs in piped status)")
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
         sid = self.register("claude", self.root)

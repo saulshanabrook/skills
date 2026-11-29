@@ -13,6 +13,34 @@ import workstream_model as model
 
 
 class WorkstreamModelTest(unittest.TestCase):
+    def test_capture_correction_retires_only_the_replaced_slot_and_partial_stays_open(self):
+        bodies = (
+            ("msg_bad", "T1: Missing need → FIX\nT2: Also malformed → EXPLORE"),
+            ("msg_fixed", "T1: Fix stale entries — prevent an old result → FIX"),
+            ("msg_wrong_slot", "Topic: msg_fixed/T1\nCorrects capture: msg_missing"),
+            ("msg_correction", "Topic: msg_fixed/T1\nCorrects capture: msg_bad"),
+            ("msg_slice", "Implements: msg_fixed/T1\nPartial: First slice (ref: c0ffee1, reach: main)"),
+            ("msg_ship", "Implements: msg_fixed/T1\nShipped: All slices complete.\nRef: c0ffee2\nReach: main"),
+            ("msg_fixedsecond", "T2: Explore retries — agree on safe defaults → EXPLORE"),
+            ("msg_correction_second", "Topic: msg_fixedsecond/T2\nCorrects capture: msg_bad"),
+            ("msg_conflict", "Implements: msg_fixed/T1\nPartial: More work.\nShipped: Done."),
+        )
+        messages = [{"id": mid, "body": body, "author": {"kind": "agent", "name": "Peer"},
+                     "created_at": f"2026-11-29T18:{i:02}:00Z"} for i, (mid, body) in enumerate(bodies)]
+        pending = team.decision_entries({"messages": messages[:5]})
+        self.assertEqual(pending.unparsed_captures, ("msg_bad",))
+        entry, = pending
+        self.assertEqual(entry.stage, "Implementation reported")
+        self.assertTrue(entry.deliveries[0].partial)
+        self.assertFalse(entry.deliveries[0].attested)
+        self.assertEqual((entry.deliveries[0].reference, entry.deliveries[0].reach), ("c0ffee1", "main"))
+        delivered = team.decision_entries({"messages": messages})
+        self.assertEqual(delivered.unparsed_captures, ())
+        self.assertEqual(delivered[0].stage, "Shipped")
+        self.assertEqual(len(delivered[0].deliveries), 3)
+        self.assertFalse(delivered[0].deliveries[-1].attested)
+        self.assertEqual(delivered.record_warnings, (("msg_conflict", "Conflicting Partial and Shipped markers"),))
+
     def test_aim_is_projected_from_the_owning_thread_and_revision_links(self):
         bodies = (
             ("person", "Aim: This is a suggestion."),
