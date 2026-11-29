@@ -317,12 +317,16 @@ class WorkspaceTest(unittest.TestCase):
         record = {"thread_id": self.thread, "messages": [
             post(self.thread, None, person, "Overall workstream goal"),
             post("msg_unrelated", self.thread, person, "Another task"),
-            post("msg_evidence", self.thread, agent, "Earlier evidence"),
+            post("msg_evidence", self.thread, agent, "Earlier evidence\n\n# Source heading\n\n```md\n# Keep this code\n```"),
             post("msg_request", self.thread, person, "Find the need"),
             post("msg_approach1", "msg_request", agent, "First approach"),
             post("msg_approach2", "msg_request", agent, "Second approach"),
-            post("msg_close", "msg_approach1", agent, "decision: Use the first approach\nSee `msg_evidence`."),
-            post("msg_later", "msg_request", person, "Later follow-up"),
+            post("msg_close", "msg_approach1", agent, "decision: Use the first approach\nWhy: Evidence (`msg_evidence`).\n\n"
+                 "Keep (msg_unknown) and `copy (msg_evidence)`.\n\n```md\nKeep (msg_evidence)\n```"),
+            post("msg_later", "msg_request", person, "Implements: msg_close\nPerson paste"),
+            post("msg_indented", "msg_close", agent, "    Implements: msg_close\nIndented example"),
+            post("msg_fenced", "msg_close", agent, "```md\nImplements: msg_close\nFenced example\n```"),
+            post("msg_release", self.thread, agent, "To: codex\n\nImplements: `msg_close`\n\nPublished the first approach."),
         ]}
         entries = workspace.team.decision_entries(record)
         with contextlib.redirect_stdout(io.StringIO()) as output:
@@ -330,10 +334,20 @@ class WorkspaceTest(unittest.TestCase):
         report = output.getvalue()
         self.assertTrue(report.startswith("# Use the first approach\n"))
         self.assertIn("### Claude Code · `msg_approach2`", report)
-        for body in ("Earlier evidence", "Find the need", "First approach", "Second approach"):
+        self.assertIn("Why: Evidence (`msg_evidence`).", report)
+        self.assertIn("#### Source heading", report)
+        self.assertIn("# Keep this code", report)
+        for body in ("Earlier evidence", "Find the need", "First approach", "Second approach", "Published the first approach."):
             self.assertIn(body, report)
-        for body in ("Overall workstream goal", "Another task", "Later follow-up"):
+        for body in ("Overall workstream goal", "Another task", "Person paste", "Indented example", "Fenced example"):
             self.assertNotIn(body, report)
+        reports = workspace.implementation_reports(record, entries)
+        (_, body, discussion, sources), = workspace.decision_detail_sections(record, entries, entries, reports, human=True)
+        self.assertIn("Why: Evidence.", body)
+        self.assertIn("Keep (msg_unknown) and `copy (msg_evidence)`", body)
+        self.assertIn("```md\nKeep (msg_evidence)\n```", body)
+        self.assertIn("`msg_evidence`", discussion)
+        self.assertEqual(sources, [("Implementation report", "msg_release")])
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
         sid = self.register("claude", self.root)

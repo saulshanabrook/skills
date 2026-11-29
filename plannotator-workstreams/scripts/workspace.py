@@ -15,7 +15,6 @@ import sys
 from uuid import UUID
 
 from rich.console import Console
-from rich.markdown import Markdown
 from rich.table import Table
 from rich.text import Text
 
@@ -301,7 +300,62 @@ def decision_discussion(thread, entry):
     return [source for mid, source in messages.items() if mid in linked and source.get("body")]
 
 
-def decision_detail_sections(thread, entries, selected, *, terminal):
+IMPLEMENTATION_LINE = re.compile(r"Implements:[ \t]+`?(msg_[A-Za-z0-9]+)`?[ \t]*", re.IGNORECASE)
+MESSAGE_REFERENCE = re.compile(r"\bmsg_[A-Za-z0-9]+\b")
+CITATION_GROUP = re.compile(r"[ \t]+\((`?msg_[A-Za-z0-9]+`?(?:,\s+`?msg_[A-Za-z0-9]+`?)*)\)")
+SOURCES_LINE = re.compile(r"- (?:\*\*Sources:\*\*|Sources:)[ \t]+(`?msg_[A-Za-z0-9]+`?(?:,\s+`?msg_[A-Za-z0-9]+`?)*)\s*")
+INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
+FEEDBACK_ENVELOPE = re.compile(
+    r"\A# Feedback on your messages\n\nThe following feedback is on the text of your messages in this thread,"
+    r"[^\n]*\n\n(?=## Feedback on your message from )"
+)
+
+
+def implementation_reports(thread, entries):
+    decision_ids = {entry.message_id for entry in entries if not entry.question_key}
+    reports = {}
+    seen = set()
+    for message in thread["messages"]:
+        if message["author"]["kind"] == "agent":
+            first, _, report = team.message_content(message.get("body") or "").partition("\n")
+            match = IMPLEMENTATION_LINE.fullmatch(first.rstrip())
+            if match and match[1] in seen and report.strip():
+                reports.setdefault(match[1], []).append((message, report.strip()))
+        if message["id"] in decision_ids:
+            seen.add(message["id"])
+    return reports
+
+
+def reading_markdown(body, *, linked_ids=(), quoted=False):
+    """Clean prose only where a source remains addressable, preserving code."""
+    lines = []
+    fence = None
+    for line in body.splitlines(keepends=True):
+        # Recognize nested fences as well as fences at the document margin.
+        content = line.lstrip(" >\t")
+        delimiter = re.match(r"(`{3,}|~{3,})([^\r\n]*)", content)
+        if fence:
+            if delimiter and delimiter[1].startswith(fence) and not delimiter[2].strip():
+                fence = None
+        elif delimiter:
+            fence = delimiter[1]
+        else:
+            if linked_ids and not line.startswith(("    ", "\t", ">")):
+                footer = SOURCES_LINE.fullmatch(line)
+                if footer and set(MESSAGE_REFERENCE.findall(footer[1])) <= linked_ids:
+                    continue
+                code = [span.span() for span in INLINE_CODE.finditer(line)]
+                line = CITATION_GROUP.sub(
+                    lambda match: "" if all(mid in linked_ids for mid in MESSAGE_REFERENCE.findall(match[1]))
+                    and not any(start <= match.start() < end for start, end in code) else match[0], line,
+                )
+            if quoted:
+                line = re.sub(r"^( {0,3})#{1,6}(?=[ \t])", r"\1####", line)
+        lines.append(line)
+    return "".join(lines)
+
+
+def decision_detail_sections(thread, entries, selected, reports, *, human):
     by_id = {message["id"]: message for message in thread["messages"]}
     for entry in selected:
         sections = []
@@ -337,46 +391,71 @@ def decision_detail_sections(thread, entries, selected, *, terminal):
                     if parent == reply or reply in re.findall(r"\bmsg_[A-Za-z0-9]+\b", candidate.details):
                         sources.append((f"Related decision · row {index}", candidate.message_id))
         if entry.replaced_by:
-            sections.append(f"Superseded by `{entry.replaced_by}`")
+            sources.append(("Superseded by", entry.replaced_by))
         details = entry.details
         if entry.question_key and entry.outcome:
             details = details.removeprefix(entry.outcome).lstrip()
-        if details:
-            sections.append(details)
         discussion = [] if entry.question_key else decision_discussion(thread, entry)
-        if discussion:
-            sections.append("**Linked discussion**" if terminal else "## Linked discussion")
+        linked_ids = {source["id"] for source in discussion}
+        if not entry.question_key:
+            sections.append("**Implementation**")
+            deliveries = reports.get(entry.message_id, ())
+            if not deliveries:
+                sections.append("No implementation report linked.")
+            for source, report in deliveries:
+                author = source["author"].get("name") or "Agent"
+                sections.extend((f"Reported by {author}", reading_markdown(report, quoted=True)))
+                sources.append(("Implementation report", source["id"]))
+        if details:
+            sections.append(reading_markdown(details, linked_ids=linked_ids) if human else details)
+        discussion_sections = []
         for source in discussion:
             author = source["author"].get("name") or source["author"]["kind"].capitalize()
-            label = f"**{author}** · {source['id']}" if terminal else f"### {author} · `{source['id']}`"
-            sections.extend((label, source["body"]))
-        yield entry, "\n\n".join(sections), sources
+            body = source["body"]
+            if human and source["author"]["kind"] == "person":
+                body = FEEDBACK_ENVELOPE.sub("", body)
+            label = f"### {author} · `{source['id']}`"
+            discussion_sections.extend((label, reading_markdown(body, quoted=True)))
+        yield entry, "\n\n".join(sections), "\n\n".join(discussion_sections), sources
 
 
 def print_decision_detail(thread, entries, selected):
-    terminal = sys.stdout.isatty()
-    console = Console(width=min(shutil.get_terminal_size().columns, 96), highlight=False) if terminal else None
-    for index, (entry, body, sources) in enumerate(decision_detail_sections(thread, entries, selected, terminal=terminal)):
+    reports = implementation_reports(thread, entries)
+    for index, (entry, body, discussion, sources) in enumerate(
+            decision_detail_sections(thread, entries, selected, reports, human=False)):
         title = decision_label(entry)
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
         if index:
             print()
-        if console is None:
-            footer = "\n\n".join(f"{label} `{mid}`" for label, mid in sources)
-            print(f"# {title}\n\n{entry.status} · {metadata} · `{entry.message_id}`\n\n{body}\n\n{footer}".rstrip())
-        else:
-            console.print(Text(title, style="bold", justify="left"))
-            color = DECISION_STATUS_STYLES.get(entry.status.split(" (")[0], "")
-            status = Text().append(entry.status, style=color)
-            status.append(f" · {metadata} · {entry.message_id}", style="dim")
-            console.print(status)
-            if body:
-                console.print()
-                console.print(Markdown(body, justify="left"))
-            if sources:
-                console.print()
-                console.print(Text("\n".join(f"{label} {mid}" for label, mid in sources), style="dim"))
+        footer = "\n\n".join(f"{label} `{mid}`" for label, mid in sources)
+        if discussion:
+            body = f"{body}\n\n## Linked discussion\n\n{discussion}"
+        print(f"# {title}\n\n{entry.status} · {metadata} · `{entry.message_id}`\n\n{body}\n\n{footer}".rstrip())
+
+
+def browse_decisions(thread, entries, initial):
+    try:
+        from decision_browser import DecisionBrowser
+    except ModuleNotFoundError as exc:
+        if exc.name != "textual":
+            raise
+        raise ValueError("Update the Workstreams tool installation with uv tool install -e to load Textual.") from exc
+
+    reports = implementation_reports(thread, entries)
+
+    def read_detail(index):
+        (entry, body, discussion, sources), = decision_detail_sections(
+            thread, entries, entries[index:index + 1], reports, human=True,
+        )
+        timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
+        metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
+        color = DECISION_STATUS_STYLES.get(entry.status.split(" (")[0], "")
+        ids = [("Source", entry.message_id), *sources]
+        return entry.status, metadata, color, body, discussion, "\n".join(f"{label} {mid}" for label, mid in ids)
+
+    title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
+    DecisionBrowser(title, [decision_label(entry) for entry in entries], read_detail, initial).run()
 
 
 def main():
@@ -416,8 +495,10 @@ def main():
             record = team.read_decision_thread(thread, project)
             entries = team.decision_entries(record)
             if not args.item:
-                width = shutil.get_terminal_size().columns if sys.stdout.isatty() else 100
-                print(render_decision_overview(record, entries, width))
+                if entries and sys.stdin.isatty() and sys.stdout.isatty():
+                    browse_decisions(record, entries, len(entries) - 1)
+                else:
+                    print(render_decision_overview(record, entries, 100))
                 return
             if args.item.isdecimal():
                 index = int(args.item)
@@ -426,7 +507,10 @@ def main():
                 selected = [entry for entry in entries if entry.message_id == args.item]
             if not selected:
                 raise ValueError(f"No decision record matches {args.item!r}. Run workstream decisions THREAD to see the rows.")
-            print_decision_detail(record, entries, selected)
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                browse_decisions(record, entries, entries.index(selected[0]))
+            else:
+                print_decision_detail(record, entries, selected)
             return
         if args.action == "pause":
             if args.cwd:

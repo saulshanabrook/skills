@@ -215,18 +215,20 @@ class DecisionEntry:
     question: Optional[dict] = None
 
 
+def message_content(body):
+    if ADDRESS_LINE.match(body):
+        body = body.partition("\n")[2]
+    # The CLI's post action inserts this label before the actual message.
+    return re.sub(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n)", "", body.lstrip("\r\n")).lstrip("\r\n")
+
+
 def decision_entries(thread):
     """Collect native question cards and explicit decision posts in thread order."""
     decisions = {}
     superseded = {}
     messages = thread["messages"]
     for message in messages:
-        body = message.get("body") or ""
-        if ADDRESS_LINE.match(body):
-            body = body.partition("\n")[2]
-        # The CLI's post action inserts this label before the actual message.
-        body = re.sub(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n)", "", body.lstrip())
-        first, _, details = body.lstrip().partition("\n")
+        first, _, details = message_content((message.get("body") or "").lstrip()).lstrip().partition("\n")
         match = DECISION_LINE.fullmatch(first.rstrip())
         if match:
             mid = message["id"]

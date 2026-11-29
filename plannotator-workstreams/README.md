@@ -88,10 +88,10 @@ You can list, inspect decisions, pause, or resume workstreams from any directory
 
 ### Reviewing decisions
 
-`workstream decisions` lists Inbox question cards and closing `decision:` posts in chronological order. The table shows the outcome when available and the question while it is open. This example uses a workstream called `My task thread`.
+`workstream decisions` lists Inbox question cards and closing `decision:` posts in chronological order. In a terminal it opens an interactive split view; piping shows a plain chronological table (the outcome when available, or the question while open). This example pipes the table for `My task thread`.
 
 ```text
-$ workstream decisions 'My task thread'
+$ workstream decisions 'My task thread' | cat
 Decisions for My task thread
 #  WHEN (LOCAL)      STATUS    OUTCOME / QUESTION
 1  2026-11-28 16:42  Answered  Launch agents in split panes
@@ -124,8 +124,8 @@ Recorded · Antigravity · 2026-11-28 17:44 · `msg_example03`
 Render the table with Rich inside `workstream` so the watcher hook can stay on system Python.
 ```
 
-- **How it works.** The text after `decision:` becomes the table outcome and the detail title. Put `Supersedes: msg_…` immediately below it to mark an earlier decision superseded. Open a `decision:` row to see the rationale, cited messages, and traced Inbox replies. Open a `:::question` row to see its context, options with the answer marked, recommendation rationale, any note, and the row number of any linked closing decision.
-- **Terminal and piped output.** `workstream` uses Rich in a terminal. Piped tables use plain text and piped item details use Markdown. Use `workstream-thread decisions THREAD_ID` for the full chronological Markdown report.
+- **How it works.** The text after `decision:` becomes the list outcome and the detail title, `What changes:` summarizes the agreed changes, and `Supersedes: msg_…` immediately below the outcome marks an earlier decision superseded. Publisher updates with `Implements: msg_…` appear as an **Implementation** block right below the decision. Open a `decision:` row to see its changes, implementation, rationale, and expandable linked discussion (cited messages and traced Inbox replies). Open a `:::question` row to see its context, options with the answer marked, recommendation rationale, any note, and the row number of any linked closing decision.
+- **Interactive TUI and piped output.** In a terminal, `workstream decisions 'My task thread'` opens an interactive Textual split view (selecting the latest row by default): use `↑`/`↓` or `j`/`k` to choose a row, `Tab` to move focus between the list and details, `Enter` or click on the discussion header to expand it, and `q` to quit (pass a row number or message ID to preselect the row or first matching card). When piped, `workstream decisions` emits plain text tables or full Markdown with message IDs (all matching cards for a message ID). Use `workstream-thread decisions THREAD_ID` for the full chronological Markdown report.
 
 ---
 
