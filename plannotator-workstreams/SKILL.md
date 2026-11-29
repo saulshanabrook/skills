@@ -99,7 +99,7 @@ workstream-thread catch-up "$THREAD_ID" --project "$PROJECT" --host "$HOST" --li
 workstream-thread peer-log "$THREAD_ID" --peer agy
 ```
 
-`threads` emits JSON Lines. Add `--json` to `history` or `catch-up` for full JSON Lines records. Omit `--mark-read` to preview `catch-up`. `workstream decisions` uses the local Inbox service to list question cards and `decision:` posts. It marks unsent picks as pending. Pass a row number or message ID for details. Run `workstream-thread decisions "$THREAD_ID"` for the full Markdown report. Keep transcript paths and cursors in local state. Post only findings the task needs.
+`threads` emits JSON Lines. Add `--json` to `history` or `catch-up` for full JSON Lines records. Omit `--mark-read` to preview `catch-up`. `workstream decisions` uses the local Inbox service to list question cards and `decision:` posts. It marks unsent picks as pending. Pass a row number or message ID to view that item's rationale and traced discussion. Run `workstream-thread decisions "$THREAD_ID"` for the full Markdown report. Keep transcript paths and cursors in local state. Post only findings the task needs.
 
 ## Evolve this skill from feedback, friction, and stream reviews
 

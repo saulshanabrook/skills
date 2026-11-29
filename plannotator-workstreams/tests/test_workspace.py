@@ -324,9 +324,35 @@ class WorkspaceTest(unittest.TestCase):
             args[3] = item
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 workspace.main()
+            self.assertTrue(output.getvalue().startswith("# Use the Inbox"))
             self.assertIn("Why: The reasoning is available in details.", output.getvalue())
             self.assertIn("`msg_outcome`", output.getvalue())
             self.assertNotIn("Which option?", output.getvalue())
+
+    def test_decision_detail_includes_cited_posts_and_the_request_branch(self):
+        def post(mid, parent, author, body):
+            return {"id": mid, "reply_to": parent, "author": author, "body": body,
+                    "created_at": "2026-11-28T01:00:00Z"}
+
+        person = {"kind": "person"}
+        agent = {"kind": "agent", "name": "Claude Code"}
+        record = {"thread_id": self.thread, "messages": [
+            post(self.thread, None, person, "Overall workstream goal"),
+            post("msg_unrelated", self.thread, person, "Another task"),
+            post("msg_evidence", self.thread, agent, "Earlier evidence"),
+            post("msg_request", self.thread, person, "Find the need"),
+            post("msg_approach1", "msg_request", agent, "First approach"),
+            post("msg_approach2", "msg_request", agent, "Second approach"),
+            post("msg_close", "msg_approach1", agent, "decision: Use the first approach\nSee `msg_evidence`."),
+            post("msg_later", "msg_request", person, "Later follow-up"),
+        ]}
+        report = workspace.render_decision_detail(record, workspace.team.decision_entries(record))
+        self.assertTrue(report.startswith("# Use the first approach\n"))
+        self.assertIn("### Claude Code · `msg_approach2`", report)
+        for body in ("Earlier evidence", "Find the need", "First approach", "Second approach"):
+            self.assertIn(body, report)
+        for body in ("Overall workstream goal", "Another task", "Later follow-up"):
+            self.assertNotIn(body, report)
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
         sid = self.register("claude", self.root)

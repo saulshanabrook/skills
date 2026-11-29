@@ -7,6 +7,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -272,6 +273,11 @@ def list_workstreams(project, *, include_resolved=False):
         print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
 
 
+def decision_label(entry):
+    label = " ".join((entry.outcome or entry.title).replace("`", "").split())
+    return "".join(ch for ch in label if ch.isprintable())
+
+
 def render_decision_overview(thread, entries, columns):
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
@@ -289,10 +295,8 @@ def render_decision_overview(thread, entries, columns):
     for index, entry in enumerate(entries, 1):
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         status = entry.status.split(" (")[0]
-        summary = " ".join((entry.outcome or entry.title).replace("`", "").split())
-        summary = "".join(ch for ch in summary if ch.isprintable())
         table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", Text(status, style=styles.get(status, "")),
-                      Text(summary))
+                      Text(decision_label(entry)))
     with console.capture() as output:
         console.print(Text(f"Decisions for {title}", style="bold"))
         console.print(table)
@@ -300,6 +304,60 @@ def render_decision_overview(thread, entries, columns):
         console.print("Run workstream decisions THREAD ROW to read the details.")
         console.print("Older decisions recorded only in prose may be missing.")
     return output.get().rstrip()
+
+
+def decision_discussion(thread, entry):
+    messages = {}
+    for message in thread["messages"]:
+        if message["id"] == entry.message_id:
+            break
+        messages[message["id"]] = message
+    else:
+        return []
+
+    linked = set(re.findall(r"\bmsg_[A-Za-z0-9]+\b", entry.details))
+    ancestors = set()
+    parent = message.get("reply_to")
+    while parent in messages and parent != thread["thread_id"] and parent not in ancestors:
+        ancestors.add(parent)
+        source = messages[parent]
+        if source["author"]["kind"] == "person":
+            # Include sibling contributions to the request, stopping at the decision.
+            branch = {parent}
+            for mid, candidate in messages.items():
+                if candidate.get("reply_to") in branch:
+                    branch.add(mid)
+            linked.update(branch)
+            break
+        parent = source.get("reply_to")
+    linked.update(ancestors)
+    return [source for mid, source in messages.items() if mid in linked and source.get("body")]
+
+
+def render_decision_detail(thread, entries):
+    sections = []
+    for entry in entries:
+        timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
+        sections.extend((f"# {decision_label(entry)}", "",
+                         f"{entry.status} · {entry.author} · {timestamp:%Y-%m-%d %H:%M} · `{entry.message_id}`", ""))
+        if entry.outcome and entry.title != entry.outcome:
+            sections.extend((f"**Question**  {entry.title}", ""))
+        if entry.replaced_by:
+            sections.extend((f"Superseded by `{entry.replaced_by}`", ""))
+        details = entry.details
+        if entry.question_key and entry.outcome:
+            details = details.removeprefix(entry.outcome).lstrip()
+        if details:
+            sections.extend((details, ""))
+        if entry.question_key:
+            continue
+        discussion = decision_discussion(thread, entry)
+        if discussion:
+            sections.extend(("## Linked discussion", ""))
+        for source in discussion:
+            author = source["author"].get("name") or source["author"]["kind"].capitalize()
+            sections.extend((f"### {author} · `{source['id']}`", "", source["body"], ""))
+    return "\n".join(sections).rstrip()
 
 
 def main():
@@ -349,7 +407,7 @@ def main():
                 selected = [entry for entry in entries if entry.message_id == args.item]
             if not selected:
                 raise ValueError(f"No decision record matches {args.item!r}. Run workstream decisions THREAD to see the rows.")
-            report = team.render_decisions(record, selected)
+            report = render_decision_detail(record, selected)
             if sys.stdout.isatty():
                 Console().print(Markdown(report))
             else:
