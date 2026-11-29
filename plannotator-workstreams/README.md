@@ -6,6 +6,10 @@
 | --- | --- |
 | ![Antigravity, Codex, and Claude Code running together in a split iTerm2 window](assets/iterm-workstream.png) | ![Shared Plannotator Inbox thread showing an answered decision card, To: peer coordination, and the live steps checklist](assets/plannotator-inbox-thread.png) |
 
+| Live decision browser (`workstream decisions`) — tracks topics, questions, decisions, and shipped deliveries |
+| --- |
+| ![Live Textual decision index showing Answered, Shipped, Superseded, Implementation reported, Decided, and Open stages](assets/decisions-index.png) |
+
 ## How it fits together
 
 Workstreams keeps [Plannotator](https://plannotator.ai) Inbox as the single shared record—no separate status file and no extra status-only chat posts. Three layers keep responsibilities clear:
@@ -98,11 +102,7 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
    workstream decisions 'My task thread'
    ```
 
-   Send an open-ended idea or question in the Inbox thread; once captured, it appears live in the index and updates every couple of seconds without moving your cursor or text selection:
-
-![Live Textual decision index showing Answered, Shipped, Superseded, Implementation reported, Decided, and Open stages](assets/decisions-index.png)
-
-   Press `Enter` on any row to open its centered reader (implementation summary, `What changes:`, rationale, and expandable linked discussion):
+   Send an open-ended idea or question in the Inbox thread; once captured, it appears live in the index (shown at the top) and updates every couple of seconds without moving your cursor or text selection. Press `Enter` on any row to open its centered reader (implementation summary, `What changes:`, rationale, and expandable linked discussion):
 
 ![Focused decision reader showing Shipped status, Implementation summary, What changes, and expandable Linked discussion](assets/decisions-reader.png)
 
