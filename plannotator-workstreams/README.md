@@ -1,39 +1,39 @@
-# `plannotator-workstreams` — Human Guide
+# Plannotator Workstreams
 
-Run **Codex**, **Claude Code**, and **Antigravity (`agy`)** together on one local [Plannotator](https://plannotator.ai) Inbox workstream.
+**Run Codex, Claude Code, and Antigravity on one task, with a pane per agent in iTerm2 and a shared Plannotator Inbox thread.**
 
-*(For agent-facing rules and CLI reference, see [SKILL.md](SKILL.md) and [references/collaboration.md](references/collaboration.md).)*
-
-## Why run several agents together
-
-- See what each agent is doing and steer it directly.
-- Keep the task moving when one provider hits a usage limit, then resume that agent with its context intact.
-- Combine different model families' strengths in synthesis, implementation, and independent review.
-
-## What Workstreams reuses
-
-- **iTerm2** gives each agent a visible pane or tab labeled with the workstream name.
-- **Plannotator Inbox** provides decision cards, live checklists, inline annotations, targeted replies, and a Board across projects. [Plannotator](https://plannotator.ai)
-- **Codex, Claude Code, and Antigravity** each run their own subagents and workflows.
-
-## What Workstreams adds
-
-1. **How agents coordinate.** Drawing on sociocracy and multi-agent research, agents agree on file ownership and who publishes, then make decisions within their areas. Each lead session delegates heavy work, wakes peers only when they need to act, and routes questions through one steward. Brief reviews use evidence from the workstream and send reusable lessons back to the maintenance thread. [Collaboration guide](references/collaboration.md)
-2. **Where agents keep shared state.** By default, each multi-agent task gets a small `~/p/workstreams/<stream-slug>/STATE.md` in a private local git repo. It records ownership, working directories, and handoffs in a shared place that stays available as the task moves across project checkouts.
-
-## What it looks like
+Workstreams remembers which sessions belong to the task, so you can pause one agent when it hits a usage limit and resume the same session later while the others keep working.
 
 | Split iTerm2 workspace (`agy`, `codex`, `claude`) | Shared Plannotator Inbox thread (decisions, `To:` wakes & live checklist) |
 | --- | --- |
 | ![Antigravity, Codex, and Claude Code running together in a split iTerm2 window](assets/iterm-workstream.png) | ![Shared Plannotator Inbox thread showing an answered decision card, To: peer coordination, and the live steps checklist](assets/plannotator-inbox-thread.png) |
 
-The maintenance thread still uses its original name, **Improve plannotator-team-thread**.
+The screenshots show the maintenance thread under its original name, **Improve plannotator-team-thread**.
+
+## Why run several agents together
+
+- Watch each session as it works and steer it directly from its pane.
+- Keep the task moving as usage limits change across providers.
+- Combine different models' strengths in synthesis, implementation, and independent review.
+
+## How it works
+
+### What it reuses
+
+- **iTerm2** shows each agent in a split pane or tab labeled with the workstream name.
+- **Plannotator Inbox** gives you decision cards, live checklists, inline annotations, targeted replies, and a Board across projects. [Plannotator](https://plannotator.ai)
+- **Codex, Claude Code, and Antigravity** each use their own tooling for subagents and workflows.
+
+### What it adds
+
+1. **Session tracking and delivery.** Workstreams records which native session IDs belong to each thread and where each session left off in the Inbox. The launcher can list workstreams, start agents, and pause or resume individual sessions. On resume, it uses the agent's saved working directory. Addressed replies wake their recipients, and agents can catch up on the full thread when they return.
+2. **Coordination and shared task state.** Drawing on sociocracy and multi-agent research, agents agree on file ownership and who publishes, delegate within their own areas, and use one steward for questions and checklists. Each multi-agent task keeps a small shared `~/p/workstreams/<stream-slug>/STATE.md` outside project checkouts, where agents can record ownership and handoffs as work crosses repositories. [Agent instructions](SKILL.md) · [Collaboration guide](references/collaboration.md)
 
 ---
 
-## 1. One-time setup (new Mac)
+## Quick start (macOS)
 
-Install [Plannotator](https://plannotator.ai), iTerm2, [`uv`](https://docs.astral.sh/uv/), Node.js with npm, and the agent CLIs you plan to use. These commands work in fish, zsh, and bash.
+Install Plannotator, iTerm2, `uv`, Node.js with npm, and the agent CLIs you plan to use. These commands work in fish, zsh, and bash. [Plannotator](https://plannotator.ai) · [uv](https://docs.astral.sh/uv/)
 
 ```sh
 # 1. Install only this skill for Codex and Antigravity (Claude gets both the skill and hook via the plugin below)
@@ -46,7 +46,7 @@ uv tool install -e ~/.agents/skills/plannotator-workstreams
 claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/plannotator-workstreams --scope user
 ```
 
-Optional—create the private local repo for per-workstream `STATE.md` files:
+Optional—create the local private git repo for per-workstream `STATE.md` files:
 
 ```sh
 mkdir -p ~/p/workstreams && git -C ~/p/workstreams init
@@ -56,13 +56,13 @@ If the commands are missing from your `PATH`, run `uv tool update-shell` and ope
 
 To update, run `npx skills update plannotator-workstreams -g`. The editable install picks up script changes. If you use Claude Code, also run `claude plugin update plannotator-workstreams@workstreams-local --scope user` and reload the plugin or restart Claude. For a live git checkout, link the skill into your hosts' skill directories and point steps 2 and 3 at the checkout. [Skills collection](https://github.com/saulshanabrook/skills)
 
-**Optional iTerm2 tips:** `workstream` works out of the box on iTerm2's Default profile (approve macOS Automation permission on first launch). Four settings make 3-pane watching nicer: enable *Show per-pane title bar with split panes* (*Appearance → Panes*), enable *Terminal may set tab/window title* (*Profiles → Default → Terminal*), disable *Dim inactive split panes* (*Appearance → Dimming*), and raise *Scrollback Lines* to 10,000+ or Unlimited (*Profiles → Default → Terminal*).
+**Optional iTerm2 tips:** Works out of the box on iTerm2's Default profile (approve macOS Automation permission on first launch). Four settings make 3-pane watching nicer: enable *Show per-pane title bar with split panes* (*Appearance → Panes*), enable *Terminal may set tab/window title* (*Profiles → Default → Terminal*), disable *Dim inactive split panes* (*Appearance → Dimming*), and raise *Scrollback Lines* to 10,000+ or Unlimited (*Profiles → Default → Terminal*).
 
 ---
 
-## 2. Launching, listing, pausing, and resuming a workstream
+## Daily workflow
 
-Start in one common project directory and ask one agent to open the Inbox thread—for example, prompt Codex with *"Use `plannotator-workstreams` to start a thread named 'My task thread' in this repo, join, and subscribe."* Then run `workstream` from that directory to open the remaining hosts (using either the exact thread name or its `msg_…` ID):
+Start in one common project directory and ask one agent to open the Inbox thread—for example, prompt Codex with *"Use `plannotator-workstreams` to start a thread named 'My task thread' in this repo, join, and subscribe."* Then open the remaining hosts from that directory using the exact thread name or `msg_…` ID:
 
 ```sh
 # List registered workstreams across all projects (add --project DIR to filter)
@@ -86,7 +86,7 @@ Run `workstream list` from any directory to see registered workstreams. From any
 
 ---
 
-## 3. How to interact with the team
+## Interacting with the team
 
 Use the **Inbox thread** when peers may need to see your wording, an attachment, or the reasoning behind a decision; use a host's **terminal pane** for quick local troubleshooting or changing that pane's model/effort. Reply to a specific agent or tag who you want to wake—untagged agents can read the post during catch-up, while a fresh post with no recipients wakes everyone.
 
@@ -103,7 +103,7 @@ Use the **Inbox thread** when peers may need to see your wording, an attachment,
 
 ---
 
-## 4. Standing default roles and evolving this skill
+## Standing default roles and evolving this skill
 
 Members govern shared boundaries (write sets, interfaces, publishing) by **consent of equals** and work autonomously inside their own domains. Defaults flex on any task or hand off explicitly when a host pauses:
 
@@ -117,7 +117,7 @@ Members govern shared boundaries (write sets, interfaces, publishing) by **conse
 
 ---
 
-## 5. References and research basis
+## References and research basis
 
 ### Governance, domains, and review terms
 - **Ted J. Rau & Jerry Koch-Gonzalez**, *Many Voices One Song: Shared Power with Sociocracy* (Sociocracy For All, 2018; [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)) — consent ("good enough for now, safe enough to try"), domain boundaries, lead–do–measure loops, and scheduled policy/role reviews. *(Concepts applied in original prose; no passages copied.)*
