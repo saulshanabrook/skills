@@ -85,6 +85,15 @@ Every `start` (including `--session`) and `resume` applies the designated coordi
 
 Keep the Inbox thread as the default home for decisions (`workstream decisions`), checklists (`steps`, maintained by the facilitator as single owner), write-set splits, and handoffs—do not create a `STATE.md` file at thread start. Create a private folder under `~/p/workstreams/<stream-slug>/` (lowercased thread name with hyphens for non-alphanumeric runs; never add a remote or push without the person's explicit approval) **only when a stream actually needs one**—such as private non-repo reference files or a durable multi-checkout handoff artifact. Never leave untracked notes inside project repos (git worktrees strand them); check notes into a project repo only when collaborators need them.
 
+### Live topic & decision markers
+
+`workstream decisions` projects live topics, questions, decisions, and deliveries from these agent-recorded headers (all optional after line-1 `To:`; full model in [references/collaboration.md](references/collaboration.md#executable-lifecycle-model)):
+
+- **Capture (`T1: Title — Need → EXPLORE|CONSENT|FIX|ANSWER|NOTE`):** Place bare `Tn:` lines at the start of the body. `EXPLORE` and `CONSENT` enter `workstream decisions` live (use them whenever a task has a real design, API, format, or scope choice). When a person starts a non-trivial task in a terminal pane rather than the Inbox, the receiving host posts the initial `T1:` line quoting the request as its first Inbox post, and the facilitator (`agy`) starts `steps` for multi-step work.
+- **Link work (`Topic: msg_<capture>/T1`):** Add on Explore briefs, proposals, peer reviews, or linked `:::question` posts so they group under the live topic.
+- **Decide / close (`Resolves: msg_<capture>/T1` + `decision: <outcome>`):** Record the chosen design/policy (add `Supersedes: msg_…` when replacing an earlier decision, `reopened: <reason>` to loop back during review, or `closed:`/`dropped:` to decline/defer).
+- **Deliver (`Implements: msg_<decision>` + `Shipped: <summary>`):** Link completed work to its decision revision (and post a concise final summary both in the thread and in the person's pane).
+
 Review decisions, read the local journal offline, or inspect peer JSONL transcripts (`transcript_full.jsonl` alongside `transcript.jsonl` for agy when present):
 
 ```sh

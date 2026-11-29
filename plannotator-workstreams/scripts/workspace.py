@@ -58,7 +58,21 @@ def host_options(entries):
     return result
 
 
-def resolve_thread(thread, project_path, *, registered=False):
+def primary_git_worktree(directory):
+    try:
+        output = subprocess.check_output(
+            ["git", "-C", str(directory), "worktree", "list", "--porcelain", "-z"],
+            stderr=subprocess.DEVNULL, text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    main = output.split("\0\0", 1)[0].split("\0")
+    if main[0].startswith("worktree ") and "bare" not in main:
+        return Path(main[0].removeprefix("worktree ")).resolve()
+    return None
+
+
+def resolve_thread(thread, project_path, *, registered=False, use_primary_worktree=False):
     if registered:
         matches = [(title, Path(root), tid) for title, root, _, tid in registered_workstreams()
                    if thread in (tid, title)]
@@ -70,16 +84,36 @@ def resolve_thread(thread, project_path, *, registered=False):
             raise ValueError(f"No registered workstream matches {thread!r}. Run workstream list.")
         title, project_path, thread = matches[0]
     else:
-        project = project_path.resolve(strict=True)
-        rows = team.project_history(team.journal_for(project))
-        if thread not in rows or rows[thread][1]["thread_id"] != thread:
-            matches = [record["id"] for _, record in rows.values()
-                       if record["id"] == record["thread_id"] and
-                       (record.get("thread_name") or record.get("subject")) == thread]
-            if len(matches) != 1:
-                raise ValueError(f"Expected one Inbox thread matching {thread!r} in {project}; matches: {matches}")
-            thread = matches[0]
-        record = rows[thread][1]
+        project = original_project = project_path.resolve(strict=True)
+        while True:
+            try:
+                rows = team.project_history(team.journal_for(project))
+            except team.ProjectJournalMissing as exc:
+                rows = {}
+                missing = exc
+            else:
+                missing = None
+            matches = [thread] if thread in rows and rows[thread][1]["thread_id"] == thread else [
+                record["id"] for _, record in rows.values()
+                if record["id"] == record["thread_id"] and
+                (record.get("thread_name") or record.get("subject")) == thread
+            ]
+            if len(matches) == 1:
+                thread = matches[0]
+                record = rows[thread][1]
+                break
+            if not matches and use_primary_worktree:
+                primary = primary_git_worktree(project)
+                if primary is not None and primary != project:
+                    project = project_path = primary
+                    use_primary_worktree = False
+                    continue
+            if missing and project == original_project:
+                raise missing
+            where = str(project)
+            if project != original_project:
+                where = f"{original_project} or its main checkout {project}"
+            raise ValueError(f"Expected one Inbox thread matching {thread!r} in {where}; matches: {matches}")
         title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
     return thread, title, project_path
 
@@ -88,6 +122,7 @@ def selected_members(args, project_path):
     sessions = {host: str(UUID(value)) for host, value in host_options(args.session).items()}
     thread, title, project_path = resolve_thread(
         args.thread, project_path, registered=args.project is None and args.action in ("pause", "resume"),
+        use_primary_worktree=args.project is None and args.action == "start",
     )
     registered = {host: {} for host in team.HOSTS}
     for file in sorted(team.roster_dir(thread).glob("*/*/registration.json")):

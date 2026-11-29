@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shlex
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -156,6 +157,37 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertEqual(self.plan("start", session=[f"claude={claude_id}"]), [])
             self.assertIn(f"{claude_id} is already active", messages.getvalue())
             self.assertFalse(workspace.team.roster_dir(self.thread).exists())
+
+    def test_start_from_linked_worktree_resolves_primary_inbox_project(self):
+        primary = self.root / "primary repo"
+        linked = self.root / "linked checkout"
+        subprocess.run(["git", "init", "-q", str(primary)], check=True)
+        subprocess.run(["git", "-C", str(primary), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "-qm", "Initial",
+                        "--allow-empty", "--no-gpg-sign"], check=True)
+        subprocess.run(["git", "-C", str(primary), "worktree", "add", "-q", "--detach", str(linked)],
+                       check=True)
+        local_journal = self.root / "worktree.jsonl"
+        local_journal.write_text("")
+        self.patch(workspace.Path, "cwd", return_value=linked)
+
+        def find_journal(project):
+            if project == primary:
+                return self.journal
+            raise workspace.team.ProjectJournalMissing("Missing project journal")
+
+        workspace.team.journal_for.side_effect = find_journal
+        with self.assertRaisesRegex(ValueError, "Missing project journal"):
+            self.plan("start", project=linked, host=["codex"])
+        for lookup in (find_journal, lambda project: self.journal if project == primary else local_journal):
+            workspace.team.journal_for.side_effect = lookup
+            (_, command), = self.plan("start", thread=self.title, project=None, host=["codex"])
+            self.assertEqual(shlex.split(command)[2], str(linked))
+            self.assertIn(f"join Inbox thread {self.thread} in {shlex.quote(str(primary))}",
+                          shlex.split(command)[-1])
+        with self.assertRaises(ValueError) as error:
+            self.plan("start", thread="Missing thread", project=None, host=["codex"])
+        self.assertIn(f"{linked} or its main checkout {primary}", str(error.exception))
 
     def test_start_rejects_unknown_native_session_even_with_directory_override(self):
         sid = str(uuid4())

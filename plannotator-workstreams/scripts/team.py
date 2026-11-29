@@ -51,6 +51,10 @@ def roster_dir(thread):
     return workstreams_state_dir() / thread
 
 
+class ProjectJournalMissing(ValueError):
+    """The Inbox has no journal for this project root."""
+
+
 def journal_for(project):
     data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
     projects = Path(data_dir) / "inbox/projects"
@@ -59,7 +63,7 @@ def journal_for(project):
         root = rec.get("record", rec).get("root")
         if root and Path(root).resolve() == project:
             return p.parent / "messages.jsonl"
-    raise ValueError("Project journal missing. Create or locate the named Inbox thread first.")
+    raise ProjectJournalMissing(f"No Inbox project journal for {project}. Create the thread or use --project DIR.")
 
 
 def project_history(journal, thread=None):
