@@ -37,11 +37,13 @@ Borrow sociocracy's core anti-bureaucracy split—**consent for shared boundarie
 
 ### Idea intake
 
-**Triage.** Before replying to a post that mixes several items, the router (default `agy`) splits it into numbered items, keeps the source and any dependencies, and selects the next action for each. Queue overlapping intakes on `steps` when they share a decision or reviewers. For open-ended visual feedback, name the reader's task and the design dimensions to examine before recommending a layout. [SoFA facilitation guide](https://www.sociocracyforall.org/facilitation/) · [Kunz and Rittel on issue-based information systems](https://escholarship.org/uc/item/5cj786v8)
-- *Factual question:* verify and answer directly.
-- *Clear instruction, bug, or feedback on an existing thing:* route straight to the owner.
-- *Routine reversible change within agreed scope:* the owner acts directly.
-- *Open-ended idea or "I'm not sure":* run one time-boxed round (one wake per member; the router synthesizes without waiting on a late piece).
+**Capture & triage.** A single clear bug, prescribed edit, or factual question goes straight to its owner with no capture step. On a mixed, multi-part, or open-ended/meta post (including unprescribed rule ideas), peers hold edits while the router (default `agy`) captures discrete, solution-free topics in one numbered Inbox reply (`T1`, `T2`, … with one-line need, source `msg_…`, and any dependency only if present) and assigns each a process: [SoFA facilitation guide](https://www.sociocracyforall.org/facilitation/) · [Kunz and Rittel on IBIS](https://escholarship.org/uc/item/5cj786v8)
+- `FIX` / `ANSWER`: clear defect, prescribed edit, or factual question — runs immediately (`To: <owner>`).
+- `CONSENT`: a formed shared-boundary proposal ready for a quick consent check.
+- `EXPLORE`: an open-ended design or unprescribed rule/process question — runs one time-boxed round below (one wake per member; for visual/readability feedback, name the reader's task and design dimensions).
+- `NOTE`: context or observation needing no action.
+
+Anyone may reclassify an item in one line; the person's word settles it. New topics raised mid-discussion get a new `Tn` and join the queue. Independent `FIX`/`ANSWER` items run in parallel; serialize `EXPLORE` rounds that share a decision, write set, or reviewer. The Inbox capture post is the queue—put only agreed multi-step work on `steps` (compacting old `done` rows before 12). When an active `EXPLORE` closes or moves to `waiting` on the person, the router automatically pulls the next unblocked queued item (if paused, the closing peer pulls in Inbox). (`review-after:` 3 multi-item posts.)
 
 **One round.**
 1. **Understand.** The router posts a 1–2 sentence **needs statement** containing no solution: the need behind the idea, who is affected, constraints, and non-goals when helpful. The person can correct it.

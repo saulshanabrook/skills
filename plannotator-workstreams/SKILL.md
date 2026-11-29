@@ -115,5 +115,5 @@ Read each piece of the person's feedback at all three levels, every time:
 - **Particular:** the change itself (e.g. where a per-workstream setting is stored). Do it or route it to its owner.
 - **Meta:** how that *kind* of change should be handled (e.g. "find the need and form a proposal first"). It is a rule for future cases, so it enters as a `process:` item (above).
 - **Meta-meta:** feedback about *how to handle feedback or ideas* is itself a skill change. The owning thread folds it in (generalized, scoped, checked against a contrasting case) under the standing authorization above, never only applying it to the task at hand. Ask the person only if the general rule is materially unclear.
-- **Intake or direct action:** an open-ended idea gets one round of [idea intake](references/collaboration.md#idea-intake). Act directly on a clear instruction, a bug, feedback on an existing thing, or a small or easily reversed change.
+- **Intake or direct action:** an open-ended idea or unprescribed rule/process idea gets [capture and intake](references/collaboration.md#idea-intake) before editing files. Act directly on a clear instruction, a bug, a prescribed edit, or a small reversible code/prose fix within agreed scope.
 - **Close both loops:** report the particular change and the saved rule together, so the person sees both land. (`review-after:` 3 intakes.)
