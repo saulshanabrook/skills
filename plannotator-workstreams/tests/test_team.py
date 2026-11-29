@@ -321,14 +321,11 @@ class SharedThreadTest(unittest.TestCase):
         self.assertEqual(json.loads(read.call_args.kwargs["input"]),
                          {"thread_id": self.thread, "project_path": str(self.root), "format": "full"})
         for text in ("# Decisions for Decision audit", "Superseded by `msg_new`", "Need: Preserve decisions.",
-                     "Pieces: Two options.", "**Answered**", "Option A", "For this workstream only.",
-                     "Pilot it for three intakes.", "Reply `msg_reply`", "**Pending (unsent pick)**",
-                     "**Open**", "**Superseded**", "Why: One source.", "free text may be missing"):
+                     "Pieces: Two options.", "Why: One source.", "free text may be missing"):
             self.assertIn(text, output)
-        for text in ("Private unsent pick", "Stale unsent pick", "Quoted example"):
+        for text in ("Option A", "Use one option?", "Private unsent pick", "Stale unsent pick", "Quoted example"):
             self.assertNotIn(text, output)
-        self.assertLess(output.index("Use a ledger"), output.index("Use one option?"))
-        self.assertLess(output.index("Use one option?"), output.index("Use the Inbox"))
+        self.assertLess(output.index("Use a ledger"), output.index("Use the Inbox"))
 
     def test_window_decisions_reads_saved_payload_from_loopback(self):
         fixture = Path(__file__).parent / "fixtures" / "inbox-window-thread.json"
@@ -342,7 +339,7 @@ class SharedThreadTest(unittest.TestCase):
             connect.assert_called_once_with("127.0.0.1", 61603, timeout=2)
             connect.return_value.request.assert_called_once_with("GET", "/api/inbox/threads/msg_fixture")
             connect.return_value.close.assert_called_once()
-            self.assertEqual(team.decision_entries(record)[0].status, "Pending (unsent pick)")
+            self.assertEqual(team.decision_entries(record).unlinked_questions[0].status, "Pending (unsent pick)")
             response.status = 503
             with self.assertRaisesRegex(ValueError, "HTTP 503"):
                 team.read_window_decisions(config, "msg_fixture", None)
@@ -385,11 +382,12 @@ class SharedThreadTest(unittest.TestCase):
         first, second = entries_through("msg_pieces")
         self.assertEqual(first.status, "Exploring")
         self.assertEqual(list(first.topic.sources), ["msg_pieces"])
-        first, second, standalone = entries_through("msg_standalone")
-        self.assertEqual((first.status, second.status, standalone.status), ("Waiting", "Waiting", "Open"))
+        entries = entries_through("msg_standalone")
+        first, second = entries
+        self.assertEqual((first.status, second.status), ("Waiting", "Waiting"))
         self.assertEqual(first.topic.questions[0].question_key, "q-rationale")
         self.assertEqual(second.topic.questions[0].question_key, "q-visibility")
-        self.assertEqual(standalone.question_key, "q-separate")
+        self.assertEqual(entries.unlinked_questions[0].question_key, "q-separate")
         for mid, states in (
             ("msg_joint", ("Decided", "Decided")),
             ("msg_partial", ("Implementation reported", "Implementation reported")),
@@ -401,14 +399,47 @@ class SharedThreadTest(unittest.TestCase):
             ("msg_reopen", ("Waiting", "Closed")),
         ):
             with self.subTest(mid=mid):
-                first, second, standalone = entries_through(mid)
+                first, second = entries_through(mid)
                 self.assertEqual((first.topic.key, second.topic.key), ("msg_capture/T1", "msg_capture/T2"))
                 self.assertEqual((first.status, second.status), states)
-        first, second, _ = entries_through("msg_late")
+        first, second = entries_through("msg_late")
         self.assertFalse(first.deliveries)
         self.assertEqual(second.replaced_by, "msg_revise")
         self.assertEqual([report["id"] for report, _ in second.deliveries], ["msg_partial", "msg_late"])
         self.assertEqual(entries_through("msg_legacy")[-1].title, "Keep older decisions readable")
+
+    def test_questions_link_only_to_explicit_or_unambiguous_same_message_topics(self):
+        def post(mid, body, questions=(), hour=1):
+            return {"id": mid, "created_at": f"2026-01-01T{hour:02}:00:00Z",
+                    "author": {"kind": "agent"}, "body": body, "questions": questions}
+
+        def card(key, **fields):
+            return {"key": key, "state": "open", "prompt": key, **fields}
+
+        thread = {"messages": [
+            post("msg_implicit", "T1: Pick an approach — Need a choice → EXPLORE\nT2: FYI — Keep notes → NOTE",
+                 [card("q-implicit"), card("a-operational"), card("q-run", kind="run"),
+                  card("q-secret", kind="secret"), card("q-action", kind="action"),
+                  card("q-invalid", context="Topic: wrong")]),
+            post("msg_local", "Topic: T1\nT1: Review A — Need A → CONSENT\nT2: Review B — Need B → EXPLORE",
+                 [card("q-local"), {**card("q-override", context="Topic: T2"), "state": "skipped"}]),
+            post("msg_ambiguous", "T1: Review C — Need C → EXPLORE\nT2: Review D — Need D → EXPLORE",
+                 [card("q-ambiguous")]),
+            dict(post("msg_reply", "Follow-up", [card("q-reply", context="Topic: T1")]), reply_to="msg_local"),
+            post("msg_closed", "Resolves: msg_local/T1\ndecision: Choose A", hour=2),
+            post("msg_ship", "Implements: msg_closed\nShipped: A is ready", hour=3),
+        ]}
+        entries = team.decision_entries(thread)
+        implicit, local, other, *ambiguous = entries
+        self.assertEqual([card.question_key for card in implicit.topic.questions], ["q-implicit"])
+        self.assertEqual([card.question_key for card in local.topic.questions], ["q-local"])
+        self.assertEqual((local.stage, local.activity), ("Shipped", "2026-01-01T03:00:00Z"))
+        self.assertEqual([(card.question_key, card.stage) for card in other.topic.questions],
+                         [("q-override", "Skipped")])
+        self.assertEqual(other.stage, "Exploring")
+        self.assertTrue(all(entry.stage == "Captured" for entry in ambiguous))
+        self.assertEqual([card.question_key for card in entries.unlinked_questions],
+                         ["q-invalid", "q-ambiguous", "q-reply"])
 
     def test_decisions_reports_no_records_for_freeform_only_threads(self):
         thread = {"thread_id": self.thread, "messages": [

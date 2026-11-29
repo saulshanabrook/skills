@@ -213,6 +213,7 @@ CAPTURE_LINE = re.compile(
     rf"({'|'.join(model.CAPTURE_CLASSES)})[ \t]*",
     re.IGNORECASE,
 )
+LOCAL_TOPIC = re.compile(r"T[1-9][0-9]*", re.IGNORECASE)
 CAPTURE_SLOT = re.compile(r"T[1-9][0-9]*:", re.IGNORECASE)
 CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
 RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
@@ -254,6 +255,7 @@ class DecisionEntry:
     deliveries: tuple = ()
     topic: Optional[Topic] = None
     stage_detail: str = ""
+    activity: str = ""
 
     @property
     def status(self):
@@ -261,9 +263,10 @@ class DecisionEntry:
 
 
 class DecisionEntries(list):
-    def __init__(self, entries, unparsed_captures):
+    def __init__(self, entries, unparsed_captures, unlinked_questions=()):
         super().__init__(entries)
         self.unparsed_captures = tuple(unparsed_captures)
+        self.unlinked_questions = tuple(unlinked_questions)
 
 
 def message_content(body):
@@ -286,7 +289,8 @@ def record_headers(body):
             name, value = match.groups()
             refs = [part.strip().strip("`") for part in value.split(",")]
             refs_for_header = headers.setdefault(name.lower(), [])
-            if all(MESSAGE_OR_TOPIC.fullmatch(ref) for ref in refs):
+            if all(MESSAGE_OR_TOPIC.fullmatch(ref) or
+                   (name.lower() == "topic" and LOCAL_TOPIC.fullmatch(ref)) for ref in refs):
                 refs_for_header.extend(refs)
         elif match := DECISION_LINE.fullmatch(line.rstrip()):
             outcome = match[1]
@@ -331,6 +335,7 @@ def decision_entries(thread):
     absorbed = set()
     ordered = []
     unparsed = {}
+    unlinked = []
     by_id = {message["id"]: message for message in thread["messages"]}
 
     for mid, message in by_id.items():
@@ -345,6 +350,8 @@ def decision_entries(thread):
         targets = tuple(dict.fromkeys(headers.get("topic", ())))
         scoped = [topics[key] for key in targets if key in topics]
         reclassified = set()
+        captured = []
+        local_ref = any(LOCAL_TOPIC.fullmatch(key) for key in targets)
 
         if is_agent:
             for line in details.splitlines():
@@ -360,7 +367,7 @@ def decision_entries(thread):
                 slot, title, need, process = match.groups()
                 slot, process = slot.upper(), process.upper()
                 tracked = process in model.TRACKED_CLASSES
-                if "topic" in headers:
+                if "topic" in headers and not local_ref:
                     matching = [topic for topic in scoped if topic.key.endswith("/" + slot)]
                     if len(matching) != 1:
                         unparsed[mid] = None
@@ -382,6 +389,8 @@ def decision_entries(thread):
                         continue
                     topics[key] = Topic(key, title, need, process, date, tracked)
                     ordered.append(topics[key])
+                    if tracked:
+                        captured.append(key)
 
         if outcome:
             for previous in headers.get("supersedes", ()):
@@ -420,6 +429,8 @@ def decision_entries(thread):
                 topic = topics.get(target)
                 if target in decisions or (topic and topic.process == "FIX" and not topic.revision and not topic.closure):
                     reports.setdefault(target, []).append((message, details))
+                    if topic:
+                        topic.activity = max(topic.activity, date)
                     if SHIPPED_SUMMARY.match(details):
                         shipped.add(target)
 
@@ -430,18 +441,22 @@ def decision_entries(thread):
                 topic.exploring = True
 
         for question in message.get("questions") or []:
+            if question.get("kind") in model.OPERATIONAL_CARDS or question["key"].startswith("a-"):
+                continue
             entry = question_entry(message, name, question)
             context_headers = record_headers(question.get("context") or "")[0] if is_agent else {}
-            links = tuple(dict.fromkeys(context_headers.get("topic", targets)))
+            links = context_headers.get("topic", headers.get("topic", captured))
+            links = tuple(dict.fromkeys(f"{mid}/{ref.upper()}" if LOCAL_TOPIC.fullmatch(ref) else ref
+                                        for ref in links))
             topic = topics.get(links[0]) if len(links) == 1 else None
-            if topic is None:
-                ordered.append(entry)
+            if topic is None or topic.process not in model.TRACKED_CLASSES:
+                unlinked.append(entry)
                 continue
             topic.questions.append(entry)
             topic.exploring = True
             topic.sources[mid] = message
             reply = by_id.get(question.get("sent_reply_id"))
-            updated_at = reply["created_at"] if reply else date
+            updated_at = reply["created_at"] if reply and question["state"] == "sent" else date
             topic.activity = max(topic.activity, updated_at)
             if reply:
                 topic.sources[reply["id"]] = reply
@@ -450,15 +465,19 @@ def decision_entries(thread):
         stage = model.project_stage(
             model.DECISION_RULES, replaced=mid in superseded, attested=mid in shipped, reported=mid in reports,
         )
-        decisions[mid] = replace(entry, stage=stage, replaced_by=superseded.get(mid, ""),
-                                 deliveries=tuple(reports.get(mid, ())))
+        deliveries = tuple(reports.get(mid, ()))
+        replacement = superseded.get(mid, "")
+        activity = max(entry.date, by_id[replacement]["created_at"] if replacement else "",
+                       *(report["created_at"] for report, _ in deliveries))
+        decisions[mid] = replace(entry, stage=stage, replaced_by=replacement,
+                                 deliveries=deliveries, activity=activity)
 
     entries = []
     for entry in ordered:
         if isinstance(entry, Topic):
             topic = entry
             if not topic.visible:
-                entries.extend(topic.questions)
+                unlinked.extend(topic.questions)
                 continue
             capture_id, _, _ = topic.key.partition("/")
             capture = by_id[capture_id]
@@ -476,12 +495,11 @@ def decision_entries(thread):
                 topic.title, stage, decision.details if decision else topic.closure,
                 outcome=decision.title if decision else "", replaced_by=decision.replaced_by if decision else "",
                 deliveries=decision.deliveries if decision else tuple(reports.get(topic.key, ())), topic=topic,
+                activity=max(topic.activity, decision.activity if decision and not topic.reopening else ""),
             ))
-        elif entry.message_id not in absorbed or entry.question_key:
-            entries.append(entry if entry.question_key else decisions[entry.message_id])
-    positions = {mid: i for i, mid in enumerate(by_id)}
-    entries.sort(key=lambda entry: positions[entry.message_id])
-    return DecisionEntries(entries, unparsed)
+        elif entry.message_id not in absorbed:
+            entries.append(decisions[entry.message_id])
+    return DecisionEntries(entries, unparsed, unlinked)
 
 
 def render_decisions(thread, entries):

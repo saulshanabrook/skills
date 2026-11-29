@@ -349,39 +349,75 @@ def list_workstreams(project, *, include_resolved=False):
         print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
 
 
-def decision_label(entry):
-    label = " ".join((entry.title if entry.topic else entry.outcome or entry.title).replace("`", "").split())
-    return "".join(ch for ch in label if ch.isprintable())
+DECISION_GROUPS = ("Active & In Progress", "Shipped & Closed", "Recorded decisions")
+
+
+def decision_group(entry):
+    if entry.stage in model.COMPLETED_STAGES:
+        return "Shipped & Closed"
+    return "Active & In Progress" if entry.topic else "Recorded decisions"
+
+
+def index_summary(markdown):
+    text = re.sub(r"\[([^]\n]+)\]\([^()\n]+\)", r"\1", markdown)
+    text = text.replace("`", "").replace("**", "").replace("__", "")
+    return " ".join("".join(ch for ch in text if ch.isprintable() or ch.isspace()).split())
+
+
+def decision_rows(entries):
+    # Stable tie-breaker: later captures first when two updates share a timestamp.
+    rows = list(reversed(entries))
+    rows.sort(key=lambda entry: datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")),
+              reverse=True)
+    rows.sort(key=lambda entry: DECISION_GROUPS.index(decision_group(entry)))
+    return team.DecisionEntries(rows, entries.unparsed_captures, entries.unlinked_questions)
+
+
+def unlinked_questions_notice(entries):
+    count = len(entries.unlinked_questions)
+    if not count:
+        return ""
+    noun = "question" if count == 1 else "questions"
+    return f"{count} unlinked {noun} in Inbox"
 
 
 def render_decision_overview(thread, entries, columns):
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
+    unlinked_notice = unlinked_questions_notice(entries)
     capture_warning = ""
     if entries.unparsed_captures:
         capture_warning = "Unparsed topic captures: " + ", ".join(entries.unparsed_captures)
     if not entries:
         return "\n".join(line for line in (
-            f"Decisions for {title}", "No captured topics, recorded decisions or question cards.", capture_warning,
+            f"Decisions for {title}", "No tracked topics or recorded decisions.", capture_warning,
+            unlinked_notice,
         ) if line)
     console = Console(width=columns, highlight=False)
     table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
     table.add_column("#", justify="right", width=len(str(len(entries))), no_wrap=True)
-    table.add_column("WHEN (LOCAL)", width=16, no_wrap=True, style="dim")
+    table.add_column("UPDATED (LOCAL)", width=16, no_wrap=True, style="dim")
     table.add_column("STATUS", width=max(6, *(len(entry.stage) for entry in entries)),
                      no_wrap=True)
-    table.add_column("TOPIC / OUTCOME / QUESTION", ratio=1, no_wrap=True, overflow="ellipsis")
+    table.add_column("TOPIC / DECISION", ratio=1, no_wrap=True, overflow="ellipsis")
+    previous_group = None
     for index, entry in enumerate(entries, 1):
-        timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
+        group = decision_group(entry)
+        if group != previous_group:
+            table.add_row("", "", "", Text(group, style="bold dim"))
+            previous_group = group
+        timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
         status = entry.stage
         table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", Text(status, style=model.STAGE_STYLES.get(status, "")),
-                      Text(decision_label(entry)))
+                      Text(index_summary(entry.title)))
     with console.capture() as output:
         console.print(Text(f"Decisions for {title}", style="bold"))
         console.print(table)
         console.print()
         console.print("Run workstream decisions THREAD ROW to read the details.")
         console.print("Older decisions recorded only in prose may be missing.")
+        if unlinked_notice:
+            console.print(Text(unlinked_notice, style="dim"))
         if capture_warning:
             console.print(Text(capture_warning))
     return output.get().rstrip()
@@ -389,7 +425,7 @@ def render_decision_overview(thread, entries, columns):
 
 def decision_discussion(thread, entry):
     if entry.topic:
-        linked = set(entry.topic.sources)
+        linked = {entry.message_id, *entry.topic.sources}
         linked.update(MESSAGE_REFERENCE.findall(entry.details))
         return [message for message in thread["messages"]
                 if message["id"] in linked and message["id"] != entry.topic.revision and message.get("body")]
@@ -422,7 +458,7 @@ def decision_discussion(thread, entry):
 
 MESSAGE_REFERENCE = re.compile(r"\bmsg_[A-Za-z0-9]+\b")
 CITATION_GROUP = re.compile(r"[ \t]+\((`?msg_[A-Za-z0-9]+`?(?:,\s+`?msg_[A-Za-z0-9]+`?)*)\)")
-SOURCES_LINE = re.compile(r"- (?:\*\*Sources:\*\*|Sources:)[ \t]+(`?msg_[A-Za-z0-9]+`?(?:,\s+`?msg_[A-Za-z0-9]+`?)*)\s*")
+SOURCES_LINE = re.compile(r"(?:- )?(?:\*\*Sources:\*\*|Sources:)[ \t]+(`?msg_[A-Za-z0-9]+`?(?:,\s+`?msg_[A-Za-z0-9]+`?)*)\s*")
 INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
 FEEDBACK_ENVELOPE = re.compile(
     r"\A# Feedback on your messages\n\nThe following feedback is on the text of your messages in this thread,"
@@ -434,6 +470,7 @@ FEEDBACK_PREAMBLE = re.compile(
 )
 FEEDBACK_QUOTE = re.compile(r"(?m)^### \d+\. Feedback on:[ \t]*(.*)$")
 CHANGES_HEADING = re.compile(r"\A(?:- )?(?:\*\*What changes:\*\*|What changes:)[ \t]*", re.IGNORECASE)
+CARD_START = re.compile(r"(?m)^:::[ \t]*(?:question|action|run|secret)\b")
 RATIONALE_START = re.compile(r"(?m)^(?=(?:- )?(?:\*\*)?(?:Need|Dimensions|Pieces|Why|Objections kept|Review-after):)")
 
 
@@ -520,69 +557,92 @@ def decision_detail_sections(thread, entries, selected, *, human):
     for entry in selected:
         sections = []
         sources = []
-        if entry.topic:
-            sections.extend(("## Need", entry.topic.need))
-            if entry.topic.reopening:
-                sections.extend(("## Why reopened", entry.topic.reopening))
-            if entry.topic.questions:
-                sections.append("## Questions")
-            for question in entry.topic.questions:
+        discussion = decision_discussion(thread, entry)
+        linked_ids = {source["id"] for source in discussion}
+        topic = entry.topic
+        sections.append("## Driver")
+        if topic:
+            sections.append(topic.need)
+            if topic.reopening:
+                sections.extend(("**Why reopened**", topic.reopening))
+            deliveries = {source["id"] for source, _ in entry.deliveries}
+            question_replies = {question.question.get("sent_reply_id") for question in topic.questions}
+            excluded = {*topic.revisions, *deliveries, *question_replies, entry.message_id}
+            thinking = []
+            for source in discussion:
+                mid = source["id"]
+                if mid not in topic.sources or mid in excluded:
+                    continue
+                if source["author"]["kind"] == model.AGENT_KIND:
+                    markers, outcome, closure, reopening, _ = team.record_headers(source["body"])
+                    if outcome or closure or reopening or "implements" in markers:
+                        continue
+                prose = discussion_markdown(source, human=True)
+                prose = CARD_START.split(prose, maxsplit=1)[0].strip()
+                prose = reading_markdown(prose, linked_ids=linked_ids if human else ()).strip()
+                if prose:
+                    author = source["author"].get("name") or source["author"]["kind"].capitalize()
+                    thinking.append(f"- **{author}** · {shorten(index_summary(prose), 180, placeholder='…')}")
+            if thinking:
+                earlier_count = len(thinking) - 4
+                if earlier_count > 0:
+                    noun = "contribution" if earlier_count == 1 else "contributions"
+                    thinking = [f"- {earlier_count} earlier {noun} in Sources.", *thinking[-4:]]
+                sections.extend(("## Thinking", "\n".join(thinking)))
+            if topic.questions:
+                sections.append("## Your input")
+            for question in topic.questions:
                 sections.extend((f"### {question.title}", question.status))
                 sections.extend(question_sections(
                     question, agent_authored=by_id[question.message_id]["author"]["kind"] == model.AGENT_KIND,
                 ))
-                if question.details:
-                    sections.append(question.details)
+                answer = (question.question.get("answer") or {}) if question.stage == "Answered" else {}
+                selected_labels = set(answer.get("selected") or ())
+                choice_labels = {choice["label"] for choice in question.question.get("choices") or ()}
+                if question.outcome and (answer.get("other") or not selected_labels or selected_labels - choice_labels):
+                    sections.extend(("**Answer**", question.outcome))
+                if answer.get("note"):
+                    sections.extend(("**Note**", answer["note"]))
                 sources.append(("Question", f"{question.message_id}/{question.question_key}"))
-            if entry.topic.revision:
-                heading = "Previous decision" if entry.topic.reopening else "Decision"
-                sections.extend((f"## {heading}", entry.outcome))
-                sources.append(("Decision", entry.topic.revision))
-        if entry.question:
-            if entry.outcome and entry.title != entry.outcome:
-                sections.append(f"**Question**  {entry.title}")
-            sections.extend(question_sections(
-                entry, agent_authored=by_id[entry.message_id]["author"]["kind"] == model.AGENT_KIND,
-            ))
-            question = entry.question
-            if entry.stage == "Answered" and (reply := question.get("sent_reply_id")):
-                sources.append(("Reply", reply))
-                for index, candidate in enumerate(entries, 1):
-                    if candidate.question_key:
-                        continue
-                    parent = by_id[candidate.message_id].get("reply_to")
-                    if parent == reply or reply in re.findall(r"\bmsg_[A-Za-z0-9]+\b", candidate.details):
-                        sources.append((f"Related decision · row {index}", candidate.message_id))
+                if question.stage == "Answered" and question.question.get("sent_reply_id"):
+                    sources.append(("Reply", question.question["sent_reply_id"]))
+        else:
+            sections.append("Recorded directly (no captured topic).")
+
+        sections.append("## Decision")
+        details = reading_markdown(entry.details, linked_ids=linked_ids) if human else entry.details
+        if topic:
+            if topic.revision:
+                sections.append(f"**Previous decision**  {entry.outcome}" if topic.reopening else entry.outcome)
+                sources.append(("Decision", topic.revision))
+            elif topic.closure:
+                sections.append(topic.closure)
+                details = ""
+            else:
+                sections.append("No decision yet.")
+            earlier = [mid for mid in topic.revisions if mid != topic.revision]
+            if earlier:
+                revisions = [team.record_headers(by_id[mid]["body"])[1] for mid in earlier]
+                sections.extend(("**Earlier revisions**", "\n".join(f"- {title}" for title in revisions)))
+                sources.extend(("Earlier decision", mid) for mid in earlier)
+        if heading := CHANGES_HEADING.match(details):
+            changes, *rest = RATIONALE_START.split(details[heading.end():].lstrip(), maxsplit=1)
+            if changes.strip():
+                changes = re.sub(r"(?m)^ {2}(?=\d+\. |- )", "", changes)
+                sections.extend(("### What changes", changes.strip()))
+            details = rest[0] if rest else ""
+        if details:
+            sections.append(details)
         if entry.replaced_by:
             sources.append(("Superseded by", entry.replaced_by))
-        details = entry.details
-        if entry.question_key and entry.outcome:
-            details = details.removeprefix(entry.outcome).lstrip()
-        discussion = [] if entry.question_key else decision_discussion(thread, entry)
-        linked_ids = {source["id"] for source in discussion}
-        if human:
-            details = reading_markdown(details, linked_ids=linked_ids)
-            if not entry.question_key and (heading := CHANGES_HEADING.match(details)):
-                changes, *rest = RATIONALE_START.split(details[heading.end():].lstrip(), maxsplit=1)
-                if changes.strip():
-                    # The numbered list under an Inbox heading is indented under the original bullet.
-                    changes = re.sub(r"(?m)^ {2}(?=\d+\. |- )", "", changes)
-                    sections.extend(("## What changes", changes.strip()))
-                details = rest[0] if rest else ""
-        if not entry.question_key and (not entry.topic or entry.topic.revision or entry.deliveries):
-            heading = "Previous implementation" if entry.topic and entry.topic.reopening else "Implementation"
-            sections.append(f"## {heading}" if human else f"**{heading}**")
-            deliveries = entry.deliveries
-            if not deliveries:
+        if entry.deliveries or (not topic or topic.revision):
+            sections.append("## Previous delivery" if topic and topic.reopening else "## Delivery")
+            if not entry.deliveries:
                 sections.append("No implementation report linked.")
-            for source, report in deliveries:
+            for source, report in entry.deliveries:
                 author = source["author"].get("name") or "Agent"
                 sections.extend((f"Reported by {author}", reading_markdown(report, quoted=True)))
                 sources.append(("Implementation report", source["id"]))
-        if details:
-            if human and not entry.question_key:
-                sections.append("## Closing note" if entry.topic and not entry.topic.revision else "## Rationale")
-            sections.append(details)
         discussion_sections = []
         for source in discussion:
             author = source["author"].get("name") or source["author"]["kind"].capitalize()
@@ -603,7 +663,7 @@ def decision_detail_sections(thread, entries, selected, *, human):
 def print_decision_detail(thread, entries, selected):
     for index, (entry, body, discussion, sources) in enumerate(
             decision_detail_sections(thread, entries, selected, human=False)):
-        title = decision_label(entry)
+        title = index_summary(entry.title)
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
         if index:
@@ -611,7 +671,7 @@ def print_decision_detail(thread, entries, selected):
         footer = "\n\n".join(f"{label} `{mid}`" for label, mid in sources)
         if discussion:
             transcript = "\n\n".join(f"{label}\n\n{content}" for label, content, _ in discussion)
-            body = f"{body}\n\n## Linked discussion\n\n{transcript}"
+            body = f"{body}\n\n## Sources\n\n{transcript}"
         address = entry.topic.key if entry.topic else entry.message_id
         print(f"# {title}\n\n{entry.status} · {metadata} · `{address}`\n\n{body}\n\n{footer}".rstrip())
 
@@ -622,7 +682,6 @@ def match_decision_item(entries, item):
         return entries[index - 1:index] if index else []
     return [entry for entry in entries if (
         item == entry.message_id or
-        item == f"{entry.message_id}/{entry.question_key}" or
         entry.topic and (item == entry.topic.key or item in entry.topic.revisions or any(
             item in (card.message_id, f"{card.message_id}/{card.question_key}") for card in entry.topic.questions
         ))
@@ -642,35 +701,32 @@ def decision_snapshot(thread, entries):
             count = len(entry.deliveries)
             metadata += f" · {count} {'report' if count == 1 else 'reports'}"
         ids = [("Source", entry.topic.key if entry.topic else entry.message_id), *sources]
-        return (decision_label(entry), entry.status, metadata, entry.stage, body, discussion,
+        return (index_summary(entry.title), entry.status, metadata, entry.stage, body, discussion,
                 "\n".join(f"{label} {mid}" for label, mid in ids))
 
     rows = {}
-    statuses = [entry.stage for entry in entries]
-    status_width = max(10, *(len(status) for status in statuses)) if statuses else 10
-    now = datetime.now().astimezone()
-    for entry, status in zip(entries, statuses):
-        timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
-        label = decision_label(entry)
-        if entry.question_key and entry.outcome and entry.outcome != entry.title and len(label.split()) <= 3:
-            question = entry.title.replace("`", "")
-            label += f" — {question}"
-        when = f"{timestamp:%m-%d %H:%M}"
-        if entry.topic and status in model.OPEN_TOPIC_STAGES:
-            activity = datetime.fromisoformat(entry.topic.activity.replace("Z", "+00:00"))
-            minutes = max(0, int((now - activity).total_seconds() // 60))
-            if minutes < 60:
-                elapsed = f"{minutes}m"
-            elif minutes < 1440:
-                elapsed = f"{minutes // 60}h"
-            else:
-                elapsed = f"{minutes // 1440}d"
-            when = f"{elapsed} ago" if minutes else "just now"
+    groups = {}
+    status_width = max((len(entry.stage) for entry in entries), default=0)
+    for entry in entries:
+        status = entry.stage
+        timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
+        label = index_summary(entry.title)
         address = entry.topic.key if entry.topic else entry.message_id
-        rows[(address, entry.question_key)] = Content.assemble(
-            (f"{when:<11}  ", "dim"),
+        brief = entry.outcome
+        if status in ("Shipped", "Implementation reported") and entry.deliveries:
+            brief = entry.deliveries[-1][1].removeprefix("Shipped:")
+        elif entry.topic and status == "Waiting":
+            brief = next((card.title for card in entry.topic.questions if card.stage in ("Open", "Pending")), "")
+        elif entry.topic and not brief:
+            brief = entry.topic.need
+        brief = index_summary(brief)
+        key = (address, "")
+        groups[key] = decision_group(entry)
+        rows[key] = Content.assemble(
+            (f"{timestamp:%m-%d %H:%M}  ", "dim"),
             (f"{status:<{status_width}}  ", model.TEXTUAL_STAGE_STYLES[status]),
-            label,
+            (label, "bold"),
+            (f"\n{' ' * (15 + status_width)}{brief}" if brief and brief != label else "", "dim"),
         )
 
     def select_item(item):
@@ -679,8 +735,12 @@ def decision_snapshot(thread, entries):
 
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     count = len(entries.unparsed_captures)
-    notice = f"Unparsed topic captures: {count}" if count else ""
-    return title, rows, read_detail, select_item, notice
+    notices = []
+    if count:
+        notices.append(f"Unparsed topic captures: {count}")
+    if unlinked_notice := unlinked_questions_notice(entries):
+        notices.append(unlinked_notice)
+    return title, rows, read_detail, select_item, " · ".join(notices), groups
 
 
 def browse_decisions(thread, project, item):
@@ -695,20 +755,14 @@ def browse_decisions(thread, project, item):
     inbox_file = Path(data_dir) / "inbox" / "inbox.json"
 
     previous = entries = snapshot = None
-    displayed_minute = None
 
     def refresh():
-        nonlocal previous, entries, snapshot, displayed_minute
+        nonlocal previous, entries, snapshot
         record = team.read_window_decisions(inbox_file, thread, project)
-        minute = int(datetime.now().timestamp()) // 60
         if record != previous:
-            entries = team.decision_entries(record)
+            entries = decision_rows(team.decision_entries(record))
             snapshot = decision_snapshot(record, entries)
             previous = record
-            displayed_minute = minute
-        elif minute != displayed_minute and any(entry.topic for entry in entries):
-            snapshot = decision_snapshot(record, entries)
-            displayed_minute = minute
         return snapshot
 
     DecisionBrowser(thread, refresh, item).run()
@@ -753,7 +807,7 @@ def main():
                 browse_decisions(thread, project, args.item)
                 return
             record = team.read_decision_thread(thread, project)
-            entries = team.decision_entries(record)
+            entries = decision_rows(team.decision_entries(record))
             if not args.item:
                 print(render_decision_overview(record, entries, 100))
                 return

@@ -7,6 +7,7 @@ from pathlib import Path
 AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
 TRACKED_CLASSES = frozenset(("EXPLORE", "CONSENT", "FIX"))
+OPERATIONAL_CARDS = frozenset(("action", "run", "secret"))
 DECISION = "decision"
 REOPEN = "reopened"
 CLOSURES = ("closed", "dropped")
@@ -42,20 +43,20 @@ STAGE_STYLES = {
     "Captured": "cyan", "Exploring": "cyan", "Reopened": "cyan", "Waiting": "yellow",
     "Open": "yellow", "Pending": "yellow", "Answered": "green",
     "Decided": "cyan", "Implementation reported": "cyan", "Shipped": "green",
-    "Closed": "dim", "Superseded": "dim", "Unknown": "dim",
+    "Closed": "dim", "Skipped": "dim", "Superseded": "dim", "Unknown": "dim",
 }
 TEXTUAL_STAGE_STYLES = {
     stage: f"ansi_bright_{style}" if style != "dim" else style
     for stage, style in STAGE_STYLES.items()
 }
-# These TOPIC_RULES stages show elapsed activity in the index.
-OPEN_TOPIC_STAGES = frozenset(("Captured", "Exploring", "Reopened", "Waiting"))
+COMPLETED_STAGES = frozenset(("Shipped", "Closed", "Superseded"))
 # Each value is (stage, display detail, waits on person).
 UNKNOWN_QUESTION_STATE = ("Unknown", "", False)
 QUESTION_STATES = {
     "open": ("Open", "", True),
     "picked": ("Pending", "unsent pick", True),
     "sent": ("Answered", "", False),
+    "skipped": ("Skipped", "", False),
     "closed": ("Closed", "", False),
     "superseded": ("Superseded", "", False),
 }
@@ -151,10 +152,13 @@ def render_reference():
         f"Tracked classes: {', '.join(cls for cls in CAPTURE_CLASSES if cls in TRACKED_CLASSES)}. |",
         f"| `{DECISION}: Outcome` | Records a decision revision. |",
         *(f"| `{name}: {example}` | {effect} |" for name, (example, effect) in LINK_MARKERS.items()),
+        "| `Topic: T1` | Links a question to a slot captured in the same message. |",
         f"| `{REOPEN}: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. "
         "The previous decision and delivery reports remain readable until a new decision or closure. |",
         f"| {' / '.join(f'`{marker}: Reason`' for marker in CLOSURES)} | Closes topics named in `Resolves:`. |",
         f"| `{SHIPPED}: Summary` | Attests completion for all targets named in the report's `Implements:` header. |",
+        "", "Operational cards and questions without a tracked topic stay in Inbox. A question with",
+        "no explicit link can attach to the sole tracked topic captured in its own message.",
         "", "| Native question state | Display | Waits on person |", "| --- | --- | --- |",
         *(f"| `{state}` | {label}{f' ({detail})' if detail else ''} | {'Yes' if waiting else 'No'} |"
           for state, (label, detail, waiting) in QUESTION_STATES.items()),

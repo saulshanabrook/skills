@@ -96,7 +96,9 @@ class WorkstreamModelTest(unittest.TestCase):
             post("msg_personreopen", "Topic: msg_capture/T1\nreopened: An example"),
             post("msg_report", "Implements: msg_resolve\n\nShipped: An example"),
         ]}
-        topic, standalone = team.decision_entries(thread)
+        entries = team.decision_entries(thread)
+        (topic,) = entries
+        (standalone,) = entries.unlinked_questions
         self.assertEqual(topic.topic.key, "msg_capture/T1")
         self.assertEqual(topic.topic.revision, "msg_resolve")
         self.assertEqual(topic.stage, "Decided")

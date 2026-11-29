@@ -33,8 +33,8 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             await app.workers.wait_for_complete()
             await pilot.pause()
             self.assertIsInstance(app.screen, IndexScreen)
-            self.assertEqual(app.screen.query_one(OptionList).highlighted, 1)
-            await pilot.press("k", "enter")
+            self.assertEqual(app.screen.query_one(OptionList).highlighted, 0)
+            await pilot.press("enter")
             self.assertIsInstance(app.screen, ReaderScreen)
             self.assertEqual(app.screen.query_one("#decision-body", Markdown).source, "Decision body 0")
             self.assertIsInstance(app.focused, VerticalScroll)
@@ -62,7 +62,7 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.screen.query_one("#decision-body", Markdown).source, "Decision body 1")
             await pilot.click("#index")
             self.assertIsInstance(app.screen, IndexScreen)
-            self.assertEqual(app.screen.query_one(OptionList).highlighted, 1)
+            self.assertEqual(app.screen.query_one(OptionList).highlighted, 0)
 
     async def test_copy_selection_or_decision(self):
         app = DecisionBrowser("Workstream", lambda: snapshot(["Decided  First"]), "1")
@@ -106,7 +106,9 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
                     [("Reviewer · Discussion", "Discussion source content", "msg_source")],
                     "Source msg_first",
                 )
-            return "Workstream", dict(rows), detail, None, ""
+            groups = {key: "Shipped & Closed" if updated and key == first else "Active & In Progress"
+                      for key in rows}
+            return "Workstream", dict(rows), detail, None, "", groups
 
         async def refresh(app, pilot):
             app.request_refresh()
@@ -123,7 +125,8 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             rows.update({first: "Decided First", question: "Open Question"})
             await refresh(app, pilot)
             self.assertEqual(choices.highlighted, 1)
-            await pilot.press("k", "enter", "d")
+            self.assertTrue(choices.get_option_at_index(0).disabled)
+            await pilot.press("enter", "d")
             reader = app.screen
             source = reader.query_one(DiscussionSource)
             scroll = reader.query_one(VerticalScroll)
@@ -138,7 +141,8 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(position, 0)
             focus = app.focused
 
-            rows.update({first: "Shipped First", question: "Answered Question", new: "Decided New"})
+            rows.clear()
+            rows.update({new: "Decided New", question: "Decided Next", first: "Shipped First"})
             updated = True
             await refresh(app, pilot)
             self.assertEqual(reader.key, first)
@@ -147,9 +151,10 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(scroll.scroll_y, position)
             self.assertFalse(source.collapsed)
             self.assertIn("press r to reload", reader.query_one("#reader-status", Static).content)
-            self.assertEqual(choices.highlighted, 0)
-            self.assertEqual(choices.option_count, 3)
-            self.assertEqual(choices.get_option_at_index(1).prompt, "Answered Question")
+            self.assertEqual(choices.highlighted, 4)
+            self.assertEqual(choices.option_count, 5)
+            self.assertEqual(choices.get_option_at_index(4).prompt, "Shipped First")
+            self.assertEqual(reader.query_one("#ordinal", Static).content, "3 of 3")
 
             offline = True
             await refresh(app, pilot)

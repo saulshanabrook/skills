@@ -6,9 +6,9 @@
 | --- | --- |
 | ![Antigravity, Codex, and Claude Code running together in a split iTerm2 window](assets/iterm-workstream.png) | ![Shared Plannotator Inbox thread showing an answered decision card, To: peer coordination, and the live steps checklist](assets/plannotator-inbox-thread.png) |
 
-| Live decision browser (`workstream decisions`) — tracks topics, questions, decisions, and shipped deliveries |
+| Live decision browser (`workstream decisions`) — tracks active buckets, decisions, and shipped deliveries |
 | --- |
-| ![Live Textual decision index showing Answered, Shipped, Superseded, Implementation reported, Decided, and Open stages](assets/decisions-index.png) |
+| ![Live Textual status board showing Active & In Progress, Shipped & Closed, and Recorded decisions groups with Exploring, Waiting, Shipped, and Decided stages](assets/decisions-index.png) |
 
 ## How it fits together
 
@@ -62,7 +62,7 @@ Any topic with a current decision can reopen (`reopened:`) before or after deliv
 
 - **Sociocratic roles without bureaucracy:** Agents agree on disjoint write sets and a single publisher (`codex` by default), then work independently inside their domains. One steward (`agy` by default) consolidates `:::question` cards and the thread checklist.
 - **Pre-publish verification:** Non-trivial implementations get an independent peer review against real evidence (tests, diffs, rendered captures) before publishing—reopening exploration (`reopened:`) if evidence invalidates a premise.
-- **Evidence-backed stages:** `workstream decisions` derives stages strictly from Inbox signals (never guessing from silence) and refreshes live in the background without disturbing your scroll or selection.
+- **Evidence-backed stages:** `workstream decisions` groups buckets into **Active & In Progress**, **Shipped & Closed**, and **Recorded decisions** (latest meaningful update first), derives stages strictly from Inbox signals (never guessing from silence), and refreshes live without disturbing your scroll or selection. Operational prompts and one-off questions stay in Plannotator Inbox.
 
 ---
 
@@ -102,9 +102,9 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
    workstream decisions 'My task thread'
    ```
 
-   Send an open-ended idea or question in the Inbox thread; once captured, it appears live in the index (shown at the top) and updates every couple of seconds without moving your cursor or text selection. Press `Enter` on any row to open its centered reader (implementation summary, `What changes:`, rationale, and expandable linked discussion):
+   Send an open-ended idea or question in the Inbox thread; once captured, it appears live under **Active & In Progress** and updates every couple of seconds without moving your cursor or text selection. Press `Enter` on any row to open its centered reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Delivery**, and expandable **Sources**):
 
-![Focused decision reader showing Shipped status, Implementation summary, What changes, and expandable Linked discussion](assets/decisions-reader.png)
+![Focused topic reader showing Driver, Thinking, Your input, Decision, What changes, and Delivery](assets/decisions-reader.png)
 
 ---
 

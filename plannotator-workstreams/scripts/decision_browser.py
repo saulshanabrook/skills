@@ -30,6 +30,7 @@ class IndexScreen(Screen):
         yield Static("Decisions", classes="screen-title", markup=False)
         yield Static("Loading decisions…", id="index-status", classes="live-status", markup=False)
         yield DecisionIndex(id="decisions", markup=False)
+        yield Static("", id="index-notice", classes="live-status", markup=False)
         yield Footer()
 
     def on_mount(self):
@@ -38,37 +39,38 @@ class IndexScreen(Screen):
     def update_rows(self, previous):
         choices = self.query_one(OptionList)
         old_keys = list(previous)
-        new_keys = list(self.app.rows)
+        new_keys = list(self.app.options)
         prefix = 0
         for old, new in zip(old_keys, new_keys):
             if old != new:
                 break
-            if previous[old] != self.app.rows[new]:
-                choices.replace_option_prompt_at_index(prefix, self.app.rows[new])
+            if previous[old] != self.app.options[new]:
+                choices.replace_option_prompt_at_index(prefix, self.app.options[new])
             prefix += 1
         if prefix == len(old_keys) == len(new_keys):
             return
 
-        # Normal appends never touch existing items or the viewport. For a card
-        # inserted into an earlier message, rebuild only the affected tail.
         highlighted = choices.highlighted
-        selected = old_keys[highlighted] if highlighted is not None else None
+        selected = old_keys[highlighted] if highlighted is not None and highlighted < len(old_keys) else None
         scroll = choices.scroll_y
         for index in range(len(old_keys) - 1, prefix - 1, -1):
             choices.remove_option_at_index(index)
-        choices.add_options(Option(self.app.rows[key]) for key in new_keys[prefix:])
-        if not old_keys and new_keys:
-            choices.highlighted = len(new_keys) - 1
-            self.call_after_refresh(choices.scroll_to_highlight)
-        elif prefix < len(old_keys):
-            choices.highlighted = (new_keys.index(selected) if selected in self.app.rows
-                                   else min(highlighted or 0, len(new_keys) - 1) if new_keys else None)
+        choices.add_options(Option(self.app.options[key], disabled=key not in self.app.rows)
+                            for key in new_keys[prefix:])
+        if selected in self.app.rows:
+            choices.highlighted = new_keys.index(selected)
             self.call_after_refresh(choices.scroll_to, y=scroll, animate=False, immediate=True)
+        else:
+            first = next(iter(self.app.rows), None)
+            choices.highlighted = new_keys.index(first) if first is not None else None
+            if first is not None:
+                self.call_after_refresh(choices.scroll_to_highlight)
 
     @on(OptionList.OptionSelected, "#decisions")
     def open_row(self, event):
-        key = list(self.app.rows)[event.option_index]
-        self.app.push_screen(ReaderScreen(key))
+        key = list(self.app.options)[event.option_index]
+        if key in self.app.rows:
+            self.app.push_screen(ReaderScreen(key))
 
 
 class DiscussionSource(Collapsible):
@@ -134,6 +136,7 @@ class ReaderScreen(Screen):
         elif self.detail != self.app.read_detail(index):
             status = status or "Decision updated · press r to reload"
         self.query_one("#reader-status", Static).update(status)
+        self.query_one("#ordinal", Static).update(f"{index + 1} of {len(self.app.rows)}" if index is not None else "")
         self.query_one("#previous", Button).disabled = index is None or index == 0
         self.query_one("#next", Button).disabled = index is None or index == len(self.app.rows) - 1
 
@@ -158,12 +161,12 @@ class ReaderScreen(Screen):
         await card.remove_children()
         content = [
             Static(title, id="outcome", markup=False),
-            Static(Content.assemble((status, color), f" · {metadata} · {index + 1} of {len(self.app.rows)}"),
-                   classes="muted", markup=False),
+            Static(Content.assemble((status, color), f" · {metadata}"), classes="muted", markup=False),
+            Static("", id="ordinal", classes="muted", markup=False),
             Markdown(body, id="decision-body"),
         ]
         if discussion:
-            content.append(Static(f"Linked discussion · {len(discussion)} sources", classes="section-title", markup=False))
+            content.append(Static(f"Sources · {len(discussion)} sources", classes="section-title", markup=False))
             content.extend(DiscussionSource(label, detail, mid) for label, detail, mid in discussion)
         if sources:
             content.append(Static(sources, id="sources", classes="muted", markup=False))
@@ -183,11 +186,8 @@ class ReaderScreen(Screen):
     @on(Button.Pressed, "#index")
     def action_index(self):
         choices = self.app.screen_stack[-2].query_one(OptionList)
-        if self.index is not None:
-            choices.highlighted = self.index
         self.app.pop_screen()
-        choices.focus()
-        self.app.call_after_refresh(choices.scroll_to_highlight)
+        choices.focus(scroll_visible=False)
 
     @on(Button.Pressed, "#previous")
     async def action_previous_decision(self):
@@ -277,6 +277,7 @@ class DecisionBrowser(App):
         self.load_snapshot = load_snapshot
         self.item = item
         self.rows = {}
+        self.options = {}
         self.read_detail = None
         self.refresh_status = ""
         self.refresh_worker = None
@@ -302,20 +303,30 @@ class DecisionBrowser(App):
         if snapshot is None:
             self.refresh_status = "Refresh unavailable"
         else:
-            self.refresh_status = "" if snapshot[1] else "No captured topics, recorded decisions or question cards"
+            self.refresh_status = "" if snapshot[1] else "No tracked topics or recorded decisions"
         if not changed and previous_status == self.refresh_status:
             return
         if changed:
-            previous = self.rows
+            previous = self.options
             self.snapshot = snapshot
-            self.thread_title, self.rows, self.read_detail, select_item, _ = snapshot
+            self.thread_title, self.rows, self.read_detail, select_item, _, *group_data = snapshot
+            groups = group_data[0] if group_data else {}
+            self.options = {}
+            for key, row in self.rows.items():
+                group = groups.get(key)
+                if group and group not in self.options:
+                    self.options[group] = Content.assemble((group, "bold"))
+                self.options[key] = row
             index_screen.update_rows(previous)
             for screen in self.screen_stack[1:]:
                 title = screen.query_one(".thread-title", Static)
                 if title.content != self.thread_title:
                     title.update(self.thread_title)
-        notice = snapshot[4] if snapshot is not None else ""
-        index_screen.query_one("#index-status", Static).update(notice or self.refresh_status)
+        notice = self.snapshot[4] if self.snapshot is not None else ""
+        index_screen.query_one("#index-status", Static).update(self.refresh_status)
+        footer = index_screen.query_one("#index-notice", Static)
+        footer.update(notice)
+        footer.display = bool(notice)
         if isinstance(self.screen, ReaderScreen):
             if self.screen.detail is not None:
                 self.screen.update_status()

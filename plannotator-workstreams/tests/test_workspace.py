@@ -346,7 +346,7 @@ class WorkspaceTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             workspace.main()
         read.assert_called_once_with(self.thread, project)
-        self.assertIn("No captured topics, recorded decisions or question cards.", output.getvalue())
+        self.assertIn("No tracked topics or recorded decisions.", output.getvalue())
 
         args[2] = "msg_unregistered"
         with contextlib.redirect_stdout(io.StringIO()):
@@ -364,37 +364,35 @@ class WorkspaceTest(unittest.TestCase):
                             "answer": {"selected": ["Option A"], "note": "Use it for this stream."}},
                            {"key": "q-other", "prompt": "Which renderer?", "state": "open",
                             "context": "This is the renderer context."}]},
-            {"id": "msg_outcome", "created_at": "2026-11-28T02:00:00Z", "author": author, "reply_to": "msg_answer",
-             "body": "decision: " + "Use the Inbox " * 10 + "\n\nWhy: The reasoning is available in details."},
+            {"id": "msg_answer", "created_at": "2026-11-28T01:30:00Z", "author": {"kind": "person"},
+             "body": "Option A is my answer.", "reply_to": "msg_question"},
+            {"id": "msg_outcome", "created_at": "2026-11-28T02:00:00Z", "author": author, "reply_to": "msg_question",
+             "body": "decision: " + "Use the Inbox " * 10 + "\n\nWhy: The reasoning is available in details. (msg_answer)"},
         ]}
         entries = workspace.team.decision_entries(record)
         overview = workspace.render_decision_overview(record, entries, 80)
-        self.assertIn("WHEN (LOCAL)", overview)
-        self.assertIn("Option A", overview)
+        self.assertIn("UPDATED (LOCAL)", overview)
+        self.assertNotIn("Option A", overview)
         self.assertNotIn("Which option?", overview)
         self.assertIn("…", overview)
+        self.assertIn("2 unlinked questions in Inbox", overview)
+        self.assertIn("Recorded decisions", overview)
+        self.assertNotIn("Active & In Progress", overview)
         self.assertNotIn("The reasoning is available", overview)
         self.assertTrue(all(len(line) <= 80 for line in overview.splitlines()))
 
         args = ["workspace", "decisions", self.thread, "1"]
         self.patch(sys, "argv", args)
         self.patch(workspace.team, "read_decision_thread", return_value=record)
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            workspace.main()
-        self.assertTrue(output.getvalue().startswith("# Option A\n"))
-        self.assertIn("Option A avoids a second store.", output.getvalue())
-        self.assertIn("- **Selected:** Option A", output.getvalue())
-        self.assertIn("It is easier to maintain.", output.getvalue())
-        self.assertIn("Use it for this stream.", output.getvalue())
-        self.assertIn("Related decision · row 3 `msg_outcome`", output.getvalue())
-        self.assertNotIn("This is the renderer context.", output.getvalue())
-        for item in ("3", "msg_outcome"):
+        for item in ("1", "msg_outcome"):
             args[3] = item
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 workspace.main()
             self.assertTrue(output.getvalue().startswith("# Use the Inbox"))
             self.assertIn("Why: The reasoning is available in details.", output.getvalue())
             self.assertIn("`msg_outcome`", output.getvalue())
+            self.assertIn("Option A is my answer.", output.getvalue())
+            self.assertNotIn("## Your input", output.getvalue())
             self.assertNotIn("Which option?", output.getvalue())
 
     def test_decision_detail_includes_cited_posts_and_the_request_branch(self):
@@ -454,11 +452,11 @@ class WorkspaceTest(unittest.TestCase):
         fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
         record = dict(fixture, messages=fixture["messages"][:7])
         entries = workspace.team.decision_entries(record)
-        title, rows, detail, select, _ = workspace.decision_snapshot(record, entries)
+        title, rows, detail, select, _, _ = workspace.decision_snapshot(record, entries)
         self.assertEqual(title, "Decision history")
         self.assertEqual(list(rows)[:2], [("msg_capture/T1", ""), ("msg_capture/T2", "")])
         self.assertEqual(select("msg_question/q-visibility"), 1)
-        self.assertIn("## Questions", detail(1)[4])
+        self.assertIn("## Your input", detail(1)[4])
         self.assertIn("A partial report may arrive early.", detail(1)[4])
         self.assertNotIn("Topic: msg_capture/T2", detail(1)[4])
         self.assertIn("Explicit attestation", detail(1)[4])
@@ -467,7 +465,7 @@ class WorkspaceTest(unittest.TestCase):
 
         record = dict(fixture, messages=fixture["messages"][:12])
         entries = workspace.team.decision_entries(record)
-        _, updated_rows, detail, select, _ = workspace.decision_snapshot(record, entries)
+        _, updated_rows, detail, select, _, _ = workspace.decision_snapshot(record, entries)
         self.assertEqual(list(rows), list(updated_rows))
         self.assertEqual(select("msg_revise"), 0)
         self.assertEqual(select("msg_capture/T1"), 0)
