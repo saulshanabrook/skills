@@ -370,20 +370,29 @@ def record_headers(body):
     return headers, outcome, closure, reopening, ""
 
 
-def record_metadata(body):
-    """Read top-level metadata, leaving quoted and fenced examples as prose."""
-    fields = {}
+def unfenced_lines(body):
+    """Yield top-level text, keeping fence boundaries as paragraph breaks."""
     fence = None
-    criteria = None
     for line in body.splitlines():
-        if marker := re.match(r"^ {0,3}([\x60]{3,}|~{3,})(.*)$", line):
-            criteria = None
+        if marker := re.match(r"^ {0,3}([`]{3,}|~{3,})(.*)$", line):
             delimiter, rest = marker.groups()
             if fence is None:
                 fence = delimiter
             elif delimiter.startswith(fence) and not rest.strip():
                 fence = None
-        elif fence is None and (match := METADATA_LINE.fullmatch(line.rstrip())):
+            yield None
+        elif fence is None:
+            yield line
+
+
+def record_metadata(body):
+    """Read top-level metadata, leaving quoted and fenced examples as prose."""
+    fields = {}
+    criteria = None
+    for line in unfenced_lines(body):
+        if line is None:
+            criteria = None
+        elif (match := METADATA_LINE.fullmatch(line.rstrip())):
             name = match[1].lower()
             value = (match[2] or "").strip()
             criteria = [value] if name == "working if" and name not in fields else None
@@ -393,7 +402,7 @@ def record_metadata(body):
             fields["working if"] = "\n".join(criteria).lstrip("\n")
         elif criteria == [""] and not line.strip():
             continue
-        elif fence is None and (match := LEGACY_DELIVERY.match(line)):
+        elif (match := LEGACY_DELIVERY.match(line)):
             criteria = None
             fields.setdefault("legacy ref", f"commit {match[1]}")
             if "local commit" in match[0].lower():
@@ -648,6 +657,15 @@ def decision_entries(thread):
                         topic.activity = max(topic.activity, date)
                     if delivery.attested:
                         shipped.add(target)
+            known_topic = scoped or captured or any(
+                key in decisions or key in topics
+                for key in (*targets, *headers.get("resolves", ()))
+            )
+            if delivery is None and known_topic and any(
+                line is not None and (SHIPPED_SUMMARY.match(line) or PARTIAL_SUMMARY.match(line))
+                for line in unfenced_lines(details)
+            ):
+                warnings.append((mid, "Unlinked delivery report; add Implements"))
 
         for topic in scoped:
             topic.activity = max(topic.activity, date)

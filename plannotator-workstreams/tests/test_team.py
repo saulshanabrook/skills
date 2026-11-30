@@ -368,6 +368,31 @@ class SharedThreadTest(unittest.TestCase):
         thread["messages"].pop()
         self.assertEqual(team.decision_entries(thread)[0].status, "Implementation reported")
 
+    def test_delivery_warning_requires_an_unfenced_agent_report_on_a_known_topic(self):
+        def post(mid, body, kind="agent"):
+            return {"id": mid, "created_at": "2026-01-01T12:00:00Z",
+                    "author": {"kind": kind}, "body": body}
+
+        thread = {"messages": [
+            post("msg_topic", "T1: Example — Need → EXPLORE"),
+            post("msg_old", "Resolves: msg_topic/T1\ndecision: Old choice"),
+            post("msg_new", "Resolves: msg_topic/T1\nSupersedes: msg_old\ndecision: New choice"
+                 "\nWorking if: Verified\n\nShipped: Combined but unlinked"),
+            post("msg_partial", "Topic: msg_new\nImplements: msg_missing\n\nPartial: Invalid target"),
+            post("msg_quote", "Topic: msg_new\n\n> Shipped: Quoted\n\n    Partial: Indented"),
+            post("msg_fence", "Topic: msg_new\n\n```md\nShipped: Fenced\n```"),
+            post("msg_person", "Topic: msg_new\nShipped: Person feedback", "person"),
+            post("msg_late", "Topic: msg_topic/T1\nImplements: msg_old\nShipped: Old choice"),
+        ]}
+        entries = team.decision_entries(thread)
+        self.assertEqual(entries.record_warnings, (
+            ("msg_new", "Unlinked delivery report; add Implements"),
+            ("msg_partial", "Unlinked delivery report; add Implements"),
+        ))
+        current, = entries
+        self.assertEqual(current.topic.revision, "msg_new")
+        self.assertFalse(current.deliveries)
+
     def test_topic_lifecycle_keeps_identity_and_uses_current_decision_revision(self):
         fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
 
