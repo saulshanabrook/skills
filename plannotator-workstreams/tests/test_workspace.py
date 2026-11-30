@@ -60,7 +60,7 @@ class WorkspaceTest(unittest.TestCase):
         return sid
 
     def plan(self, action, **kwargs):
-        options = dict(thread=self.thread, project=self.root, host=[], session=[], cwd=[], dry_run=False)
+        options = dict(thread=self.thread, project=self.root, host=[], session=[], cwd=[], dry_run=False, task=None)
         return workspace.launch_plan(argparse.Namespace(action=action, **(options | kwargs)))
 
     def test_start_targets_agy_for_focus_without_reordering_panes(self):
@@ -251,6 +251,56 @@ class WorkspaceTest(unittest.TestCase):
         prefix, key = payload["idempotency_key"].split("/")
         self.assertEqual(prefix, "workstream-start")
         self.assertEqual(UUID(key).version, 5)
+
+    def test_start_posts_task_verbatim_before_agy_joins_and_has_a_stable_retry_key(self):
+        send = self.patch(workspace, "send_launcher_message",
+                          return_value={"thread_id": self.thread, "message_id": "msg_task"})
+        task = "Compare the designs.\n\nInclude a table."
+        with contextlib.redirect_stdout(io.StringIO()):
+            (_, command), = self.plan("start", host=["agy"], task=task)
+            self.plan("start", host=["agy"], task=task)
+        payload = send.call_args.args[0]
+        self.assertEqual(payload["body"], "To: agy\n\n" + task)
+        self.assertEqual(payload["reply_to"], self.thread)
+        self.assertEqual(payload, send.call_args_list[0].args[0])
+        self.assertIn("Inbox task msg_task addressed to agy.", shlex.split(command)[-1])
+        self.assertNotIn(task, command)
+
+    def test_start_previews_task_without_writing_or_creating_a_thread_without_agy(self):
+        send = self.patch(workspace, "send_launcher_message")
+        create = self.patch(workspace, "create_thread")
+        with self.assertRaisesRegex(ValueError, "needs a live or newly launched agy pane"):
+            self.plan("start", thread="New plan", host=["codex"], task="Investigate")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.plan("start", thread="New plan", host=["agy"], task="Investigate", dry_run=True)
+        self.assertIn("Would send task to agy in msg_NEWWORKSTREAM", output.getvalue())
+        create.assert_not_called()
+        send.assert_not_called()
+
+    def test_fresh_agy_join_can_read_a_task_posted_before_registration(self):
+        agy_session = str(uuid4())
+        self.patch(workspace.team, "transcript", return_value=self.root / "agy.jsonl")
+        self.journal.write_text("")
+
+        def send(payload):
+            opener = "thread" in payload
+            record = {"id": "msg_new" if opener else "msg_task", "thread_id": "msg_new",
+                      "thread_name": "New plan", "body": payload["body"], "author": {"kind": "agent"}}
+            with self.journal.open("a") as stream:
+                stream.write(json.dumps({"seq": 1 if opener else 2, "kind": "message", "record": record}) + "\n")
+            return {"thread_id": "msg_new", "message_id": record["id"], "new_thread": opener,
+                    "project": {"root": str(self.root)}}
+
+        self.patch(workspace, "send_launcher_message", side_effect=send)
+        cli_args = ["msg_new", "--project", str(self.root), "--host", "agy", "--session", agy_session]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.plan("start", thread="New plan", host=["agy"], task="Investigate the failure")
+            with patch.object(sys, "argv", ["workstream-thread", "join", *cli_args]):
+                workspace.team.main()
+            with patch.object(sys, "argv", ["workstream-thread", "catch-up", *cli_args]):
+                workspace.team.main()
+        self.assertIn("Registered agy", output.getvalue())
+        self.assertIn("To: agy\n\nInvestigate the failure", output.getvalue())
 
     def test_start_dry_run_previews_creation_and_never_creates_for_missing_id(self):
         create = self.patch(workspace, "create_thread")

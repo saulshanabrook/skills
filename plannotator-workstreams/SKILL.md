@@ -11,7 +11,7 @@ Use one Inbox thread per work stream on the same Mac and OS account, keyed by it
 
 ## First task from the person
 
-`workstream start` focuses **Antigravity (`agy`)** first because `agy` is the default intake owner. If **Codex** or **Claude** receives a task directly from the person in its terminal pane—and it is not a single clear bug, prescribed edit, or factual question (note that an issue link or brief instruction can still hide open design choices)—your **very first action** before research or edits is to post a capture in the shared Inbox thread starting with `To: agy`, quoting the person's request verbatim with a `T1: Title — Need → EXPLORE|CONSENT|FIX` line, and tell the person in your pane that you handed it to `agy` to triage. Working solo first is the exception.
+`workstream start` focuses **Antigravity (`agy`)** first because `agy` is the default intake owner—you can also pass `--task "..."` on `workstream start` to post the initial task `To: agy` right at launch. If **Codex** or **Claude** receives a task directly from the person in its terminal pane—and it is not a single clear bug, prescribed edit, or factual question (note that an issue link or brief instruction can still hide open design choices)—your **very first action** before research or edits is to post a capture in the shared Inbox thread starting with `To: agy`, quoting the person's request verbatim with a `T1: Title — Need → EXPLORE|CONSENT|FIX` line, and tell the person in your pane that you handed it to `agy` to triage. Working solo first is the exception.
 
 ## Install CLI commands (one-time per Mac)
 
@@ -27,7 +27,7 @@ Put commands people run under `workstream` and use `workstream-thread` for subsc
 
 ```sh
 workstream list [--all] [--project "$PROJECT"]
-workstream start 'Thread name' [--project "$PROJECT"]
+workstream start 'Thread name' [--task 'Initial task'] [--project "$PROJECT"]
 workstream start 'Thread name' --host claude --host agy --project "$PROJECT"
 workstream start 'Exact thread name' --session claude=UUID --host agy --project "$PROJECT"
 workstream status 'Exact thread name'          # alias: workstream decisions

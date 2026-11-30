@@ -98,9 +98,11 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
 
    ```sh
    workstream start 'My task thread'
+   # or pass the initial task right at launch (posts verbatim To: agy):
+   workstream start 'My task thread' --task 'Describe the goal or issue...'
    ```
 
-   If `'My task thread'` does not exist yet in Plannotator Inbox, `workstream start` creates it, opens labeled iTerm2 split panes (`My task thread (codex)`, `My task thread (claude)`, `My task thread (agy)`) running at medium effort (Claude on `sonnet`) so top-level coordinators stay responsive and delegate heavy work to subagents, and focuses **`agy`'s pane first**. Give your first task to **`agy`** (or post it in the Inbox thread); if you type an open-ended task into another pane, that host redirects it `To: agy` before working. In a brand-new folder, approve each host's one-time folder-trust prompt (choose **Yes** if it appears—Claude's prompt defaults to `"No, exit"`, and re-running `workstream start` launches only missing hosts). From a linked git worktree, `workstream start` resolves the main repo's Inbox project automatically (or pass `--project DIR`). If a host is already registered on an existing thread, plain `workstream start` skips it and points you to `workstream resume`.
+   If `'My task thread'` does not exist yet in Plannotator Inbox, `workstream start` creates it, opens labeled iTerm2 split panes (`My task thread (codex)`, `My task thread (claude)`, `My task thread (agy)`) running at medium effort (Claude on `sonnet`) so top-level coordinators stay responsive and delegate heavy work to subagents, and focuses **`agy`'s pane first**. Pass `--task "..."` to deliver the first task `To: agy` at launch, or type it into **`agy`** (or the Inbox thread); if you type an open-ended task into another pane, that host redirects it `To: agy` before working. In a brand-new folder, approve each host's one-time folder-trust prompt (choose **Yes** if it appears—Claude's prompt defaults to `"No, exit"`, and re-running `workstream start` launches only missing hosts). From a linked git worktree, `workstream start` resolves the main repo's Inbox project automatically (or pass `--project DIR`). If a host is already registered on an existing thread, plain `workstream start` skips it and points you to `workstream resume`.
 2. **Watch decisions, implementation, and measurements live.** Open the live status board in another terminal tab from any directory:
 
    ```sh

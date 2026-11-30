@@ -135,27 +135,32 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
     return thread, title, project_path
 
 
-def create_thread(title, project):
-    # Keep the CLI's installation settings without claiming an agent session.
-    # Replies to the opener can then reach the shared thread's subscribers.
+def send_launcher_message(payload):
+    # Preserve the active Inbox installation without inheriting the caller's agent identity.
     env = {key: os.environ[key] for key in (
         "PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "PLANNOTATOR_DATA_DIR",
         "XDG_CONFIG_HOME", "XDG_DATA_HOME",
     ) if key in os.environ}
-    key = uuid5(NAMESPACE_URL, json.dumps(["plannotator-workstreams", str(project.resolve()), title]))
-    payload = {
-        "project_path": str(project), "thread": title, "subject": title,
-        "body": "To: all\n\nWorkstream created. The team is waiting for a task.",
-        "idempotency_key": f"workstream-start/{key}",
-    }
     result = subprocess.run(
         ["plannotator", "inbox", "call", "send_message", "-"],
         env=env, input=json.dumps(payload), text=True, capture_output=True,
     )
     if result.returncode:
-        raise ValueError(f"Could not create Inbox thread {title!r}: {result.stderr.strip() or result.returncode}")
+        raise ValueError(f"Could not send Inbox message: {result.stderr.strip() or result.returncode}")
     try:
-        response = json.loads(result.stdout)
+        return json.loads(result.stdout)
+    except ValueError as exc:
+        raise ValueError("Inbox returned an invalid response. Check the Inbox before retrying.") from exc
+
+
+def create_thread(title, project):
+    key = uuid5(NAMESPACE_URL, json.dumps(["plannotator-workstreams", str(project.resolve()), title]))
+    response = send_launcher_message({
+        "project_path": str(project), "thread": title, "subject": title,
+        "body": "To: all\n\nWorkstream created. The team is waiting for a task.",
+        "idempotency_key": f"workstream-start/{key}",
+    })
+    try:
         thread = response["thread_id"]
         root = Path(response["project"]["root"])
         opened = response["new_thread"]
@@ -272,6 +277,16 @@ def launch_plan(args):
                for ch in arg):
             raise ValueError("Launch directories and arguments must contain no terminal control characters")
         planned.append((name, directory, command, host, sid, registration))
+    task = args.task
+    if task is not None:
+        if not task.strip():
+            raise ValueError("--task requires non-empty text")
+        if not any(host == "agy" for _, _, _, host, _, _ in planned):
+            agy_registrations = team.roster_dir(thread).glob("agy/*/registration.json") if thread else ()
+            if not any((file.parent / "enabled").exists() and is_session_live(json.loads(file.read_text()))
+                       for file in agy_registrations):
+                raise ValueError("--task needs a live or newly launched agy pane. "
+                                 "Include --host agy or resume its registered session.")
     if planned and thread is None:
         if args.dry_run:
             print(f"Would create Inbox thread {title!r} in {project_path}")
@@ -279,6 +294,24 @@ def launch_plan(args):
         else:
             thread, project_path = create_thread(title, project_path)
             print(f"Created Inbox thread {title!r} ({thread})")
+    task_message = None
+    if task is not None:
+        if args.dry_run:
+            print(f"Would send task to agy in {thread}: {task!r}")
+            task_message = "msg_NEWTASK"
+        else:
+            key = uuid5(NAMESPACE_URL, json.dumps([thread, task]))
+            response = send_launcher_message({
+                "project_path": str(project_path), "reply_to": thread,
+                "body": f"To: agy\n\n{task}",
+                "idempotency_key": f"workstream-task/{key}",
+            })
+            if not isinstance(response, dict) or response.get("thread_id") != thread:
+                raise ValueError("Inbox returned an unexpected thread. Check the Inbox before retrying.")
+            task_message = response.get("message_id")
+            if not isinstance(task_message, str) or not team.THREAD_ID.fullmatch(task_message):
+                raise ValueError("Inbox returned an invalid task message ID. Check the Inbox before retrying.")
+            print(f"Sent task to agy in {thread}")
     panes = []
     for name, directory, command, host, sid, registration in planned:
         prompt = None
@@ -291,6 +324,9 @@ def launch_plan(args):
             project_arg = shlex.quote(str(project_path))
             prompt = (f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
                       "Restore this session's subscription and catch up from its saved cursor.")
+        if host == "agy" and task_message:
+            task_prompt = f"Read and triage the person's Inbox task {task_message} addressed to agy."
+            prompt = f"{prompt} {task_prompt}" if prompt else task_prompt
         if prompt:
             if host == "agy":
                 command.append("--prompt-interactive")
@@ -862,10 +898,13 @@ def main():
                         help="Add a native session on start, or select a registered session for resume or pause")
     parser.add_argument("--cwd", action="append", default=[], metavar="HOST=DIR", help="Override this host's launch directory")
     parser.add_argument("--layout", choices=("split", "tabs"), help="Arrange the iTerm2 window (defaults to split panes)")
+    parser.add_argument("--task", help="Send a task to agy in the Inbox on start")
     parser.add_argument("--dry-run", action="store_true", help="Preview thread creation and commands without launching")
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
     args = parser.parse_args()
     try:
+        if args.task is not None and args.action != "start":
+            parser.error("--task applies only to start")
         if args.item and args.action not in ("status", "decisions"):
             parser.error("An item applies only to status")
         if args.action == "list":
