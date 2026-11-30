@@ -45,10 +45,10 @@ class WorkstreamModelTest(unittest.TestCase):
         bodies = (
             ("person", "Aim: This is a suggestion."),
             ("agent", "\x60\x60\x60text\nAim: This is an example.\n\x60\x60\x60"),
-            ("agent", "decision: Establish an aim\nAim: Keep shared work visible."),
+            ("agent", "Aim: Keep shared work visible.\ndecision: Establish an aim"),
             ("agent", "Aim: Ignore constraints."),
             ("agent", "Supersedes: msg_2\nAim: Reviewable decisions without overhead."),
-            ("agent", "Supersedes: msg_2\nAim: Keep decisions and outcomes visible.\nReview date: 2026-12-06"),
+            ("agent", "To: all\nAim: Keep decisions and outcomes visible.\nSupersedes: msg_2\nReview date: 2026-12-06"),
             ("agent", "Supersedes: msg_2\nAim: Stale competing revision.\nReview date: Next week"),
         )
         records = [
@@ -63,6 +63,24 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertEqual(entries.aim.predecessor, "msg_2")
         self.assertEqual([mid for mid, _ in entries.record_warnings], ["msg_3", "msg_4", "msg_6"])
         self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].title, "Establish an aim")
+        self.assertEqual(entries[0].details, "Aim: Keep shared work visible.")
+
+    def test_working_if_keeps_bulleted_criteria_and_warns_on_empty_field(self):
+        bodies = (
+            "decision: Keep the change\n\nWorking if:\n\n- Existing callers work.\n"
+            "  - Nested callers work, too.\n2. The sample passes.\n"
+            "- **Review date:** Next release\n\n- Separate discussion.",
+            "decision: Revisit the change\n\nWorking if:\n~~~text\n- Example only.\n~~~",
+        )
+        messages = [{"id": f"msg_{i}", "body": body, "author": {"kind": "agent"},
+                     "created_at": f"2026-11-29T18:{i:02}:00Z"} for i, body in enumerate(bodies)]
+        first, second = entries = team.decision_entries({"messages": messages})
+        self.assertEqual(first.agreement.working_if,
+                         "- Existing callers work.\n  - Nested callers work, too.\n2. The sample passes.")
+        self.assertEqual(first.agreement.review_after, "Next release")
+        self.assertEqual(second.agreement.working_if, "")
+        self.assertEqual(entries.record_warnings, (("msg_1", "Unparsed agreement field: working if"),))
 
     def test_agreement_delivery_and_check_keep_independent_evidence(self):
         bodies = (

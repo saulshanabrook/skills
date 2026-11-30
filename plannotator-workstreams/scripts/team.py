@@ -238,6 +238,7 @@ COMMIT_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/commit/[a-f0-9]{7,
 CLOSE_LINE = re.compile(rf"(?:{'|'.join(model.CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
 REOPEN_LINE = re.compile(rf"{model.REOPEN}:[ \t]+(\S.*)", re.IGNORECASE)
 AIM_LINE = re.compile(r"Aim:[ \t]+(\S.*)", re.IGNORECASE)
+CRITERION_BULLET = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
 HOST_LABEL = re.compile(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
 
 
@@ -358,6 +359,8 @@ def record_headers(body):
             closure = match[1]
         elif match := REOPEN_LINE.fullmatch(line):
             reopening = match[1].strip()
+        elif "aim" not in headers and (match := AIM_LINE.fullmatch(line.rstrip())):
+            headers["aim"] = match[1].strip()
         else:
             lines[i] = line
             return headers, outcome, closure, reopening, "\n".join(lines[i:]).rstrip()
@@ -368,21 +371,34 @@ def record_metadata(body):
     """Read top-level metadata, leaving quoted and fenced examples as prose."""
     fields = {}
     fence = None
+    criteria = None
     for line in body.splitlines():
         if marker := re.match(r"^ {0,3}([\x60]{3,}|~{3,})(.*)$", line):
+            criteria = None
             delimiter, rest = marker.groups()
             if fence is None:
                 fence = delimiter
             elif delimiter.startswith(fence) and not rest.strip():
                 fence = None
         elif fence is None and (match := METADATA_LINE.fullmatch(line.rstrip())):
-            fields.setdefault(match[1].lower(), (match[2] or "").strip())
+            name = match[1].lower()
+            value = (match[2] or "").strip()
+            criteria = [value] if name == "working if" and name not in fields else None
+            fields.setdefault(name, value)
+        elif criteria is not None and CRITERION_BULLET.match(line):
+            criteria.append(line.rstrip())
+            fields["working if"] = "\n".join(criteria).lstrip("\n")
+        elif criteria == [""] and not line.strip():
+            continue
         elif fence is None and (match := LEGACY_DELIVERY.match(line)):
+            criteria = None
             fields.setdefault("legacy ref", f"commit {match[1]}")
             if "local commit" in match[0].lower():
                 fields.setdefault("legacy reach", "local")
             elif re.search(r"\b(?:on|remote) [\x60]*main\b", match[2], re.IGNORECASE):
                 fields.setdefault("legacy reach", "main")
+        else:
+            criteria = None
     return fields
 
 
@@ -510,7 +526,8 @@ def decision_entries(thread):
                 effect=effect, consent=consent,
                 no_delivery=fields.get("implementation", fields.get("delivery", "")).lower() == "none",
             )
-            decisions[mid] = DecisionEntry(mid, date, name, outcome, "Decided", details, agreement=agreement)
+            decision_details = f"Aim: {headers['aim']}\n{details}".rstrip() if "aim" in headers else details
+            decisions[mid] = DecisionEntry(mid, date, name, outcome, "Decided", decision_details, agreement=agreement)
             ordered.append(decisions[mid])
 
         if outcome or closure:
@@ -539,17 +556,18 @@ def decision_entries(thread):
                     topic.activity = max(topic.activity, date)
                     topic.sources[mid] = message
 
+        if not (closure or reopening) and (aim_text := headers.get("aim")):
+            predecessors = tuple(dict.fromkeys(headers.get("supersedes", ())))
+            aim_fields = record_metadata(details)
+            review_date = aim_fields.get("review date", aim_fields.get("review-after", ""))
+            if ((aim is None and "supersedes" not in headers)
+                    or (aim and predecessors == (aim.message_id,) and review_date)):
+                aim = Aim(mid, aim_text, review_date, predecessors[0] if predecessors else "")
+            else:
+                warnings.append((mid, "Aim revision needs its current predecessor and a review date"))
+
         if details:
             first, _, rest = details.partition("\n")
-            if not (closure or reopening) and (match := AIM_LINE.fullmatch(first.rstrip())):
-                predecessors = tuple(dict.fromkeys(headers.get("supersedes", ())))
-                fields = record_metadata(rest)
-                review_date = fields.get("review date", fields.get("review-after", ""))
-                if ((aim is None and "supersedes" not in headers)
-                        or (aim and predecessors == (aim.message_id,) and review_date)):
-                    aim = Aim(mid, match[1].strip(), review_date, predecessors[0] if predecessors else "")
-                else:
-                    warnings.append((mid, "Aim revision needs its current predecessor and a review date"))
             check = CHECK_LINE.fullmatch(first.rstrip())
             withdrawal = WITHDRAW_LINE.fullmatch(first.rstrip())
             if first.lower().startswith(("measured:", "checked:")) and not check:
