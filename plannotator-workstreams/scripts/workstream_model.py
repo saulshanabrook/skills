@@ -18,6 +18,8 @@ DELIVERY_REACHES = ("local", "branch", "main", "released")
 AGREEMENT_FIELDS = ("Working if", "Review date", "Review-after", "Live", "In effect",
                     "Consent", "Implementation", "Delivery")
 LINK_MARKERS = {
+    "Applies": ("msg_answer, msg_question/q-key",
+                "Records follow-through on a native answer batch or a single answered card in a decision or capture."),
     "Corrects capture": ("msg_bad", "Retires the warning for the valid replacement slot named in Topic:."),
     "Topic": ("msg_capture/T1", "Links work or a question to a topic. A restated capture reclassifies it."),
     "Resolves": ("msg_capture/T1, msg_capture/T2", "Links a decision or closing note to its topics."),

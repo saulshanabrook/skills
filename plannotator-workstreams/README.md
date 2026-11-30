@@ -30,6 +30,7 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
 ```
 
 - **Permission safety note:** `workstream start` and `workstream resume` launch each host with its permission-bypass flag enabled so multi-agent panes don't stall on prompts. Run `workstream start … --dry-run` first to inspect the exact commands.
+- **Native multi-agent orchestration (optional, off by default):** Hosts stay on lightweight coordinator defaults and default to `ask` before using gated native orchestration (such as `agy` `swarm`, Claude `Workflow`, or other features requiring explicit opt-in). To grant standing authorization once (hosts choose the smallest useful group for the task and log each child's model, effort, and available cost), run `workstream config set orchestration allow` (or accept the one-time prompt on your first interactive `workstream start`). Inspect or revoke it anytime with `workstream config get orchestration` and `workstream config set orchestration ask`. A single stronger child follows the host’s usual delegation rules. Any approval enforced by the host still applies.
 - **Managed Python & updates:** Add `--managed-python` to step 2 if you want `uv` to manage Python instead of using the OS interpreter. To update later, run `npx skills update plannotator-workstreams -g`, rerun step 2 after dependency changes, and run `claude plugin update plannotator-workstreams@workstreams-local --scope user`.
 - **Missing from PATH:** If `workstream` isn't on `PATH`, run `uv tool update-shell` and open a new shell.
 

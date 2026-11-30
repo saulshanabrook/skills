@@ -250,6 +250,86 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertEqual(standalone.stage, "Unknown")
         self.assertEqual(standalone.status, "Unknown (future_state)")
 
+    def test_follow_through_matches_native_answer_to_subsequent_records_on_its_topic(self):
+        def post(mid, body, kind="agent", **fields):
+            return {"id": mid, "created_at": "2026-01-01T12:00:00Z",
+                    "author": {"kind": kind}, "body": body, **fields}
+
+        question = {"key": "q-next", "prompt": "Change direction?", "state": "sent",
+                    "answer": {"selected": ["Yes"]}, "sent_reply_id": "msg_answer"}
+        messages = [
+            post("msg_capture", "T1: Make a choice — A documented outcome → EXPLORE"),
+            post("msg_old", "Resolves: msg_capture/T1\ndecision: Initial decision\nConsent: Peer"),
+            post("msg_card", "Topic: msg_capture/T1", questions=[question]),
+            post("msg_early", "Applies: msg_answer\ndecision: Not a follow-up yet"),
+            post("msg_answer", "Answered 1 question", "person"),
+            post("msg_other", "T1: Separate question — Other work → EXPLORE"),
+            post("msg_unrelated", "Resolves: msg_other/T1\ndecision: Other decision"),
+            post("msg_followup", "Topic: msg_capture/T1\nGathered more evidence"),
+            post("msg_fyi", "Applies: msg_answer\nFYI, no decision or capture here"),
+            post("msg_unlinked", "Transient question", questions=[{**question, "key": "q-unlinked"}]),
+        ]
+        entries = team.decision_entries({"messages": messages})
+        self.assertEqual([q.question_key for q in entries[0].topic.pending_questions], ["q-next"])
+        self.assertEqual(entries[0].topic.revision, "msg_old")
+        self.assertFalse(next(e for e in entries if e.topic and e.topic.key == "msg_other/T1").topic.pending_questions)
+        self.assertEqual([q.question_key for q in entries.unlinked_questions], ["q-unlinked"])
+        for body in (
+            "Resolves: msg_capture/T1\ndecision: Unrelated update\n\nSources: msg_answer",
+            "Topic: msg_capture/T1\nT1: Revised need — Unrelated update → CONSENT",
+        ):
+            with self.subTest(body=body):
+                entries = team.decision_entries({"messages": [*messages, post("msg_update", body)]})
+                self.assertEqual([q.question_key for q in entries[0].topic.pending_questions], ["q-next"])
+        for body in (
+            "Resolves: msg_capture/T1\nApplies: msg_answer\ndecision: Answer recorded",
+            "Applies: msg_card/q-next\nT1: Revised need — Follow the answer → CONSENT",
+            "Resolves: msg_capture/T1\nclosed: No work remains",
+            "Topic: msg_old\nWithdrawn: Choice withdrawn",
+        ):
+            with self.subTest(body=body):
+                entries = team.decision_entries({"messages": [*messages, post("msg_handled", body)]})
+                self.assertFalse(entries[0].topic.pending_questions)
+
+    def test_applies_handles_batch_and_single_card_refs_in_the_same_post(self):
+        def post(mid, body, kind="agent", **fields):
+            return {"id": mid, "created_at": "2026-01-01T12:00:00Z",
+                    "author": {"kind": kind}, "body": body, **fields}
+
+        def card(key, reply):
+            return {"key": key, "prompt": "Proceed?", "state": "sent", "sent_reply_id": reply}
+
+        messages = [
+            post("msg_capture", "T1: Make a choice — A documented outcome → CONSENT"),
+            post("msg_batch", "Topic: msg_capture/T1",
+                 questions=[card("q-one", "msg_answer"), card("q-two", "msg_answer")]),
+            post("msg_answer", "Answered 2 questions", "person"),
+            post("msg_other", "Topic: msg_capture/T1",
+                 questions=[card("q-three", "msg_reply"), card("q-four", "msg_reply")]),
+            post("msg_reply", "Answered 2 questions", "person"),
+            post("msg_handle", "Applies: msg_answer, msg_other/q-three\ndecision: Record answered choices"),
+        ]
+        entries = team.decision_entries({"messages": messages})
+        self.assertEqual([q.question_key for q in entries[0].topic.pending_questions], ["q-four"])
+
+    def test_follow_through_ignores_fixes_unsent_picks_and_non_native_answers(self):
+        def topic(slot, process, state, kind):
+            return [
+                {"id": f"msg_t{slot}", "created_at": "2026-01-01T12:00:00Z",
+                 "author": {"kind": "agent"}, "body": f"T1: Change {slot} — A need → {process}",
+                 "questions": [{"key": f"q-{slot}", "prompt": "Proceed?", "state": state,
+                                "sent_reply_id": f"msg_answer{slot}"}]},
+                {"id": f"msg_answer{slot}", "created_at": "2026-01-01T12:00:00Z",
+                 "author": {"kind": kind}, "body": "An answer"},
+            ]
+
+        entries = team.decision_entries({"messages": [
+            *topic(1, "FIX", "sent", "person"),
+            *topic(2, "EXPLORE", "picked", "person"),
+            *topic(3, "CONSENT", "sent", "agent"),
+        ]})
+        self.assertTrue(all(not entry.topic.pending_questions for entry in entries))
+
     def test_process_trace_reopens_a_shipped_topic_until_a_new_decision(self):
         fixture = json.loads((SKILL / "tests" / "fixtures" / "topic-lifecycle.json").read_text())
         messages = fixture["messages"][:7]

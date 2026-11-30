@@ -224,6 +224,25 @@ def selected_members(args, project_path):
     return thread, title, members, project_path
 
 
+ORCHESTRATION_PROMPT = (
+    "The person has granted standing authorization for this Workstreams installation to use "
+    "host-native multi-agent coordination where warranted for high-impact or parallel pieces, "
+    "choosing the smallest group worth its time and cost and logging each child's model, effort and available cost. "
+    "Before relying on this standing authorization, check that workstream config get orchestration "
+    "still returns allow. Follow any approval requirements enforced by your host."
+)
+
+
+def orchestration_setting(path):
+    try:
+        value = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    if value not in ("allow", "ask"):
+        raise ValueError(f"Invalid orchestration setting in {path}. Use workstream config set orchestration allow|ask.")
+    return value
+
+
 def launch_plan(args):
     local_directory = Path.cwd()
     shell_pwd = Path(os.environ.get("PWD") or local_directory)
@@ -290,6 +309,21 @@ def launch_plan(args):
                        for file in agy_registrations):
                 raise ValueError("--task needs a live or newly launched agy pane. "
                                  "Include --host agy or resume its registered session.")
+    setting_path = team.workstreams_state_dir() / "orchestration.json"
+    orchestration = orchestration_setting(setting_path) if planned else None
+    if (planned and orchestration is None and args.action == "start" and not args.dry_run
+            and sys.stdin.isatty() and sys.stdout.isatty()):
+        try:
+            answer = input("Allow Workstreams to use host-native multi-agent coordination when warranted, "
+                           "with group size chosen for the task and each child's model, effort and available cost logged? [y/N] ")
+        except EOFError:
+            answer = ""
+        setting_path.parent.mkdir(parents=True, exist_ok=True)
+        with team.lock(setting_path.with_suffix(".lock")):
+            orchestration = orchestration_setting(setting_path)
+            if orchestration is None:
+                orchestration = "allow" if answer.strip().lower() in ("y", "yes") else "ask"
+                team.save(setting_path, orchestration)
     if planned and thread is None:
         if args.dry_run:
             print(f"Would create Inbox thread {title!r} in {project_path}")
@@ -330,6 +364,8 @@ def launch_plan(args):
         if host == "agy" and task_message:
             task_prompt = f"Read and triage the person's Inbox task {task_message} addressed to agy."
             prompt = f"{prompt} {task_prompt}" if prompt else task_prompt
+        if orchestration == "allow":
+            prompt = f"{prompt} {ORCHESTRATION_PROMPT}" if prompt else ORCHESTRATION_PROMPT
         if prompt:
             if host == "agy":
                 command.append("--prompt-interactive")
@@ -465,10 +501,19 @@ def unlinked_questions_notice(entries):
     return f"{count} unlinked {noun} in Inbox"
 
 
+def follow_through_notice(entries):
+    count = sum(len(entry.topic.pending_questions) for entry in entries if entry.topic)
+    if not count:
+        return ""
+    noun = "question" if count == 1 else "questions"
+    return f"Pending follow-through: {count} answered {noun}"
+
+
 def render_decision_overview(thread, entries, columns):
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
     unlinked_notice = unlinked_questions_notice(entries)
+    pending_notice = follow_through_notice(entries)
     capture_warning = ""
     if entries.unparsed_captures:
         capture_warning = "Unparsed topic captures: " + ", ".join(entries.unparsed_captures)
@@ -503,6 +548,8 @@ def render_decision_overview(thread, entries, columns):
         console.print("Older decisions recorded only in prose may be missing.")
         if unlinked_notice:
             console.print(Text(unlinked_notice, style="dim"))
+        if pending_notice:
+            console.print(Text(pending_notice))
         if capture_warning:
             console.print(Text(capture_warning))
         if record_warnings:
@@ -695,6 +742,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 sections.append(f"### {question.title}")
                 if not explicit_answer:
                     sections.append(question.status)
+                if question in topic.pending_questions:
+                    sections.append("Pending follow-through")
                 sections.extend(question_sections(
                     question, agent_authored=by_id[question.message_id]["author"]["kind"] == model.AGENT_KIND,
                 ))
@@ -864,6 +913,8 @@ def decision_snapshot(thread, entries):
         notices.append(f"{count} lifecycle record {'warning' if count == 1 else 'warnings'} in Inbox")
     if unlinked_notice := unlinked_questions_notice(entries):
         notices.append(unlinked_notice)
+    if pending_notice := follow_through_notice(entries):
+        notices.append(pending_notice)
     return title, rows, read_detail, select_item, " · ".join(notices), header, status_aim(entries.aim)
 
 
@@ -897,9 +948,10 @@ def browse_decisions(thread, project, item):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("list", "status", "decisions", "start", "resume", "pause"))
-    parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name (required except for list)")
-    parser.add_argument("item", nargs="?", help="Row number or message ID for decision details")
+    parser.add_argument("action", choices=("list", "status", "decisions", "start", "resume", "pause", "config"))
+    parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name, or config operation get/set")
+    parser.add_argument("item", nargs="?", help="Decision row/message ID or config key")
+    parser.add_argument("value", nargs="?", help="Value for config set")
     parser.add_argument("--project", type=Path, help="Inbox project directory (start defaults to the current directory)")
     parser.add_argument("--host", choices=team.HOSTS, action="append", default=[],
                         help="Repeat to select hosts (start defaults to installed, unregistered hosts)")
@@ -918,6 +970,22 @@ def main():
             parser.error("--task applies only to start")
         if args.no_codex_memory and args.action != "start":
             parser.error("--no-codex-memory applies only to start")
+        if args.action == "config":
+            if args.project or args.host or args.session or args.cwd or args.layout or args.dry_run or args.all:
+                parser.error("config accepts no launch or project options")
+            setting_path = team.workstreams_state_dir() / "orchestration.json"
+            if args.thread == "get" and args.item == "orchestration" and args.value is None:
+                print(orchestration_setting(setting_path) or "ask")
+            elif args.thread == "set" and args.item == "orchestration" and args.value in ("allow", "ask"):
+                setting_path.parent.mkdir(parents=True, exist_ok=True)
+                with team.lock(setting_path.with_suffix(".lock")):
+                    team.save(setting_path, args.value)
+                print(args.value)
+            else:
+                parser.error("Use config get orchestration or config set orchestration allow|ask")
+            return
+        if args.value is not None:
+            parser.error("A value applies only to config set")
         if args.item and args.action not in ("status", "decisions"):
             parser.error("An item applies only to status")
         if args.action == "list":

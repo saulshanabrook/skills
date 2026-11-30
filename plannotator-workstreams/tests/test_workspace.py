@@ -77,6 +77,56 @@ class WorkspaceTest(unittest.TestCase):
                 else:
                     self.assertEqual(command, default[name])
 
+    def test_orchestration_opt_in_applies_to_launch_and_resume_and_can_be_revoked(self):
+        def config(*args):
+            output = io.StringIO()
+            with patch.object(sys, "argv", ["workstream", "config", *args]), contextlib.redirect_stdout(output):
+                workspace.main()
+            return output.getvalue().strip()
+
+        self.assertEqual(config("get", "orchestration"), "ask")
+        self.assertEqual(config("set", "orchestration", "allow"), "allow")
+        for _, command in self.plan("start", dry_run=True):
+            self.assertTrue(shlex.split(command)[-1].endswith(workspace.ORCHESTRATION_PROMPT))
+        self.register("agy", self.root)
+        panes = self.plan("resume", host=["agy"], dry_run=True)
+        self.assertIn("--prompt-interactive", shlex.split(panes[0][1]))
+        self.assertIn(workspace.ORCHESTRATION_PROMPT, shlex.split(panes[0][1]))
+        self.assertEqual(config("set", "orchestration", "ask"), "ask")
+        self.assertNotIn(workspace.ORCHESTRATION_PROMPT, shlex.split(self.plan("resume", host=["agy"], dry_run=True)[0][1]))
+
+    def test_orchestration_offer_only_on_first_interactive_start(self):
+        setting = workspace.team.workstreams_state_dir() / "orchestration.json"
+        with patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True):
+            with patch("builtins.input", return_value="") as ask:
+                self.plan("start", dry_run=True)
+                self.assertFalse(setting.exists())
+                ask.assert_not_called()
+                self.plan("start")
+                self.plan("start")
+                ask.assert_called_once()
+        self.assertEqual(json.loads(setting.read_text()), "ask")
+
+    def test_noninteractive_launch_does_not_opt_in_or_create_settings(self):
+        with patch.object(sys.stdin, "isatty", return_value=False), patch("builtins.input") as ask:
+            panes = self.plan("start")
+        ask.assert_not_called()
+        self.assertFalse((workspace.team.workstreams_state_dir() / "orchestration.json").exists())
+        self.assertTrue(all(workspace.ORCHESTRATION_PROMPT not in shlex.split(command) for _, command in panes))
+
+    def test_start_sends_task_to_existing_agy_without_launching_or_prompting(self):
+        for host in workspace.team.HOSTS:
+            self.register(host, self.root)
+        self.patch(workspace, "is_session_live", return_value=True)
+        send = self.patch(workspace, "send_launcher_message",
+                          return_value={"thread_id": self.thread, "message_id": "msg_delivered"})
+        with (patch("builtins.input") as ask, contextlib.redirect_stdout(io.StringIO()),
+              contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(self.plan("start", task="Investigate"), [])
+        ask.assert_not_called()
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0]["body"], "To: agy\n\nInvestigate")
+
     def test_start_targets_agy_for_focus_without_reordering_panes(self):
         run = self.patch(workspace.subprocess, "run")
         with patch.object(sys, "argv",
@@ -599,6 +649,26 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("Unparsed topic captures: msg_capture", workspace.render_decision_overview(record, entries, 80))
         self.assertEqual(workspace.decision_snapshot(record, entries)[4],
                          "Unparsed topic captures: 1 (IDs in piped status)")
+
+    def test_pending_follow_through_renders_in_status_and_question_detail(self):
+        def post(mid, body, kind="agent", **fields):
+            return {"id": mid, "created_at": "2026-11-30T00:00:00Z",
+                    "author": {"kind": kind}, "body": body, **fields}
+
+        record = {"thread_id": "msg_capture", "messages": [
+            post("msg_capture", "T1: A policy change — Need a shared choice → EXPLORE"),
+            post("msg_question", "Topic: msg_capture/T1", questions=[
+                {"key": "q-choice", "prompt": "What do you prefer?", "state": "sent",
+                 "answer": {"selected": ["A"]}, "sent_reply_id": "msg_answer"},
+            ]),
+            post("msg_answer", "Answered 1 question", "person"),
+        ]}
+        entries = workspace.team.decision_entries(record)
+        notice = "Pending follow-through: 1 answered question"
+        self.assertIn(notice, workspace.render_decision_overview(record, entries, 100))
+        _, _, detail, _, footer, *_ = workspace.decision_snapshot(record, entries)
+        self.assertEqual(footer, notice)
+        self.assertIn("Pending follow-through", detail(0)[4])
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
         sid = self.register("claude", self.root)

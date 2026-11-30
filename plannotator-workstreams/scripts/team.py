@@ -208,6 +208,7 @@ DECISION_LINE = re.compile(
     rf"^(?:{model.DECISION}:|`{model.DECISION}:`|`{model.DECISION}`:)[ \t]+(.+)$", re.IGNORECASE,
 )
 MESSAGE_OR_TOPIC = re.compile(r"msg_[A-Za-z0-9]+(?:/T[1-9][0-9]*)?")
+ANSWER_REFERENCE = re.compile(r"msg_[A-Za-z0-9]+(?:/q-[A-Za-z0-9_-]+)?")
 CAPTURE_LINE = re.compile(
     r"(T[1-9][0-9]*):[ \t]+(.+?)[ \t]+[—–-][ \t]+(.+?)[ \t]+(?:→|⇒|->|=>)[ \t]+"
     rf"({'|'.join(model.CAPTURE_CLASSES)})[ \t]*",
@@ -257,6 +258,7 @@ class Topic:
     sources: dict = field(default_factory=dict)
     questions: list = field(default_factory=list)
     revisions: list = field(default_factory=list)
+    pending_questions: list = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -350,7 +352,8 @@ def record_headers(body):
             name, value = match.groups()
             refs = [part.strip().strip("`") for part in value.split(",")]
             refs_for_header = headers.setdefault(name.lower(), [])
-            if all(MESSAGE_OR_TOPIC.fullmatch(ref) or
+            grammar = ANSWER_REFERENCE if name.lower() == "applies" else MESSAGE_OR_TOPIC
+            if all(grammar.fullmatch(ref) or
                    (name.lower() == "topic" and LOCAL_TOPIC.fullmatch(ref)) for ref in refs):
                 refs_for_header.extend(refs)
         elif match := DECISION_LINE.fullmatch(line.rstrip()):
@@ -437,8 +440,10 @@ def decision_entries(thread):
     unparsed = {}
     unlinked = []
     warnings = []
+    applied_answers = {}
     aim = None
     by_id = {message["id"]: message for message in thread["messages"]}
+    message_order = {mid: index for index, mid in enumerate(by_id)}
 
     for mid, message in by_id.items():
         date = message["created_at"]
@@ -504,6 +509,10 @@ def decision_entries(thread):
                     ordered.append(topics[key])
                     if tracked:
                         captured.append(key)
+
+        if outcome or captured or any(topics[key].process in model.TRACKED_CLASSES for key in reclassified):
+            for ref in headers.get("applies", ()):
+                applied_answers[ref] = message_order[mid]
 
         if outcome:
             for previous in headers.get("supersedes", ()):
@@ -704,6 +713,15 @@ def decision_entries(thread):
                             for card in topic.questions),
                 exploring=topic.exploring,
             )
+            if topic.process in ("EXPLORE", "CONSENT") and stage not in ("Closed", "Withdrawn", "Superseded", "Shipped"):
+                for question in topic.questions:
+                    reply_id = question.question.get("sent_reply_id")
+                    card_id = f"{question.message_id}/{question.question_key}"
+                    if (question.stage == "Answered" and reply_id in by_id
+                            and by_id[reply_id]["author"]["kind"] == "person"
+                            and message_order[reply_id] > max(applied_answers.get(reply_id, -1),
+                                                              applied_answers.get(card_id, -1))):
+                        topic.pending_questions.append(question)
             entries.append(DecisionEntry(
                 capture_id, capture["created_at"], capture["author"].get("name") or "agent",
                 topic.title, stage, decision.details if decision else topic.closure,
