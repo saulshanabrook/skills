@@ -1,5 +1,6 @@
-"""Interactive, read-only view of live Workstreams decisions."""
+"""Interactive, read-only browser for Workstreams and their decisions."""
 
+from pathlib import Path
 import subprocess
 import sys
 
@@ -26,6 +27,34 @@ class DecisionIndex(OptionList):
         Binding("enter", "select", "Open"),
     ]
 
+    def update_rows(self, previous, rows):
+        old_keys = list(previous)
+        new_keys = list(rows)
+        prefix = 0
+        for old, new in zip(old_keys, new_keys):
+            if old != new:
+                break
+            if previous[old] != rows[new]:
+                self.replace_option_prompt_at_index(prefix, rows[new])
+            prefix += 1
+        if prefix == len(old_keys) == len(new_keys):
+            return
+
+        highlighted = self.highlighted
+        selected = old_keys[highlighted] if highlighted is not None and highlighted < len(old_keys) else None
+        scroll = self.scroll_y
+        for index in range(len(old_keys) - 1, prefix - 1, -1):
+            self.remove_option_at_index(index)
+        self.add_options(Option(rows[key]) for key in new_keys[prefix:])
+        if selected in rows:
+            self.highlighted = new_keys.index(selected)
+            self.call_after_refresh(self.scroll_to, y=scroll, animate=False, immediate=True)
+        else:
+            first = next(iter(rows), None)
+            self.highlighted = new_keys.index(first) if first is not None else None
+            if first is not None:
+                self.call_after_refresh(self.scroll_to_highlight)
+
 
 class AimScreen(ModalScreen):
     BINDINGS = [Binding("escape", "dismiss", "Back", key_display="Esc")]
@@ -44,7 +73,11 @@ class AimScreen(ModalScreen):
 
 
 class IndexScreen(Screen):
-    BINDINGS = [Binding("a", "show_aim", "Full aim")]
+    BINDINGS = [
+        Binding("a", "show_aim", "Full aim"),
+        Binding("r", "refresh_status", "Refresh"),
+        Binding("escape", "back", "Workstreams", key_display="Esc"),
+    ]
 
     def compose(self) -> ComposeResult:
         yield Static(self.app.thread_title, classes="thread-title", markup=False)
@@ -67,6 +100,8 @@ class IndexScreen(Screen):
     def check_action(self, action, parameters):
         if action == "show_aim":
             return self.query_one("#index-aim", Static).display
+        if action == "back":
+            return self.app.load_workstreams is not None
         return super().check_action(action, parameters)
 
     def action_show_aim(self):
@@ -74,41 +109,70 @@ class IndexScreen(Screen):
         if aim.display:
             self.app.push_screen(AimScreen(str(aim.content)))
 
-    def update_rows(self, previous):
-        choices = self.query_one(OptionList)
-        old_keys = list(previous)
-        new_keys = list(self.app.rows)
-        prefix = 0
-        for old, new in zip(old_keys, new_keys):
-            if old != new:
-                break
-            if previous[old] != self.app.rows[new]:
-                choices.replace_option_prompt_at_index(prefix, self.app.rows[new])
-            prefix += 1
-        if prefix == len(old_keys) == len(new_keys):
-            return
+    def action_refresh_status(self):
+        self.app.request_refresh()
 
-        highlighted = choices.highlighted
-        selected = old_keys[highlighted] if highlighted is not None and highlighted < len(old_keys) else None
-        scroll = choices.scroll_y
-        for index in range(len(old_keys) - 1, prefix - 1, -1):
-            choices.remove_option_at_index(index)
-        choices.add_options(Option(self.app.rows[key])
-                            for key in new_keys[prefix:])
-        if selected in self.app.rows:
-            choices.highlighted = new_keys.index(selected)
-            self.call_after_refresh(choices.scroll_to, y=scroll, animate=False, immediate=True)
-        else:
-            first = next(iter(self.app.rows), None)
-            choices.highlighted = new_keys.index(first) if first is not None else None
-            if first is not None:
-                self.call_after_refresh(choices.scroll_to_highlight)
+    def action_back(self):
+        if self.app.load_workstreams is not None:
+            self.app.close_thread()
 
     @on(OptionList.OptionSelected, "#decisions")
     def open_row(self, event):
         key = list(self.app.rows)[event.option_index]
         if key in self.app.rows:
             self.app.push_screen(ReaderScreen(key))
+
+
+class WorkstreamsScreen(Screen):
+    BINDINGS = [Binding("r", "refresh_workstreams", "Refresh")]
+
+    def __init__(self):
+        super().__init__()
+        self.streams = {}
+        self.rows = {}
+        self.worker = None
+
+    def compose(self) -> ComposeResult:
+        yield Static("Workstreams", classes="screen-title", markup=False)
+        yield Static("Loading workstreams…", id="hub-status", classes="live-status", markup=False)
+        yield DecisionIndex(id="workstreams", markup=False)
+        yield Footer()
+
+    def on_mount(self):
+        self.query_one(DecisionIndex).focus()
+
+    def action_refresh_workstreams(self):
+        if self.worker is None or self.worker.is_finished:
+            self.worker = self.fetch_workstreams()
+
+    @work(thread=True)
+    def fetch_workstreams(self):
+        try:
+            streams = self.app.load_workstreams()
+        except (OSError, KeyError, TypeError, ValueError):
+            streams = None
+        self.app.call_from_thread(self.show_workstreams, streams)
+
+    def show_workstreams(self, streams):
+        status = self.query_one("#hub-status", Static)
+        if streams is None:
+            status.update("Refresh unavailable")
+            return
+        previous = self.rows
+        self.streams = {(root, thread): title for updated, title, root, hosts, thread in streams}
+        self.rows = {
+            (root, thread): Content.assemble(
+                (title, "bold"), (f"\n{updated} · {Path(root).name or root} · {hosts}", "dim"),
+            )
+            for updated, title, root, hosts, thread in streams
+        }
+        status.update("Newest Inbox post first · local time · joined hosts" if streams else "No registered workstreams")
+        self.query_one(DecisionIndex).update_rows(previous, self.rows)
+
+    @on(OptionList.OptionSelected, "#workstreams")
+    async def open_workstream(self, event):
+        root, thread = list(self.rows)[event.option_index]
+        await self.app.open_thread(self.streams[(root, thread)], self.app.thread_loader(thread, root))
 
 
 class DiscussionSource(Collapsible):
@@ -255,6 +319,7 @@ class ReaderScreen(Screen):
             await self.show_decision()
 
     async def action_reload_decision(self):
+        self.app.request_refresh()
         if not self.selections and self._mouse_down_offset is None and self.index is not None:
             await self.show_decision(preserve_position=True)
 
@@ -302,7 +367,7 @@ class DecisionBrowser(App):
     AimScreen { align: center middle; }
     #aim-dialog { width: 1fr; max-width: 92; height: auto; max-height: 80%; padding: 1 2; background: $panel; }
     #index-columns { height: 1; padding: 0 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
-    #decisions {
+    #decisions, #workstreams {
         width: 1fr; height: 1fr; padding: 0 1; border: none;
         text-wrap: nowrap; text-overflow: ellipsis;
     }
@@ -327,10 +392,13 @@ class DecisionBrowser(App):
     CollapsibleTitle { text-wrap: nowrap; text-overflow: ellipsis; }
     """
 
-    def __init__(self, thread_title, load_snapshot, item=None):
+    def __init__(self, thread_title, load_snapshot, item=None, *, load_workstreams=None, thread_loader=None):
         super().__init__()
         self.thread_title = thread_title
         self.load_snapshot = load_snapshot
+        self.load_workstreams = load_workstreams
+        self.thread_loader = thread_loader
+        self.index_screen = None
         self.item = item
         self.rows = {}
         self.read_detail = None
@@ -338,21 +406,45 @@ class DecisionBrowser(App):
         self.refresh_worker = None
         self.snapshot = None
 
+    async def open_thread(self, title, loader):
+        self.thread_title = title
+        self.load_snapshot = loader
+        self.rows = {}
+        self.read_detail = None
+        self.refresh_status = ""
+        self.refresh_worker = None
+        self.snapshot = None
+        self.index_screen = IndexScreen()
+        await self.push_screen(self.index_screen)
+        self.request_refresh()
+
+    def close_thread(self):
+        self.index_screen = None
+        self.pop_screen()
+        self.refresh_visible()
+
+    def refresh_visible(self):
+        if isinstance(self.screen, WorkstreamsScreen):
+            self.screen.action_refresh_workstreams()
+        else:
+            self.request_refresh()
+
     def request_refresh(self):
-        if self.refresh_worker is None or self.refresh_worker.is_finished:
-            self.refresh_worker = self.fetch_snapshot()
+        if self.index_screen is not None and (self.refresh_worker is None or self.refresh_worker.is_finished):
+            self.refresh_worker = self.fetch_snapshot(self.index_screen, self.load_snapshot)
 
     @work(thread=True)
-    def fetch_snapshot(self):
+    def fetch_snapshot(self, index_screen, load_snapshot):
         try:
-            snapshot = self.load_snapshot()
-        except (AttributeError, KeyError, TypeError, ValueError):
-            self.call_from_thread(self.apply_snapshot, None)
-        else:
-            self.call_from_thread(self.apply_snapshot, snapshot)
+            snapshot = load_snapshot()
+        except (OSError, AttributeError, KeyError, TypeError, ValueError):
+            snapshot = None
+        self.call_from_thread(self.apply_snapshot, snapshot, index_screen)
 
-    def apply_snapshot(self, snapshot):
-        index_screen = self.screen_stack[1]
+    def apply_snapshot(self, snapshot, target=None):
+        index_screen = self.index_screen
+        if index_screen is None or (target is not None and target is not index_screen):
+            return
         previous_status = self.refresh_status
         changed = snapshot is not None and snapshot is not self.snapshot
         decision_changed = changed and (
@@ -383,7 +475,7 @@ class DecisionBrowser(App):
             hosts.update(host_text)
             hosts.display = bool(host_text)
             index_screen.refresh_bindings()
-            index_screen.update_rows(previous)
+            index_screen.query_one(DecisionIndex).update_rows(previous, self.rows)
             for screen in self.screen_stack[1:]:
                 title = next(iter(screen.query(".thread-title").results(Static)), None)
                 if title is not None and title.content != self.thread_title:
@@ -416,6 +508,9 @@ class DecisionBrowser(App):
         super().copy_to_clipboard(text)
 
     async def on_mount(self):
-        await self.push_screen(IndexScreen())
-        self.request_refresh()
-        self.set_interval(2, self.request_refresh)
+        if self.load_workstreams is None:
+            await self.open_thread(self.thread_title, self.load_snapshot)
+        else:
+            await self.push_screen(WorkstreamsScreen())
+        self.refresh_visible()
+        self.set_interval(2, self.refresh_visible)

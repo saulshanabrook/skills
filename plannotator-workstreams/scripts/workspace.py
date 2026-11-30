@@ -416,15 +416,19 @@ def registered_workstreams(project=None, *, include_resolved=True):
     return rows
 
 
-def list_workstreams(project, *, include_resolved=False):
+def workstream_list_rows(project=None, *, include_resolved=False):
     rows = sorted(registered_workstreams(project, include_resolved=include_resolved), key=lambda row: row[:4])
     oldest = datetime.min.replace(tzinfo=timezone.utc)
     rows.sort(key=lambda row: row[4] or oldest, reverse=True)
-    display_rows = [
+    return [
         (updated.astimezone().strftime("%Y-%m-%d %H:%M") if updated else "—", title, root, hosts, thread)
         for title, root, hosts, thread, updated in rows
     ]
-    if not rows:
+
+
+def list_workstreams(project, *, include_resolved=False):
+    display_rows = workstream_list_rows(project, include_resolved=include_resolved)
+    if not display_rows:
         print("No registered workstreams." if project is None else f"No registered workstreams in {project}.")
         return
     if sys.stdout.isatty():
@@ -940,7 +944,7 @@ def decision_snapshot(thread, entries):
     return title, rows, read_detail, select_item, " · ".join(notices), header, status_aim(entries.aim)
 
 
-def browse_decisions(thread, project, item):
+def browse_workstreams(thread=None, project=None, item=None):
     try:
         from decision_browser import DecisionBrowser
     except ModuleNotFoundError as exc:
@@ -951,21 +955,29 @@ def browse_decisions(thread, project, item):
     data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
     inbox_file = Path(data_dir) / "inbox" / "inbox.json"
 
-    previous = entries = snapshot = displayed = None
+    def snapshot_loader(thread_id, root):
+        previous = entries = snapshot = displayed = None
+        root = Path(root) if root is not None else None
 
-    def refresh():
-        nonlocal previous, entries, snapshot, displayed
-        record = team.read_window_decisions(inbox_file, thread, project)
-        if record != previous:
-            entries = decision_rows(team.decision_entries(record))
-            snapshot = decision_snapshot(record, entries)
-            previous = record
-        next_display = (*snapshot, host_status(record, entries=entries))
-        if displayed != next_display:
-            displayed = next_display
-        return displayed
+        def refresh():
+            nonlocal previous, entries, snapshot, displayed
+            record = team.read_window_decisions(inbox_file, thread_id, root)
+            if record != previous:
+                entries = decision_rows(team.decision_entries(record))
+                snapshot = decision_snapshot(record, entries)
+                previous = record
+            next_display = (*snapshot, host_status(record, entries=entries))
+            if displayed != next_display:
+                displayed = next_display
+            return displayed
 
-    DecisionBrowser(thread, refresh, item).run()
+        return refresh
+
+    if thread is None:
+        DecisionBrowser("Workstreams", None, load_workstreams=workstream_list_rows,
+                        thread_loader=snapshot_loader).run()
+    else:
+        DecisionBrowser(thread, snapshot_loader(thread, project), item).run()
 
 
 def main():
@@ -986,8 +998,11 @@ def main():
                         help="Disable the memories feature for Codex processes launched by start")
     parser.add_argument("--dry-run", action="store_true", help="Preview thread creation and commands without launching")
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
-    args = parser.parse_args()
     try:
+        if len(sys.argv) == 1 and sys.stdin.isatty() and sys.stdout.isatty():
+            browse_workstreams()
+            return
+        args = parser.parse_args()
         if args.task is not None and args.action != "start":
             parser.error("--task applies only to start")
         if args.no_codex_memory and args.action != "start":
@@ -1028,7 +1043,7 @@ def main():
                     thread, project.expanduser() if project else Path.cwd(), registered=project is None,
                 )
             if sys.stdin.isatty() and sys.stdout.isatty():
-                browse_decisions(thread, project, args.item)
+                browse_workstreams(thread, project, args.item)
                 return
             record = team.read_decision_thread(thread, project)
             entries = decision_rows(team.decision_entries(record))

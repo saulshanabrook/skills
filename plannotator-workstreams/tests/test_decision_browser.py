@@ -7,7 +7,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Markdown, OptionList, Static
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from decision_browser import AimScreen, DecisionBrowser, DiscussionSource, IndexScreen, ReaderScreen
+from decision_browser import AimScreen, DecisionBrowser, DiscussionSource, IndexScreen, ReaderScreen, WorkstreamsScreen
 
 
 def read_detail(index):
@@ -26,6 +26,41 @@ def snapshot(labels):
 
 
 class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
+    async def test_hub_retraces_navigation_and_keeps_selection_by_thread_id(self):
+        first = ("2026-11-30 09:10", "Same title", "/project/first", "agy (paused)", "msg_first")
+        second = ("2026-11-30 09:05", "Same title", "/project/second", "codex", "msg_second")
+        streams = [first, second]
+        opened = []
+
+        def thread_loader(thread, project):
+            opened.append((thread, project))
+            return lambda: snapshot(["Recorded choice"])
+
+        app = DecisionBrowser("Workstreams", None, load_workstreams=lambda: list(streams),
+                              thread_loader=thread_loader)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            hub = app.screen
+            self.assertIsInstance(hub, WorkstreamsScreen)
+            options = hub.query_one(OptionList)
+            self.assertEqual(options.option_count, 2)
+            await pilot.press("down")
+            streams.reverse()
+            await pilot.press("r")
+            await pilot.pause()
+            self.assertEqual(options.highlighted, 0)
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertEqual(opened, [("msg_second", "/project/second")])
+            self.assertIsInstance(app.screen, IndexScreen)
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, ReaderScreen)
+            await pilot.press("escape", "escape")
+            await pilot.pause()
+            self.assertIs(app.screen, hub)
+            self.assertEqual(options.highlighted, 0)
+
     async def test_host_status_updates_without_refreshing_open_reader(self):
         decision = (*snapshot(["Recorded choice"]), "Status", "")
         host_summary = "Hosts (last post) · codex live, 0m ago"
