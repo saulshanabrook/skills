@@ -1,6 +1,6 @@
 ---
 name: plannotator-workstreams
-description: Start, join, launch, resume, pause, or catch up on a shared Plannotator Inbox workstream across Codex, Claude Code, and Antigravity CLI (agy) sessions, coordinate domains by consent, route work across top sessions and subagents, inspect peer transcripts, and report skill improvements to the owning thread. Use whenever coordinating multiple local agent hosts on one task or maintaining a workstream workspace.
+description: Start, join, launch, resume, pause, or catch up on a shared Plannotator Inbox workstream across Codex, Claude Code, and Antigravity CLI (agy) sessions, route open-ended tasks to agy as default intake owner before working, coordinate domains by consent, route work across top sessions and subagents, inspect peer transcripts, and report skill improvements to the owning thread. Use whenever coordinating multiple local agent hosts on one task or maintaining a workstream workspace.
 ---
 
 # Share a workstream thread
@@ -8,6 +8,10 @@ description: Start, join, launch, resume, pause, or catch up on a shared Plannot
 Use one Inbox thread per work stream on the same Mac and OS account, keyed by its **thread name** (and `msg_…` ID) even when work spans directories or git worktrees. Only top-level interactive sessions join and post to the shared thread; inside each harness, subagents or swarms report to their own top session. Joining shares read access to the session's persisted transcript, including earlier turns—use a fresh session for work with a different audience and preserve any task-specific access fences.
 
 **Feedback route:** The `Improve plannotator-team-thread` thread in this skill's Inbox project (`$HOME/p/skills`) owns this skill. Agents working in any other thread report ideas, fixes, or repeated friction there rather than editing the skill directly (see [Evolve this skill](#evolve-this-skill-from-feedback-friction-and-stream-reviews)).
+
+## First task from the person
+
+`workstream start` focuses **Antigravity (`agy`)** first because `agy` is the default intake owner. If **Codex** or **Claude** receives a task directly from the person in its terminal pane—and it is not a single clear bug, prescribed edit, or factual question (note that an issue link or brief instruction can still hide open design choices)—your **very first action** before research or edits is to post a capture in the shared Inbox thread starting with `To: agy`, quoting the person's request verbatim with a `T1: Title — Need → EXPLORE|CONSENT|FIX` line, and tell the person in your pane that you handed it to `agy` to triage. Working solo first is the exception.
 
 ## Install CLI commands (one-time per Mac)
 

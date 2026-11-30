@@ -30,18 +30,23 @@ on run launchArgs
     tell application id "com.googlecode.iterm2"
         activate
         set paneLayout to item 1 of launchArgs
-        set agentWindow to (create window with default profile command (item 2 of launchArgs))
+        set intakeIndex to (item 2 of launchArgs) as integer
+        set agentWindow to (create window with default profile command (item 3 of launchArgs))
         set agentPane to current session of agentWindow
-        repeat with i from 3 to (count of launchArgs)
+        if intakeIndex = 1 then set intakePane to agentPane
+        repeat with i from 4 to (count of launchArgs)
             set agentCommand to item i of launchArgs
             if paneLayout is "tabs" then
-                tell agentWindow to create tab with default profile command agentCommand
-            else if i = 3 then
+                tell agentWindow to set agentTab to (create tab with default profile command agentCommand)
+                set agentPane to current session of agentTab
+            else if i = 4 then
                 set agentPane to (split vertically with default profile of agentPane command agentCommand)
             else
                 set agentPane to (split horizontally with default profile of agentPane command agentCommand)
             end if
+            if i - 2 = intakeIndex then set intakePane to agentPane
         end repeat
+        if intakeIndex > 0 then tell intakePane to select
         return id of agentWindow
     end tell
 end run
@@ -917,11 +922,15 @@ def main():
             bootstrap = 'eval "$(printf %s "$1" | /usr/bin/base64 -D)"'
             on_error = "rc=$?; printf '\\nAgent exited with code %s.\\n' \"$rc\"; exec /bin/zsh -il"
             commands = []
+            intake_index = 0
             for name, command in panes:
                 script = f"printf '\\033]1;%s\\007' {shlex.quote(name)} && {command} || {{ {on_error}; }}"
                 encoded = b64encode(script.encode()).decode()
                 commands.append(shlex.join(["/bin/zsh", "-lc", bootstrap, "workstream", encoded]))
-            subprocess.run(["/usr/bin/osascript", "-e", ITERM, args.layout or "split", *commands], check=True)
+                if args.action == "start" and name.endswith(" (agy)"):
+                    intake_index = len(commands)
+            subprocess.run(["/usr/bin/osascript", "-e", ITERM, args.layout or "split",
+                            str(intake_index), *commands], check=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"{exc}\n")
 

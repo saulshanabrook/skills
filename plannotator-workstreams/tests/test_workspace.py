@@ -63,6 +63,24 @@ class WorkspaceTest(unittest.TestCase):
         options = dict(thread=self.thread, project=self.root, host=[], session=[], cwd=[], dry_run=False)
         return workspace.launch_plan(argparse.Namespace(action=action, **(options | kwargs)))
 
+    def test_start_targets_agy_for_focus_without_reordering_panes(self):
+        run = self.patch(workspace.subprocess, "run")
+        with patch.object(sys, "argv",
+                          ["workspace", "start", self.title, "--project", str(self.root),
+                           "--layout", "tabs", "--host", "codex", "--host", "agy", "--host", "claude"]):
+            workspace.main()
+        launch = run.call_args.args[0]
+        self.assertEqual(launch[3:5], ["tabs", "2"])
+        self.assertEqual(len(launch[5:]), 3)
+
+    def test_resume_leaves_focus_to_iterm_even_when_opening_agy(self):
+        self.register("agy", self.root)
+        run = self.patch(workspace.subprocess, "run")
+        with patch.object(sys, "argv",
+                          ["workspace", "resume", self.title, "--project", str(self.root)]):
+            workspace.main()
+        self.assertEqual(run.call_args.args[0][3:5], ["split", "0"])
+
     def test_exact_resume_by_name_and_per_host_directory(self):
         first_dir = self.root / "one host's checkout"
         first_dir.mkdir()
