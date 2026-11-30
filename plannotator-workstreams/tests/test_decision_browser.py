@@ -26,6 +26,26 @@ def snapshot(labels):
 
 
 class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
+    async def test_host_status_updates_without_refreshing_open_reader(self):
+        decision = (*snapshot(["Recorded choice"]), "Status", "")
+        host_summary = "Hosts (last post) · codex live, 0m ago"
+        app = DecisionBrowser("Workstream", lambda: (*decision, host_summary))
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            index = app.screen
+            self.assertEqual(index.query_one("#index-hosts", Static).content, host_summary)
+            await pilot.press("enter")
+            reader = app.screen
+            self.assertIsInstance(reader, ReaderScreen)
+            with patch.object(reader, "refresh_decision", wraps=reader.refresh_decision) as refresh:
+                host_summary = "Hosts (last post) · codex offline, 1m ago"
+                app.request_refresh()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                refresh.assert_not_called()
+            self.assertEqual(index.query_one("#index-hosts", Static).content, host_summary)
+
     async def test_long_aim_can_be_opened_without_moving_the_selection(self):
         aim = "Aim · " + "See the work and steer it without interruptions. " * 60 + "End of aim."
         app = DecisionBrowser("Workstream", lambda: (*snapshot(["One", "Two"]), "Status", aim))

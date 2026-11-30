@@ -47,7 +47,7 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
 
 2. **Watch progress and give feedback in the right place:**
    - **Plannotator Inbox:** Primary place to read summaries, answer `:::question` cards (answer them here, not in a terminal pane), and steer the team.
-   - **Live status board (`workstream status 'My task thread'`):** Open in another terminal tab to watch each topic's **Decision**, **Impl**, and **Measure** live; press `Enter` on any row to open its full reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Implementation**, **Measure**, and **Sources**).
+   - **Live status board (`workstream status 'My task thread'`):** Open in another terminal tab to watch registered-host presence and last-post above each topic's **Decision**, **Impl**, and **Measure** live; press `Enter` on any row to open its full reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Implementation**, **Measure**, and **Sources**).
    - **iTerm2 agent panes:** Low-level live tool output and optional direct steering—not where decisions or status are recorded (typing an open-ended task into Codex or Claude redirects it `To: agy` before working).
 
 ---
@@ -105,16 +105,18 @@ flowchart TD
 
 ### How a topic moves from Decision to Implementation to Measure
 
-Routine fixes and factual questions go straight to their domain owner. Open-ended ideas and shared-boundary changes follow one cybernetic lead–do–measure loop—autonomy inside disjoint write sets, consent on shared boundaries, confidence-gated `:::question` escalation on unsettled public choices, and post-delivery measurement—projected live from the messages agents already send:
+Intake matches the ceremony to the uncertainty rather than the number of open panes: clear fixes (`FIX`) go straight to their domain owner, formed shared proposals (`CONSENT`) go straight to consent, and open or contested design choices (`EXPLORE`) run full **Proposal Forming** (`Driver → Dimensions → Pieces → Proposal → Consent`) before coding. Everything is projected live from the messages agents already send:
 
 ```mermaid
 flowchart TD
     req["Your request"] --> cap["Capture and triage"]
-    cap -->|"quick answer or note"| fix["Handled directly"]
-    cap -->|"tracked fix, explore, or consent"| exp["Captured / Exploring"]
-    exp -->|"direct fix delivery"| impl["Implemented / Partial"]
-    exp <-->|"optional question"| wait["Waiting"]
-    exp -->|"consent"| dec["Consented / Live"]
+    cap -->|"quick answer or note"| ans["Handled directly"]
+    cap -->|"clear fix (FIX)"| impl["Implemented / Partial"]
+    cap -->|"formed proposal (CONSENT)"| con["Consent check"]
+    cap -->|"open design (EXPLORE)"| exp["Proposal Forming (Driver → Dimensions → Pieces)"]
+    exp <-->|"optional :::question"| wait["Waiting"]
+    exp -->|"synthesized proposal"| con
+    con -->|"consent"| dec["Consented / Live"]
     dec -->|"shipped / partial"| impl
     impl -->|"Measured: working"| wrk["Working"]
     impl -->|"Measured: adjust"| adj["Adjust (fix & re-measure)"]
@@ -130,8 +132,9 @@ flowchart TD
 Any topic with a current decision can reopen (`reopened:`) before or after delivery; see [references/collaboration.md](references/collaboration.md#executable-lifecycle-model) for the full replay-checked diagram and precedence table.
 
 - **Specialized roles without bureaucracy:** Disjoint write sets and a single publisher (`codex` by default) maximize coverage instead of redundant overlap; one steward (`agy` by default) consolidates `:::question` cards and `steps`.
-- **Closed-loop verification & self-check:** Non-trivial implementations get an independent peer review against real evidence before publishing (reopening `EXPLORE` if a premise fails), and close-out runs a brief second-order process self-check (`Measured:`, participation, parser warnings).
-- **Evidence-backed status:** `workstream status` (alias `workstream decisions`) shows chronological 1-line rows with separate **Decision**, **Impl**, and **Measure** columns derived strictly from Inbox signals, refreshing live without disturbing scroll or selection. Operational prompts and one-off questions stay in Plannotator Inbox.
+- **Lightweight coordinators, right-sized subagents:** Top-level panes stay on mid-tier defaults for intake and coordination. Delegate mechanical scans *down* to fast subagents, and high-impact design critiques, subtle bugs, or deep reviews *up* to a stronger model or higher effort where the host supports it.
+- **Closed-loop verification & self-check:** Non-trivial implementations get a strictly read-only independent peer review against real evidence before publishing (reopening `EXPLORE` if a premise fails), and close-out runs a brief second-order process self-check (`Measured:`, participation, parser warnings).
+- **Evidence-backed status:** `workstream status` (alias `workstream decisions`) shows a compact registered-host presence and last-post line above chronological 1-line rows with separate **Decision**, **Impl**, and **Measure** columns derived strictly from Inbox signals, refreshing live without disturbing scroll or selection. Operational prompts and one-off questions stay in Plannotator Inbox.
 
 ---
 

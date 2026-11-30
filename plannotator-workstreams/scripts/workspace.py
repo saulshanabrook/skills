@@ -23,6 +23,7 @@ import team
 import workstream_model as model
 from native_session import launch_directory
 from session_live import is_session_live
+from host_status import host_status
 
 
 ITERM = '''
@@ -473,9 +474,10 @@ def render_decision_overview(thread, entries, columns):
         capture_warning = "Unparsed topic captures: " + ", ".join(entries.unparsed_captures)
     record_warnings = "\n".join(f"{warning}: {mid}" for mid, warning in entries.record_warnings)
     aim = status_aim(entries.aim)
+    hosts = host_status(thread)
     if not entries:
         return "\n".join(line for line in (
-            f"Status for {title}", aim, "No tracked topics or recorded decisions.", capture_warning,
+            f"Status for {title}", aim, hosts, "No tracked topics or recorded decisions.", capture_warning,
             unlinked_notice, record_warnings,
         ) if line)
     console = Console(width=columns, highlight=False)
@@ -493,6 +495,8 @@ def render_decision_overview(thread, entries, columns):
         console.print(Text(f"Status for {title}", style="bold"))
         if aim:
             console.print(Text(aim))
+        if hosts:
+            console.print(Text(hosts, style="dim"))
         console.print(table)
         console.print()
         console.print("Run workstream status THREAD ROW to read the details.")
@@ -874,16 +878,19 @@ def browse_decisions(thread, project, item):
     data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
     inbox_file = Path(data_dir) / "inbox" / "inbox.json"
 
-    previous = entries = snapshot = None
+    previous = entries = snapshot = displayed = None
 
     def refresh():
-        nonlocal previous, entries, snapshot
+        nonlocal previous, entries, snapshot, displayed
         record = team.read_window_decisions(inbox_file, thread, project)
         if record != previous:
             entries = decision_rows(team.decision_entries(record))
             snapshot = decision_snapshot(record, entries)
             previous = record
-        return snapshot
+        next_display = (*snapshot, host_status(record))
+        if displayed != next_display:
+            displayed = next_display
+        return displayed
 
     DecisionBrowser(thread, refresh, item).run()
 

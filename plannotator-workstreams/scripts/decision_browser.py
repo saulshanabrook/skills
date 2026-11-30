@@ -15,6 +15,9 @@ from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, S
 from workstream_model import TEXTUAL_STAGE_STYLES
 from textual.widgets.option_list import Option
 
+# The host summary follows the decision rows, reader callbacks, notice, columns, and aim.
+HOST_SUMMARY_INDEX = 7
+
 
 class DecisionIndex(OptionList):
     BINDINGS = [
@@ -49,6 +52,9 @@ class IndexScreen(Screen):
         aim = Static("", id="index-aim", markup=False)
         aim.display = False
         yield aim
+        hosts = Static("", id="index-hosts", classes="live-status", markup=False)
+        hosts.display = False
+        yield hosts
         yield Static("Loading status…", id="index-status", classes="live-status", markup=False)
         yield Static("", id="index-columns", markup=False)
         yield DecisionIndex(id="decisions", markup=False)
@@ -348,12 +354,15 @@ class DecisionBrowser(App):
         index_screen = self.screen_stack[1]
         previous_status = self.refresh_status
         changed = snapshot is not None and snapshot is not self.snapshot
+        decision_changed = changed and (
+            self.snapshot is None or snapshot[:HOST_SUMMARY_INDEX] != self.snapshot[:HOST_SUMMARY_INDEX]
+        )
         if snapshot is None:
             self.refresh_status = "Refresh unavailable"
         else:
             self.refresh_status = "" if snapshot[1] else "No tracked topics or recorded decisions"
         reader = self.screen
-        if isinstance(reader, ReaderScreen) and (changed or previous_status != self.refresh_status
+        if isinstance(reader, ReaderScreen) and (decision_changed or previous_status != self.refresh_status
                                                  or reader.refresh_pending):
             # Serialize refresh with navigation on the reader's message queue.
             reader.call_later(reader.refresh_decision)
@@ -368,6 +377,10 @@ class DecisionBrowser(App):
             aim_text = header_data[1] if len(header_data) > 1 else ""
             aim.update(aim_text)
             aim.display = bool(aim_text)
+            hosts = index_screen.query_one("#index-hosts", Static)
+            host_text = header_data[2] if len(header_data) > 2 else ""
+            hosts.update(host_text)
+            hosts.display = bool(host_text)
             index_screen.refresh_bindings()
             index_screen.update_rows(previous)
             for screen in self.screen_stack[1:]:
