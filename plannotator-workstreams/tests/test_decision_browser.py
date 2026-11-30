@@ -26,6 +26,13 @@ def snapshot(labels):
 
 
 class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
+    def test_late_refresh_ignores_unmounted_index(self):
+        app = DecisionBrowser("Workstream", lambda: None)
+        index = IndexScreen()
+        app.index_screen = index
+        app.apply_snapshot(("Workstream", {}, None, None, ""), index)
+        self.assertIsNone(app.snapshot)
+
     async def test_hub_retraces_navigation_and_keeps_selection_by_thread_id(self):
         first = ("2026-11-30 09:10", "Same title", "/project/first", "agy (paused)", "msg_first")
         second = ("2026-11-30 09:05", "Same title", "/project/second", "codex", "msg_second")

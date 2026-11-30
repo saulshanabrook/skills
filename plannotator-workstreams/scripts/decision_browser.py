@@ -443,7 +443,8 @@ class DecisionBrowser(App):
 
     def apply_snapshot(self, snapshot, target=None):
         index_screen = self.index_screen
-        if index_screen is None or (target is not None and target is not index_screen):
+        if (index_screen is None or not index_screen.query("#index-columns")
+                or (target is not None and target is not index_screen)):
             return
         previous_status = self.refresh_status
         changed = snapshot is not None and snapshot is not self.snapshot
