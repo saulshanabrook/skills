@@ -3,7 +3,7 @@
 
 import argparse
 from base64 import b64encode
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -85,7 +85,7 @@ def inbox_thread_name_key(name):
 
 def resolve_thread(thread, project_path, *, registered=False, use_primary_worktree=False, allow_create=False):
     if registered:
-        matches = [(title, Path(root), tid) for title, root, _, tid in registered_workstreams()
+        matches = [(title, Path(root), tid) for title, root, _, tid, _ in registered_workstreams()
                    if thread in (tid, title)]
         if len(matches) != 1:
             if matches:
@@ -377,6 +377,7 @@ def launch_plan(args):
 def registered_workstreams(project=None, *, include_resolved=True):
     project = project.expanduser().resolve() if project else None
     histories = {}
+    updates = {}
     streams = {}
     for path in team.workstreams_state_dir().glob("msg_*/*/*/registration.json"):
         registration = json.loads(path.read_text())
@@ -396,34 +397,51 @@ def registered_workstreams(project=None, *, include_resolved=True):
                 histories[journal] = team.project_history(Path(journal))
             except FileNotFoundError:
                 histories[journal] = {}
+            last_posts = updates[journal] = {}
+            for _, message in histories[journal].values():
+                try:
+                    timestamp = datetime.fromisoformat(message["created_at"].replace("Z", "+00:00"))
+                    if timestamp.tzinfo is None:
+                        continue
+                except (AttributeError, KeyError, ValueError):
+                    continue
+                thread_id = message["thread_id"]
+                last_posts[thread_id] = max(timestamp, last_posts.get(thread_id, timestamp))
         _, record = histories[journal].get(thread, (None, {}))
         if record.get("resolved_at") and not include_resolved:
             continue
         title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
         joined = ", ".join(host if enabled else f"{host} (paused)" for host, enabled in sorted(hosts.items()))
-        rows.append((title, root, joined, thread))
+        rows.append((title, root, joined, thread, updates[journal].get(thread)))
     return rows
 
 
 def list_workstreams(project, *, include_resolved=False):
-    rows = sorted(registered_workstreams(project, include_resolved=include_resolved))
+    rows = sorted(registered_workstreams(project, include_resolved=include_resolved), key=lambda row: row[:4])
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    rows.sort(key=lambda row: row[4] or oldest, reverse=True)
+    display_rows = [
+        (updated.astimezone().strftime("%Y-%m-%d %H:%M") if updated else "—", title, root, hosts, thread)
+        for title, root, hosts, thread, updated in rows
+    ]
     if not rows:
         print("No registered workstreams." if project is None else f"No registered workstreams in {project}.")
         return
     if sys.stdout.isatty():
         table = Table(box=None, pad_edge=False, expand=True)
+        table.add_column("UPDATED (LOCAL)", no_wrap=True, style="dim")
         table.add_column("WORKSTREAM", ratio=2, overflow="fold")
         table.add_column("INBOX PROJECT", ratio=2, overflow="fold")
         table.add_column("JOINED HOSTS", ratio=1, overflow="fold")
-        for title, project_path, hosts, thread in rows:
+        for updated, title, project_path, hosts, thread in display_rows:
             label = Text(title, style="bold")
             label.append(f"\n{thread}", style="dim")
             joined = Text(", ").join(Text(host, style="yellow" if host.endswith(" (paused)") else "")
                                       for host in hosts.split(", "))
-            table.add_row(label, Text(project_path), joined)
+            table.add_row(updated, label, Text(project_path), joined)
         Console(highlight=False).print(table)
         return
-    table = [("WORKSTREAM", "INBOX PROJECT", "JOINED HOSTS", "THREAD ID"), *rows]
+    table = [("UPDATED (LOCAL)", "WORKSTREAM", "INBOX PROJECT", "JOINED HOSTS", "THREAD ID"), *display_rows]
     widths = [max(map(len, column)) for column in zip(*table)]
     for row in table:
         print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())

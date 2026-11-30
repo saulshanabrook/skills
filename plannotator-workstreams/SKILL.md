@@ -39,7 +39,7 @@ workstream config set orchestration allow     # use ask to revoke
 
 - `start` without `--host`/`--session` launches all installed hosts (`codex`, `claude`, `agy`) not yet registered on the thread, auto-creating a missing named thread in the resolved project (or main git checkout from a linked worktree). Useful flags: `--task TEXT`, `--no-codex-memory` (passes `--disable memories` to Codex for isolated/benchmark runs; affects Codex only), `--layout tabs`, `--cwd HOST=DIR`, `--session HOST=UUID`, `--dry-run`.
 - Every launch disables permission prompts, labels panes `Thread (host)`, applies coordinator defaults (medium effort; Claude `sonnet`), and selects `agy` first when launched.
-- `list` shows active workstreams across projects (`--all` includes archived). `status`, `pause`, and `resume` resolve by name or ID across projects. `resume` reopens paused sessions in their saved directories; `pause` stops subscriptions while keeping cursors (quit panes separately).
+- `list` shows active workstreams across projects, newest Inbox post first (`--all` includes archived). `status`, `pause`, and `resume` resolve by name or ID across projects. `resume` reopens paused sessions in their saved directories; `pause` stops subscriptions while keeping cursors (quit panes separately).
 
 ## Start or join a thread manually
 

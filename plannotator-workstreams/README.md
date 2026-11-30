@@ -59,7 +59,7 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
 - **Check active workstreams or pause/resume across usage limits:**
 
 ```sh
-workstream list                              # active registered workstreams (--all includes archived)
+workstream list                              # registered workstreams, newest Inbox post first (--all includes archived)
 workstream pause 'My task thread' --host claude   # stops wakes, saves cursor; close pane when ready
 workstream resume 'My task thread'           # reopens stopped/paused sessions in their saved folders
 ```
