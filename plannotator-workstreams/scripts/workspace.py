@@ -973,16 +973,22 @@ def browse_workstreams(thread=None, project=None, item=None):
 
         return refresh
 
+    def load_health(thread_id, root):
+        from workstream_health import health_snapshot
+
+        return health_snapshot(team.read_window_decisions(inbox_file, thread_id, Path(root) if root else None))
+
     if thread is None:
         DecisionBrowser("Workstreams", None, load_workstreams=workstream_list_rows,
-                        thread_loader=snapshot_loader).run()
+                        thread_loader=snapshot_loader, load_health=load_health).run()
     else:
-        DecisionBrowser(thread, snapshot_loader(thread, project), item).run()
+        DecisionBrowser(thread, snapshot_loader(thread, project), item, load_health=load_health,
+                        health_target=(thread, project)).run()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("list", "status", "decisions", "start", "resume", "pause", "config"))
+    parser.add_argument("action", choices=("list", "status", "decisions", "health", "start", "resume", "pause", "config"))
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name, or config operation get/set")
     parser.add_argument("item", nargs="?", help="Decision row/message ID or config key")
     parser.add_argument("value", nargs="?", help="Value for config set")
@@ -998,6 +1004,7 @@ def main():
                         help="Disable the memories feature for Codex processes launched by start")
     parser.add_argument("--dry-run", action="store_true", help="Preview thread creation and commands without launching")
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
+    parser.add_argument("--json", action="store_true", help="Print the health snapshot as JSON")
     try:
         if len(sys.argv) == 1 and sys.stdin.isatty() and sys.stdout.isatty():
             browse_workstreams()
@@ -1005,6 +1012,8 @@ def main():
         args = parser.parse_args()
         if args.task is not None and args.action != "start":
             parser.error("--task applies only to start")
+        if args.json and args.action != "health":
+            parser.error("--json applies only to health")
         if args.no_codex_memory and args.action != "start":
             parser.error("--no-codex-memory applies only to start")
         if args.action == "config":
@@ -1034,14 +1043,30 @@ def main():
             parser.error("--all applies only to list")
         if not args.thread:
             parser.error(f"{args.action} requires a thread name or ID")
-        if args.action in ("status", "decisions"):
+        if args.action in ("status", "decisions", "health"):
             if args.host or args.session or args.cwd or args.layout or args.dry_run:
-                parser.error("Use status THREAD [ITEM] [--project DIR]")
+                usage = "health THREAD" if args.action == "health" else "status THREAD [ITEM]"
+                parser.error(f"Use {usage} [--project DIR]")
             thread, project = args.thread, args.project
             if not team.THREAD_ID.fullmatch(thread):
                 thread, _, project = resolve_thread(
                     thread, project.expanduser() if project else Path.cwd(), registered=project is None,
                 )
+            if args.action == "health":
+                from workstream_health import health_sections, health_snapshot
+
+                data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
+                record = team.read_window_decisions(Path(data_dir) / "inbox" / "inbox.json", thread, project)
+                snapshot = health_snapshot(record)
+                if args.json:
+                    print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+                else:
+                    title = record.get("thread_name") or record.get("subject") or thread
+                    print(f"Health · {' '.join(title.split())}")
+                    print(f"Read-only snapshot · {snapshot['as_of'][:19].replace('T', ' ')} UTC")
+                    for heading, lines in health_sections(snapshot):
+                        print(f"\n{heading}\n" + "\n".join(lines))
+                return
             if sys.stdin.isatty() and sys.stdout.isatty():
                 browse_workstreams(thread, project, args.item)
                 return

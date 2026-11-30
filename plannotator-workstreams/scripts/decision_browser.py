@@ -8,11 +8,12 @@ from rich.markup import escape
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, Static
 
+from workstream_health import health_sections
 from workstream_model import TEXTUAL_STAGE_STYLES
 from textual.widgets.option_list import Option
 
@@ -75,6 +76,7 @@ class AimScreen(ModalScreen):
 class IndexScreen(Screen):
     BINDINGS = [
         Binding("a", "show_aim", "Full aim"),
+        Binding("h", "show_health", "Health"),
         Binding("r", "refresh_status", "Refresh"),
         Binding("escape", "back", "Workstreams", key_display="Esc"),
     ]
@@ -100,6 +102,8 @@ class IndexScreen(Screen):
     def check_action(self, action, parameters):
         if action == "show_aim":
             return self.query_one("#index-aim", Static).display
+        if action == "show_health":
+            return self.app.load_health is not None and self.app.health_target is not None
         if action == "back":
             return self.app.load_workstreams is not None
         return super().check_action(action, parameters)
@@ -108,6 +112,9 @@ class IndexScreen(Screen):
         aim = self.query_one("#index-aim", Static)
         if aim.display:
             self.app.push_screen(AimScreen(str(aim.content)))
+
+    def action_show_health(self):
+        self.app.push_screen(HealthScreen(self.app.health_target))
 
     def action_refresh_status(self):
         self.app.request_refresh()
@@ -121,6 +128,65 @@ class IndexScreen(Screen):
         key = list(self.app.rows)[event.option_index]
         if key in self.app.rows:
             self.app.push_screen(ReaderScreen(key))
+
+
+class HealthScreen(Screen):
+    BINDINGS = [
+        Binding("h,escape", "back", "Back to status", key_display="h/Esc"),
+        Binding("r", "refresh_health", "Refresh"),
+    ]
+
+    def __init__(self, target):
+        super().__init__()
+        self.target = target
+        self.worker = None
+
+    def compose(self) -> ComposeResult:
+        yield Static(self.app.thread_title, classes="thread-title", markup=False)
+        yield Static("Health", classes="screen-title", markup=False)
+        yield Static("Loading health…", id="health-summary", classes="live-status", markup=False)
+        with VerticalScroll(id="health-scroll"), Grid(id="health-grid"):
+            for label in ("Follow-through", "Flow", "Runtime", "Usage"):
+                with Vertical(classes="health-card"):
+                    yield Static(label, classes="health-heading", markup=False)
+                    yield Static("", classes="health-content", markup=False)
+        yield Footer()
+
+    def on_mount(self):
+        self.query_one(VerticalScroll).focus()
+        self.action_refresh_health()
+
+    def on_resize(self, event):
+        grid = next(iter(self.query("#health-grid").results(Grid)), None)
+        if grid is not None:
+            grid.set_class(event.size.width < 72, "narrow")
+
+    def action_back(self):
+        self.app.pop_screen()
+        self.app.request_refresh()
+
+    def action_refresh_health(self):
+        if self.worker is None or self.worker.is_finished:
+            self.worker = self.fetch_health()
+
+    @work(thread=True)
+    def fetch_health(self):
+        try:
+            snapshot = self.app.load_health(*self.target)
+        except (OSError, AttributeError, KeyError, TypeError, ValueError):
+            snapshot = None
+        self.app.call_from_thread(self.show_health, snapshot)
+
+    def show_health(self, snapshot):
+        summary = next(iter(self.query("#health-summary").results(Static)), None)
+        if summary is None:
+            return
+        if snapshot is None:
+            summary.update("Refresh unavailable")
+            return
+        summary.update(f"Read-only snapshot · {snapshot['as_of'][:19].replace('T', ' ')} UTC")
+        for content, (_, lines) in zip(self.query(".health-content"), health_sections(snapshot)):
+            content.update("\n".join(lines))
 
 
 class WorkstreamsScreen(Screen):
@@ -172,7 +238,8 @@ class WorkstreamsScreen(Screen):
     @on(OptionList.OptionSelected, "#workstreams")
     async def open_workstream(self, event):
         root, thread = list(self.rows)[event.option_index]
-        await self.app.open_thread(self.streams[(root, thread)], self.app.thread_loader(thread, root))
+        await self.app.open_thread(self.streams[(root, thread)], self.app.thread_loader(thread, root),
+                                   health_target=(thread, root))
 
 
 class DiscussionSource(Collapsible):
@@ -365,6 +432,12 @@ class DecisionBrowser(App):
     #index-hosts { height: auto; }
     #index-aim { height: 1; padding: 0 2; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     AimScreen { align: center middle; }
+    #health-scroll { height: 1fr; padding: 0 2; }
+    #health-grid { height: auto; grid-size: 2; grid-rows: auto; grid-columns: 1fr; grid-gutter: 1 2; }
+    #health-grid.narrow { grid-size: 1; }
+    .health-card { height: auto; padding: 0 1; background: $panel; }
+    .health-heading { height: auto; text-style: bold; color: $accent; }
+    .health-content { height: auto; }
     #aim-dialog { width: 1fr; max-width: 92; height: auto; max-height: 80%; padding: 1 2; background: $panel; }
     #index-columns { height: 1; padding: 0 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     #decisions, #workstreams {
@@ -392,12 +465,15 @@ class DecisionBrowser(App):
     CollapsibleTitle { text-wrap: nowrap; text-overflow: ellipsis; }
     """
 
-    def __init__(self, thread_title, load_snapshot, item=None, *, load_workstreams=None, thread_loader=None):
+    def __init__(self, thread_title, load_snapshot, item=None, *, load_workstreams=None, thread_loader=None,
+                 load_health=None, health_target=None):
         super().__init__()
         self.thread_title = thread_title
         self.load_snapshot = load_snapshot
         self.load_workstreams = load_workstreams
         self.thread_loader = thread_loader
+        self.load_health = load_health
+        self.health_target = health_target
         self.index_screen = None
         self.item = item
         self.rows = {}
@@ -406,8 +482,9 @@ class DecisionBrowser(App):
         self.refresh_worker = None
         self.snapshot = None
 
-    async def open_thread(self, title, loader):
+    async def open_thread(self, title, loader, *, health_target=None):
         self.thread_title = title
+        self.health_target = health_target
         self.load_snapshot = loader
         self.rows = {}
         self.read_detail = None
@@ -420,13 +497,14 @@ class DecisionBrowser(App):
 
     def close_thread(self):
         self.index_screen = None
+        self.health_target = None
         self.pop_screen()
         self.refresh_visible()
 
     def refresh_visible(self):
         if isinstance(self.screen, WorkstreamsScreen):
             self.screen.action_refresh_workstreams()
-        else:
+        elif not isinstance(self.screen, HealthScreen):
             self.request_refresh()
 
     def request_refresh(self):
@@ -510,7 +588,7 @@ class DecisionBrowser(App):
 
     async def on_mount(self):
         if self.load_workstreams is None:
-            await self.open_thread(self.thread_title, self.load_snapshot)
+            await self.open_thread(self.thread_title, self.load_snapshot, health_target=self.health_target)
         else:
             await self.push_screen(WorkstreamsScreen())
         self.refresh_visible()

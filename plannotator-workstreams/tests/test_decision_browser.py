@@ -7,7 +7,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Markdown, OptionList, Static
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from decision_browser import AimScreen, DecisionBrowser, DiscussionSource, IndexScreen, ReaderScreen, WorkstreamsScreen
+from decision_browser import AimScreen, DecisionBrowser, DiscussionSource, HealthScreen, IndexScreen, ReaderScreen, WorkstreamsScreen
 
 
 def read_detail(index):
@@ -32,6 +32,32 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
         app.index_screen = index
         app.apply_snapshot(("Workstream", {}, None, None, ""), index)
         self.assertIsNone(app.snapshot)
+
+    async def test_health_toggles_without_losing_status_selection(self):
+        from workstream_health import health_snapshot
+
+        health = health_snapshot({"thread_id": "msg_healthtest", "messages": []})
+        loads = []
+
+        def load_health(thread, project):
+            loads.append((thread, project))
+            return health
+
+        app = DecisionBrowser("Workstream", lambda: snapshot(["First", "Second"]),
+                              load_health=load_health, health_target=("msg_healthtest", None))
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            index = app.screen
+            await pilot.press("down", "h")
+            await app.workers.wait_for_complete()
+            self.assertIsInstance(app.screen, HealthScreen)
+            self.assertIn("Follow-through", [str(widget.content) for widget in app.screen.query(".health-heading")])
+            await pilot.press("r")
+            await app.workers.wait_for_complete()
+            await pilot.press("h")
+            self.assertIs(app.screen, index)
+            self.assertEqual(index.query_one(OptionList).highlighted, 1)
+            self.assertEqual(loads, [("msg_healthtest", None), ("msg_healthtest", None)])
 
     async def test_hub_retraces_navigation_and_keeps_selection_by_thread_id(self):
         first = ("2026-11-30 09:10", "Same title", "/project/first", "agy (paused)", "msg_first")
