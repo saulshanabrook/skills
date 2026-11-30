@@ -12,7 +12,8 @@ dependencies = ["rich>=13.9", "textual>=8.2.8,<9"]
 [project.scripts]
 workstream = "workspace:main"
 workstream-thread = "team:main"
+workstream-stop-hook = "handoff_hook:main"
 
 [tool.setuptools]
 package-dir = {"" = "scripts"}
-py-modules = ["workspace", "team", "native_session", "session_live", "host_status", "decision_browser", "workstream_model"]
+py-modules = ["workspace", "team", "native_session", "session_live", "host_status", "decision_browser", "workstream_model", "handoffs", "handoff_hook"]

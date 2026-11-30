@@ -78,6 +78,49 @@ workstream resume 'My task thread'           # reopens stopped/paused sessions i
 
 ---
 
+### Enable the handoff Stop hook
+
+The optional Stop hook gives a registered agent one more turn when it is
+about to stop with a result it explicitly accepted and still owes the Inbox.
+[Handoff markers and examples](references/collaboration.md#turn-end-checks-for-accepted-handoffs)
+describe how to record a delivery, a wait, or a transfer.
+
+Use `command -v workstream-stop-hook` after installing or refreshing the
+Workstreams CLI. Merge the hook into the native configuration below, use the
+absolute path from that command, and start a new session. Keep any existing
+Stop handlers and use the host's normal hook trust controls.
+
+For Codex (`~/.codex/hooks.json`) or Claude Code
+(`~/.claude/settings.json`), append this to the existing `hooks.Stop` list.
+Change the final argument to `claude` for Claude Code.
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "/absolute/path/workstream-stop-hook codex", "timeout": 5}
+        ]
+      }
+    ]
+  }
+}
+```
+
+For Antigravity (`.agents/hooks.json` in the workspace), add a named hook
+group.
+
+```json
+{
+  "workstreams": {
+    "Stop": [
+      {"type": "command", "command": "/absolute/path/workstream-stop-hook agy", "timeout": 5}
+    ]
+  }
+}
+```
+
 ## How it fits together
 
 Workstreams keeps [Plannotator](https://plannotator.ai) Inbox as the single shared record—no separate status file and no extra status-only chat posts. Three layers keep responsibilities clear:

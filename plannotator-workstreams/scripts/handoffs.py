@@ -1,0 +1,157 @@
+"""Project explicit Inbox handoffs from accepted messages and child receipts."""
+
+from dataclasses import dataclass, replace
+import json
+from pathlib import Path
+import re
+from typing import Optional
+from uuid import UUID
+
+import team
+
+
+HANDOFF_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+MARKER = re.compile(
+    rf"Handoff:[ \t]+({HANDOFF_ID.pattern})[ \t]+"
+    r"(accept|deliver|wait|reopen|transfer|take)(?:[ \t]+(\S.*))?"
+)
+HOST_ALIASES = {"claude-code": "claude", "antigravity": "agy", **{host: host for host in team.HOSTS}}
+
+
+@dataclass(frozen=True)
+class Owner:
+    host: str
+    session: str
+
+
+@dataclass(frozen=True)
+class ChildReceipt:
+    handoff_id: str
+    child_id: str
+    owner: Owner
+    summary: str
+    completed: bool
+
+
+@dataclass(frozen=True)
+class Handoff:
+    owner: Owner
+    summary: str
+    state: str = "open"
+    dependency: str = ""
+    waited_since: str = ""
+    transfer_to: Optional[Owner] = None
+
+
+def native_owner(host, session):
+    if not isinstance(host, str) or host not in HOST_ALIASES or not isinstance(session, str):
+        return None
+    try:
+        return Owner(HOST_ALIASES[host], str(UUID(session)))
+    except ValueError:
+        return None
+
+
+def delegated_receipt(member, action, handoff_id, child_id, summary=None):
+    """Persist explicit dispatch and a replayable completion receipt."""
+    if not handoff_id or not HANDOFF_ID.fullmatch(handoff_id):
+        raise ValueError("Supply a valid handoff ID")
+    if not child_id or not HANDOFF_ID.fullmatch(child_id):
+        raise ValueError("Supply a valid native child ID")
+    if not (member / "registration.json").is_file():
+        raise ValueError("Register this session before tracking a delegated handoff")
+    if action == "dispatch" and not (summary or "").strip():
+        raise ValueError("Supply the result you owe to the thread")
+    directory = member / "handoffs"
+    directory.mkdir(exist_ok=True)
+    dispatch = directory / f"{handoff_id}.json"
+    with team.lock(directory / "receipts.lock"):
+        if action == "dispatch":
+            record = {"child_id": child_id, "summary": summary.strip()}
+            if dispatch.exists() and json.loads(dispatch.read_text()) != record:
+                raise ValueError(f"Handoff {handoff_id!r} is already bound to a different dispatch")
+            team.save(dispatch, record)
+        else:
+            (directory / f"{handoff_id}.{child_id}.done").touch(exist_ok=True)
+
+
+def session_handoffs(thread, owner):
+    roster = team.roster_dir(thread)
+    member = roster / owner.host / owner.session
+    registration = json.loads((member / "registration.json").read_text())
+    receipts = []
+    for dispatch in roster.glob("*/*/handoffs/*.json"):
+        parent = native_owner(dispatch.parent.parent.parent.name, dispatch.parent.parent.name)
+        if parent is None or not HANDOFF_ID.fullmatch(dispatch.stem):
+            continue
+        record = json.loads(dispatch.read_text())
+        child_id = record["child_id"]
+        summary = record["summary"]
+        if not isinstance(child_id, str) or not HANDOFF_ID.fullmatch(child_id) or not isinstance(summary, str):
+            raise ValueError(f"Invalid delegated handoff receipt {dispatch}")
+        complete = dispatch.with_name(f"{dispatch.stem}.{child_id}.done").is_file()
+        receipts.append(ChildReceipt(dispatch.stem, child_id, parent, summary, complete))
+    messages = team.project_history(Path(registration["journal"]), thread)
+    if thread not in messages:
+        raise ValueError("Thread not found in the registered Inbox journal")
+    owners = {}
+    for path in roster.glob("*/*/registration.json"):
+        registered = native_owner(path.parent.parent.name, path.parent.name)
+        if registered is not None:
+            owners.setdefault(registered.session, set()).add(registered)
+    unambiguous = {session: next(iter(matches)) for session, matches in owners.items() if len(matches) == 1}
+    return project_handoffs((message for _, message in messages.values()), receipts, unambiguous)
+
+
+def project_handoffs(messages, receipts=(), registered_sessions=None):
+    """Replay one thread's deduplicated messages in first-append order.
+
+    The supplied receipts belong to the same thread. Retain completed receipts
+    after posting so that a later replay can verify the delivery.
+    """
+    entries = {}
+    for receipt in receipts:
+        if receipt.completed:
+            entries.setdefault(receipt.handoff_id, Handoff(receipt.owner, receipt.summary))
+
+    for message in messages:
+        author = message.get("author") or {}
+        if author.get("kind") != "agent":
+            continue
+        owner = native_owner(author.get("host"), author.get("session"))
+        if owner is None and author.get("host") is None and registered_sessions is not None:
+            session = author.get("session")
+            if isinstance(session, str):
+                owner = registered_sessions.get(session)
+        if owner is None:
+            continue
+        _, _, _, _, body = team.record_headers(message.get("body") or "")
+        first, _, content = body.partition("\n")
+        match = MARKER.fullmatch(first.rstrip())
+        if match is None:
+            continue
+        handoff_id, action, detail = match.groups()
+        current = entries.get(handoff_id)
+        if action == "accept" and current is None and detail:
+            entries[handoff_id] = Handoff(owner, detail)
+            continue
+        if current is None or current.state == "delivered":
+            continue
+        if action == "take" and not detail and current.transfer_to == owner:
+            entries[handoff_id] = replace(current, owner=owner, transfer_to=None)
+            continue
+        if current.owner != owner:
+            continue
+        if action == "deliver" and not detail and content.strip():
+            entries[handoff_id] = replace(current, state="delivered", transfer_to=None)
+        elif action == "wait" and detail and current.state == "open":
+            entries[handoff_id] = replace(current, state="waiting", dependency=detail,
+                                          waited_since=message.get("created_at") or "")
+        elif action == "reopen" and not detail and current.state == "waiting":
+            entries[handoff_id] = replace(current, state="open", dependency="", waited_since="")
+        elif action == "transfer" and detail:
+            host, _, session = detail.partition("/")
+            next_owner = native_owner(host, session)
+            if next_owner and next_owner != owner:
+                entries[handoff_id] = replace(current, transfer_to=next_owner)
+    return entries

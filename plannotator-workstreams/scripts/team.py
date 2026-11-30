@@ -984,7 +984,7 @@ def deliver(host, session, batch):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["join", "subscriptions", "post", "threads", "history", "decisions", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log"])
+    p.add_argument("action", choices=["join", "subscriptions", "post", "threads", "history", "decisions", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log", "handoff-dispatch", "handoff-complete"])
     p.add_argument("thread", nargs="?")
     p.add_argument("--after", help="Exclusive Inbox message ID or numeric cursor")
     p.add_argument("--limit", type=int)
@@ -998,6 +998,9 @@ def main():
     p.add_argument("--log")
     p.add_argument("--peer", choices=HOSTS)
     p.add_argument("--token")
+    p.add_argument("--handoff", help="Thread-scoped ID for a delegated handoff")
+    p.add_argument("--child", help="Native child ID for a delegated handoff")
+    p.add_argument("--summary", help="Result promised by the delegated handoff")
     p.add_argument("--await-join", action="store_true")
     p.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
     a = p.parse_args()
@@ -1063,7 +1066,11 @@ def main():
         raise ValueError("Set --host to codex, claude, or agy")
     session = str(UUID(a.session or os.environ.get(HOSTS[host]) or ""))
     member = task / host / session
-    if a.action == "join":
+    if a.action in ("handoff-dispatch", "handoff-complete"):
+        from handoffs import delegated_receipt
+
+        delegated_receipt(member, a.action.removeprefix("handoff-"), a.handoff, a.child, a.summary)
+    elif a.action == "join":
         project = a.project.resolve(strict=True)
         log = transcript(host, session, a.log)
         journal = journal_for(project)

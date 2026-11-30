@@ -281,3 +281,29 @@ Keep work with one owner when they can handle it well. This usually fits short, 
 
 ### Companion skills
 - Feedback-generalization patterns from [`write-pl-related-work`](https://github.com/saulshanabrook/skills/blob/main/write-pl-related-work/SKILL.md) and [`write-research-paper`](https://github.com/saulshanabrook/skills/blob/main/write-research-paper/SKILL.md) in [saulshanabrook/skills](https://github.com/saulshanabrook/skills).
+
+## Turn-end checks for accepted handoffs
+
+An `Asks: <host> (<result>)` line names a requested response. When you take
+ownership of a consequential result owed to the thread, add a leading
+`Handoff: <id> accept <result>` to your Inbox acceptance (after any `To:` and topic headers).
+Use a unique ID per thread. Deliver with `Handoff: <id> deliver` followed by
+the result in the same post. A failed send leaves the result outstanding.
+If you are waiting, post `Handoff: <id> wait <named dependency>`. Post
+`Handoff: <id> reopen` when the dependency is cleared. To hand it over, post
+`Handoff: <id> transfer <host>/<native-session-id>`; ownership switches when
+the recipient posts `Handoff: <id> take`. Match the author metadata and
+thread when replaying handoffs. A general `Asks:` request or a topic link alone
+does not bind an obligation to a session.
+
+For a child whose result the parent owes to the Inbox, the parent can run
+`workstream-thread handoff-dispatch THREAD --host HOST --handoff ID --child CHILD --summary 'PROMISED RESULT'`
+and issue `handoff-complete` with the same identifiers when the native child
+returns. An ordinary child without a recorded dispatch has no turn-end effect.
+
+The optional `workstream-stop-hook HOST` command reads the native event from
+stdin and checks existing registered sessions and Inbox records. It requests
+one continuation for an open handoff on a normally stopping, unpaused
+session. It leaves named waits, delivered results, pausing, and repeated
+stops alone. A journal read failure permits the stop and leaves evidence in
+the registered session's delivery log.
