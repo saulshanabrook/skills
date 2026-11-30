@@ -1,5 +1,5 @@
 """Read registered native sessions and their last posts for the status view."""
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import json
 
@@ -7,7 +7,7 @@ import team
 from session_live import is_session_live
 
 
-def host_status(thread, now=None):
+def host_status(thread, now=None, *, entries=()):
     now = now or datetime.now(timezone.utc)
     registrations = []
     for entry in sorted(team.roster_dir(thread["thread_id"]).glob("*/*/registration.json")):
@@ -23,7 +23,23 @@ def host_status(thread, now=None):
     if not registrations:
         return ""
     sessions = {session for _, session, _, _ in registrations}
+    topic_rows = defaultdict(set)
+    open_rows = set()
+    for row, entry in enumerate(entries, 1):
+        if entry.stage not in ("Shipped", "Closed", "Superseded", "Withdrawn", "Waiting") and (
+                not entry.agreement or not entry.agreement.no_delivery):
+            open_rows.add(row)
+        related = {entry.message_id}
+        if entry.topic:
+            related.update(entry.topic.sources)
+            related.update(entry.topic.revisions)
+        related.update(report.source["id"] for report in entry.deliveries)
+        related.update(check.source["id"] for check in entry.checks)
+        for mid in related:
+            topic_rows[mid].add(row)
+
     newest = {}
+    newest_topic = {}
     for message in thread["messages"]:
         author = message.get("author") or {}
         session = author.get("session")
@@ -35,8 +51,11 @@ def host_status(thread, now=None):
                 continue
         except (AttributeError, KeyError, ValueError):
             continue
-        if session not in newest or newest[session] < stamp:
+        if session not in newest or newest[session] <= stamp:
             newest[session] = stamp
+        if rows := topic_rows.get(message.get("id")):
+            if session not in newest_topic or newest_topic[session][0] <= stamp:
+                newest_topic[session] = (stamp, rows)
 
     counts = Counter(host for host, _, _, _ in registrations)
     parts = []
@@ -59,5 +78,11 @@ def host_status(thread, now=None):
             last = f"{age} ago"
         else:
             last = "no post"
-        parts.append(f"{label} {presence}, {last}")
+        topic = ""
+        if session in newest_topic:
+            _, rows = newest_topic[session]
+            if len(rows) == 1 and rows <= open_rows:
+                row, = rows
+                topic = f" · last topic #{row}"
+        parts.append(f"{label} {presence}, {last}{topic}")
     return "Hosts (last post) · " + "  |  ".join(parts)

@@ -297,6 +297,7 @@ class DecisionBrowser(App):
     .thread-title { height: auto; padding: 0 2; color: $text-muted; }
     .screen-title, .section-title { height: auto; text-style: bold; }
     .screen-title { padding: 0 2; }
+    #index-hosts { height: auto; }
     #index-aim { height: 1; padding: 0 2; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     AimScreen { align: center middle; }
     #aim-dialog { width: 1fr; max-width: 92; height: auto; max-height: 80%; padding: 1 2; background: $panel; }

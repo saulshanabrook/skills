@@ -549,7 +549,9 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("Decision", header)
         self.assertEqual(select("1"), 0)
         self.assertEqual(select("msg_fix/T1"), 0)
-        self.assertNotIn("\n", next(iter(rows.values())).plain)
+        first_row = next(iter(rows.values())).plain
+        self.assertTrue(first_row.startswith("1  "))
+        self.assertNotIn("\n", first_row)
         self.assertEqual([value for value, _ in workspace.status_cells(entries[0])], ["—", "Done: branch", "Working"])
         self.assertEqual([value for value, _ in workspace.status_cells(entries[2])], ["Live", "None", "—"])
 

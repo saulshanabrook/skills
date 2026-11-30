@@ -519,7 +519,7 @@ def render_decision_overview(thread, entries, columns):
         capture_warning = "Unparsed topic captures: " + ", ".join(entries.unparsed_captures)
     record_warnings = "\n".join(f"{warning}: {mid}" for mid, warning in entries.record_warnings)
     aim = status_aim(entries.aim)
-    hosts = host_status(thread)
+    hosts = host_status(thread, entries=entries)
     if not entries:
         return "\n".join(line for line in (
             f"Status for {title}", aim, hosts, "No tracked topics or recorded decisions.", capture_warning,
@@ -887,16 +887,20 @@ def decision_snapshot(thread, entries):
                 "\n".join(f"{label} {mid}" for label, mid in ids))
 
     rows = {}
-    for entry in entries:
+    row_width = len(str(len(entries)))
+    for row, entry in enumerate(entries, 1):
         timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
         address = entry.topic.key if entry.topic else entry.message_id
         cells = [(f"{label:<{width}}  ", "dim" if style == "dim" else f"ansi_bright_{style}")
                  for (label, style), (_, width) in zip(status_cells(entry), STATUS_COLUMNS)]
         rows[(address, "")] = Content.assemble(
-            (f"{timestamp:%m-%d %H:%M}  ", "dim"), *cells, (index_summary(entry.title), "bold"),
+            (f"{row:>{row_width}}  {timestamp:%m-%d %H:%M}  ", "dim"), *cells,
+            (index_summary(entry.title), "bold"),
         )
 
-    header = "Updated      " + "".join(f"{label:<{width}}  " for label, width in STATUS_COLUMNS)
+    header = f"{'#':>{row_width}}  Updated      " + "".join(
+        f"{label:<{width}}  " for label, width in STATUS_COLUMNS
+    )
     header += "Topic / Decision"
 
     def select_item(item):
@@ -938,7 +942,7 @@ def browse_decisions(thread, project, item):
             entries = decision_rows(team.decision_entries(record))
             snapshot = decision_snapshot(record, entries)
             previous = record
-        next_display = (*snapshot, host_status(record))
+        next_display = (*snapshot, host_status(record, entries=entries))
         if displayed != next_display:
             displayed = next_display
         return displayed
