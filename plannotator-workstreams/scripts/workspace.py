@@ -822,7 +822,7 @@ def decision_detail_sections(thread, entries, selected, *, human):
                                  reading_markdown(check.evidence, quoted=True)))
                 sources.append(("Measurement", check.source["id"]))
         discussion_sections = []
-        for source in discussion:
+        for source in reversed(discussion) if human else discussion:
             author = source["author"].get("name") or source["author"]["kind"].capitalize()
             body = discussion_markdown(source, human=human)
             if human:

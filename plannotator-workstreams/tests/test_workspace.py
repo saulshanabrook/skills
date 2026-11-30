@@ -597,7 +597,8 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("Why: Evidence.", body)
         self.assertIn("Keep (msg_unknown) and `copy (msg_evidence)`", body)
         self.assertIn("```md\nKeep (msg_evidence)\n```", body)
-        self.assertTrue(any(mid == "msg_evidence" for _, _, mid in discussion))
+        self.assertEqual([mid for _, _, mid in discussion],
+                         ["msg_feedback", "msg_approach2", "msg_approach1", "msg_request", "msg_evidence"])
         sources_by_id = {mid: content for _, content, mid in discussion}
         self.assertEqual(sources_by_id["msg_approach1"], "First approach")
         feedback = sources_by_id["msg_feedback"]
