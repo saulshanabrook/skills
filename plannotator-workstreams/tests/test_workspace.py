@@ -60,8 +60,22 @@ class WorkspaceTest(unittest.TestCase):
         return sid
 
     def plan(self, action, **kwargs):
-        options = dict(thread=self.thread, project=self.root, host=[], session=[], cwd=[], dry_run=False, task=None)
+        options = dict(thread=self.thread, project=self.root, host=[], session=[], cwd=[], dry_run=False,
+                       task=None, no_codex_memory=False)
         return workspace.launch_plan(argparse.Namespace(action=action, **(options | kwargs)))
+
+    def test_start_disables_memories_only_for_codex_when_requested(self):
+        default = dict(self.plan("start", dry_run=True))
+        scoped = self.plan("start", no_codex_memory=True, dry_run=True)
+        for name, command in scoped:
+            with self.subTest(pane=name):
+                if name.endswith(" (codex)"):
+                    actual = shlex.split(command)
+                    i = actual.index("--disable")
+                    self.assertEqual(actual[i:i + 2], ["--disable", "memories"])
+                    self.assertEqual(actual[:i] + actual[i + 2:], shlex.split(default[name]))
+                else:
+                    self.assertEqual(command, default[name])
 
     def test_start_targets_agy_for_focus_without_reordering_panes(self):
         run = self.patch(workspace.subprocess, "run")

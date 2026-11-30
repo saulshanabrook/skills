@@ -94,7 +94,7 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
 
 ## Your first workstream
 
-1. **Create the thread and launch your panes.** From your project directory, run one command (omit `--host` to launch all installed hosts from `codex`, `claude`, and `agy`; pass `--host` to pick a subset, `--layout tabs` for tabs, or `--dry-run` to preview without creating the thread):
+1. **Create the thread and launch your panes.** From your project directory, run one command (omit `--host` to launch all installed hosts from `codex`, `claude`, and `agy`; pass `--host` to pick a subset, `--layout tabs` for tabs, `--no-codex-memory` to disable Codex's saved memories for isolated/benchmark runs, or `--dry-run` to preview without creating the thread):
 
    ```sh
    workstream start 'My task thread'

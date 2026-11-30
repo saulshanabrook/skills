@@ -265,6 +265,8 @@ def launch_plan(args):
                 command.append("resume")
             command.extend(["--sandbox", "danger-full-access", "--ask-for-approval", "never"])
             command.extend(["--config", 'model_reasoning_effort="medium"'])
+            if args.no_codex_memory:
+                command.extend(["--disable", "memories"])
         else:
             command.extend(["--dangerously-skip-permissions", "--effort", "medium"])
             if host == "claude":
@@ -899,12 +901,16 @@ def main():
     parser.add_argument("--cwd", action="append", default=[], metavar="HOST=DIR", help="Override this host's launch directory")
     parser.add_argument("--layout", choices=("split", "tabs"), help="Arrange the iTerm2 window (defaults to split panes)")
     parser.add_argument("--task", help="Send a task to agy in the Inbox on start")
+    parser.add_argument("--no-codex-memory", action="store_true",
+                        help="Disable the memories feature for Codex processes launched by start")
     parser.add_argument("--dry-run", action="store_true", help="Preview thread creation and commands without launching")
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
     args = parser.parse_args()
     try:
         if args.task is not None and args.action != "start":
             parser.error("--task applies only to start")
+        if args.no_codex_memory and args.action != "start":
+            parser.error("--no-codex-memory applies only to start")
         if args.item and args.action not in ("status", "decisions"):
             parser.error("An item applies only to status")
         if args.action == "list":
