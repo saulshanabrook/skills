@@ -1,15 +1,17 @@
 """Read-only flow, follow-through and native session observations."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import re
 from statistics import median
 
+from handoffs import message_owner, native_owner, project_handoffs, registered_by_session
+from startup_health import startup_findings
 import team
 from session_live import is_session_live
-from workstream_model import COMPLETED_STAGES
+from workstream_model import COMPLETED_STAGES, OPERATIONAL_CARDS, QUESTION_STATES, UNKNOWN_QUESTION_STATE
 
 
 # A refresh reads a bounded tail rather than replaying arbitrary-size native logs.
@@ -129,12 +131,52 @@ def asks_without_reply(messages):
     return [ask for ask in asks if (ask["source"], ask["host"]) not in replies]
 
 
+def codex_top_level(row, session):
+    """Rollout events inherit their session identity from the native header."""
+    if not isinstance(row, dict) or row.get("type") != "session_meta":
+        return False
+    meta = row.get("payload")
+    return (isinstance(meta, dict) and meta.get("id") == session and
+            meta.get("source") in ("cli", "vscode", "exec") and meta.get("thread_source", "user") == "user")
+
+
+def codex_turn_event(kind, payload, session):
+    """Recognize work and completion on the registered session's root turn."""
+    if not isinstance(payload, dict) or payload.get("thread_id", session) != session:
+        return None
+    root = payload.get("root_turn_id")
+    if root is not None and root != payload.get("turn_id"):
+        return None
+    if kind in ("response_item", "turn_context"):
+        return "work"
+    if kind == "event_msg":
+        event = payload.get("type")
+        if event in ("task_complete", "task_started"):
+            return event
+        if event in ("turn_aborted", "user_message", "agent_message", "agent_reasoning",
+                     "item_started", "item_completed", "exec_command_begin", "exec_command_end"):
+            return "work"
+    return None
+
+
 def native_observations(path, host, session):
-    latest = activity = None
+    latest = activity = completion = None
+    last_work = None
+    active_turn = None
     usage = {}
     with path.open("rb") as stream:
         size = stream.seek(0, 2)
         offset = max(0, size - NATIVE_LOG_BYTES)
+        top_level = False
+        if host == "codex" and offset:
+            # A long rollout can put its only session identifier outside the observed tail.
+            stream.seek(0)
+            header = stream.readline(NATIVE_LOG_BYTES)
+            if header.endswith(b"\n"):
+                try:
+                    top_level = codex_top_level(json.loads(header), session)
+                except ValueError:
+                    pass
         stream.seek(offset)
         tail = stream.read(size - offset)
         if offset:
@@ -156,10 +198,25 @@ def native_observations(path, host, session):
             kind = row.get("type")
             payload = row.get("payload") or {}
             message = row.get("message") or {}
+            end_kind = None
+            working = False
             if host == "codex":
                 event = payload.get("type") if isinstance(payload, dict) else None
                 if kind == "event_msg" and event in ("task_started", "task_complete", "turn_aborted"):
                     activity = event
+                if kind == "session_meta":
+                    top_level = codex_top_level(row, session)
+                    completion = last_work = active_turn = None
+                if top_level and not row.get("isSidechain"):
+                    turn_event = codex_turn_event(kind, payload, session)
+                    if turn_event == "task_complete":
+                        if active_turn is None or active_turn == payload.get("turn_id"):
+                            end_kind = turn_event
+                            active_turn = None
+                    elif turn_event:
+                        working = True
+                        if turn_event == "task_started" or kind == "turn_context":
+                            active_turn = payload.get("turn_id")
                 totals = None
                 if kind == "event_msg" and event == "token_count":
                     info = payload.get("info") or {}
@@ -170,6 +227,11 @@ def native_observations(path, host, session):
                 if isinstance(totals, dict):
                     usage["cumulative"] = totals
             elif host == "claude" and row.get("sessionId") == session and not row.get("isSidechain"):
+                working = kind == "api-request" and row.get("querySource") == "repl_main_thread"
+                if row.get("isSidechain") is False:
+                    working = working or kind in ("user", "assistant", "progress")
+                    if kind == "system" and row.get("subtype") == "turn_duration":
+                        end_kind = "turn_duration"
                 if kind == "assistant" and isinstance(message, dict):
                     if message.get("stop_reason") == "tool_use":
                         activity = "assistant tool_use"
@@ -186,6 +248,16 @@ def native_observations(path, host, session):
                 if kind == "PLANNER_RESPONSE" and type(row.get("step_index")) is int:
                     usage[row["step_index"]] = row
 
+            if working:
+                completion = None
+                if when and (last_work is None or when > last_work):
+                    last_work = when
+            elif end_kind:
+                # Pair kind and time from the same record; later metadata cannot date a stop.
+                ended = stamp(row.get("timestamp"))
+                completion = ({"kind": end_kind, "at": ended.isoformat()}
+                              if ended and (last_work is None or ended >= last_work) else None)
+
     counts = {}
     for sample in usage.values():
         for field in TOKEN_FIELDS[host]:
@@ -195,7 +267,7 @@ def native_observations(path, host, session):
     complete = host == "codex" or not offset
     return {
         "latest_record": latest.isoformat() if latest else None,
-        "last_activity": activity, "log_tail_only": bool(offset),
+        "last_activity": activity, "completion": completion, "log_tail_only": bool(offset),
         "token_scope": ("native session" if complete else "observed tail") if counts else None,
         "tokens": counts or None,
         "metered_records": len(usage) if counts else None,
@@ -208,7 +280,9 @@ def runtime_and_usage(thread):
         try:
             registration = json.loads(path.read_text())
             host, session = registration["host"], registration["session"]
-            if host not in team.HOSTS or not isinstance(session, str):
+            if (host not in team.HOSTS or host != path.parent.parent.name or session != path.parent.name or
+                    registration.get("thread", thread["thread_id"]) != thread["thread_id"] or
+                    native_owner(host, session) is None):
                 continue
         except (OSError, ValueError, TypeError, KeyError):
             continue
@@ -242,13 +316,73 @@ def runtime_and_usage(thread):
     return sessions
 
 
+def topic_refs(message, question=None):
+    headers = team.record_headers(message.get("body") or "")[0]
+    if question:
+        context = team.record_headers(question.get("context") or "")[0]
+        if "topic" in context:
+            headers = context
+    return {f"{message['id']}/{ref.upper()}" if team.LOCAL_TOPIC.fullmatch(ref) else ref
+            for ref in headers.get("topic", ())}
+
+
+def handoff_findings(messages, sessions, now):
+    """Compare open Inbox acceptances with witnessed completions from their current owners."""
+    registered = {native_owner(row["host"], row["session"]): row for row in sessions}
+    owners = registered_by_session(registered)
+    handoffs = project_handoffs(messages, registered_sessions=owners)
+    by_id = {message["id"]: message for message in messages}
+    positions = {mid: index for index, mid in enumerate(by_id)}
+    questions = defaultdict(list)
+    for message in messages:
+        for question in message.get("questions") or ():
+            if (question.get("kind") in OPERATIONAL_CARDS or question["key"].startswith("a-") or
+                    not QUESTION_STATES.get(question["state"], UNKNOWN_QUESTION_STATE)[2]):
+                continue
+            owner = message_owner(message, owners)
+            if owner in registered:
+                questions[owner].append((message["id"], message.get("reply_to"), topic_refs(message, question)))
+    findings = []
+    open_count = comparable = 0
+    for key, handoff in handoffs.items():
+        if handoff.state != "open":
+            continue
+        open_count += 1
+        row = registered.get(handoff.owner)
+        if not row or row["presence"] != "live" or not row["delivery_enabled"]:
+            continue
+        completion = (row["native"] or {}).get("completion")
+        source = by_id[handoff.obligation_source]
+        start = stamp(source.get("created_at"))
+        end = stamp(completion["at"]) if completion else None
+        if not start or not end or end > now:
+            continue
+        comparable += 1
+        if start < end:
+            scope = topic_refs(source) or topic_refs(by_id[handoff.acceptance_source])
+            origins = (handoff.obligation_source, handoff.acceptance_source)
+            if any(not scope.isdisjoint(topics) if scope and topics else
+                   mid in origins or reply in origins or positions[mid] >= positions[source["id"]]
+                   for mid, reply, topics in questions[handoff.owner]):
+                continue
+            findings.append({"type": "stopped_owing", "handoff": key,
+                             "host": handoff.owner.host, "session": handoff.owner.session,
+                             "source": handoff.obligation_source, "obligation_at": start.isoformat(),
+                             "completion": completion})
+    return findings, {"recorded_acceptances": len(handoffs), "open_recorded_acceptances": open_count,
+                      "comparable_open_acceptances": comparable, "observed_stopped_owing": len(findings)}
+
+
 def health_snapshot(thread, now=None):
     now = now or datetime.now(timezone.utc)
     entries = team.decision_entries(thread)
     flow, governance = flow_and_outcomes(thread, entries, now)
     governance.extend(asks_without_reply(thread["messages"]))
+    sessions = runtime_and_usage(thread)
+    stopped, coverage = handoff_findings(thread["messages"], sessions, now)
     return {"version": 1, "thread_id": thread["thread_id"], "as_of": now.isoformat(),
-            "flow": flow, "follow_through": governance, "sessions": runtime_and_usage(thread)}
+            "flow": flow, "follow_through": governance, "sessions": sessions,
+            "coordination": startup_findings(thread, now) + stopped, "handoff_coverage": coverage}
 
 
 def age(seconds):
@@ -318,5 +452,29 @@ def health_sections(snapshot):
             runtime.append("  Delivery batch awaiting acknowledgment")
         elif row.get("project_cursor_bytes_behind"):
             runtime.append(f"  Project journal cursor {row['project_cursor_bytes_behind']:,} bytes behind")
-    return [("Follow-through", governance), ("Flow", flow_lines), ("Runtime", runtime or ["No registered sessions."]),
+    if not sessions:
+        runtime.append("No registered sessions.")
+    for finding in snapshot["coordination"]:
+        kind = finding["type"]
+        if kind == "stopped_owing":
+            end = finding["completion"]
+            runtime.append(f"{finding['host']}/{finding['session'][:8]} · stopped owing {finding['handoff']}"
+                           f"\n  {end['kind']} at {end['at']} · source {finding['source']}")
+        elif kind == "launch_failed":
+            failure = finding["evidence"]["dispatch_failure"]
+            result = (f"osascript exit {failure['returncode']}" if "returncode" in failure else
+                      f"process error {failure['errno']}" if failure.get("errno") is not None else "process error")
+            runtime.append(f"{finding['host']} · launcher reported a failure · {age(finding['elapsed_seconds'])} since launch"
+                           f"\n  Attempt {finding['attempt_id']} · {result}")
+        else:
+            status = "not yet registered" if kind == "not_started" else "registered, no hello"
+            runtime.append(f"{finding['host']} · {status} · {age(finding['elapsed_seconds'])} since launch"
+                           f"\n  Attempt {finding['attempt_id']}")
+    coverage = snapshot["handoff_coverage"]
+    runtime.append(f"Observed stopped owing for {coverage['observed_stopped_owing']} of "
+                   f"{coverage['open_recorded_acceptances']} open recorded handoffs "
+                   f"({coverage['recorded_acceptances']} acceptances total).")
+    runtime.append(f"{coverage['comparable_open_acceptances']} open handoffs have a dated obligation and "
+                   "a witnessed completion for a live, unpaused owner. Unmarked obligations are unknown.")
+    return [("Follow-through", governance), ("Flow", flow_lines), ("Runtime", runtime),
             ("Usage", usage)]

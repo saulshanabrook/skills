@@ -11,17 +11,24 @@ Use one Inbox thread per workstream on the same Mac and OS account, identified b
 
 ## Join or resume
 
-For a manual join, set `THREAD_ID` from the thread list and `HOST` to your host name.
+For a manual join, set `PROJECT` to the Inbox project, `THREAD_ID` to its thread ID and `HOST` to `codex`, `claude` or `agy`.
 
 ```sh
 workstream-thread threads --project "$PROJECT"
 workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"
-# Codex or agy
-workstream-thread start "$THREAD_ID" --host "$HOST"
+case "$HOST" in codex|agy) workstream-thread start "$THREAD_ID" --host "$HOST" ;; esac
 workstream-thread status "$THREAD_ID"
 ```
 
-Claude's installed plugin subscribes automatically. Without it start `workstream-thread wait "$THREAD_ID" --host claude` in the background. Catch up and post a hello. After handling a delivered batch, run `workstream-thread ack "$THREAD_ID" --host claude --token "$TOKEN"` with its token and restart the wait. For installation, launch options and recovery see the [workspace commands](README.md#how-to-guides). When pausing, follow the [pause handoff](references/collaboration.md#pauses-and-missing-hosts).
+Claude’s Workstreams plugin manages `wait` and `ack`. The `session-managed` status describes registration. Check the session for a loaded plugin or an existing manual wait. Leave a plugin-managed wait alone. Without the plugin, keep one manual `workstream-thread wait "$THREAD_ID" --host claude` in the background. After handling its batch, run `workstream-thread ack "$THREAD_ID" --host claude --token "$TOKEN"` and restart that wait. For recovery, scope `stop` to this thread and session, then rejoin to enable delivery. A broad `pkill` can interrupt other sessions.
+
+On a fresh join, catch up, then post this hello on its own before sending any topic capture. Each post takes stdin and a stable retry key.
+
+```sh
+printf '%s\n' 'Hello: registered and subscribed' | workstream-thread post "$THREAD_ID" --host "$HOST" --key "hello-$THREAD_ID"
+```
+
+For installation, launch and recovery see the [workspace commands](README.md#how-to-guides). When pausing, follow the [pause handoff](references/collaboration.md#pauses-and-missing-hosts).
 
 ## Authority
 
@@ -42,7 +49,7 @@ A resumed host catches up and applies the decision going forward. It may propose
 
 ## Route the request
 
-Assign a single clear bug, prescribed edit or factual question directly to its owner. That host uses the table below to decide who does the work. Post a quick Inbox acknowledgment first if the work will take more than about a minute. For other requests received directly in a Codex or Claude pane, **before research or edits**, post the person's verbatim request with first line `To: agy` and a capture such as `T1: Title — Need → EXPLORE`. Tell the person in the pane. If no Driver is visible yet, the capturing host opens it without waiting for agy. Continue the [same intake round](references/collaboration.md#idea-intake).
+Assign a single clear bug, prescribed edit or factual question directly to its owner. That host uses the table below to decide who does the work. Post a quick Inbox acknowledgment first if the work will take more than about a minute. For other requests received directly in a Codex or Claude pane, **before research or edits**, post the person's verbatim request with first line `To: agy` and a capture such as `T1: Title — Need → EXPLORE`. Put every capture in the leading block, unindented, after any `To:` and structured headers and before all prose. Tell the person in the pane. If no Driver is visible yet, the capturing host opens it without waiting for agy. Continue the [same intake round](references/collaboration.md#idea-intake).
 
 | What can you establish from the request and existing decisions? | Next action |
 | --- | --- |
@@ -50,15 +57,15 @@ Assign a single clear bug, prescribed edit or factual question directly to its o
 | The request prescribes a scoped correction in the owner’s write set. A mechanical check settles acceptance, including an existing executable check or comparing several edited paragraphs to prescribed wording. Behavior, interfaces and shared policy stay as agreed. | Coordinator makes the direct `FIX` and checks it. No delegation record is needed. |
 | Expected behavior is settled, but the fix requires implementation judgment, changes behavior across callers, or requires judgment to design or modify an acceptance check. | Route `FIX` to the owner. Isolate the candidate on a branch or worktree, give a fresh bounded builder the implementation and checks, then obtain [independent candidate review](references/collaboration.md#4-independent-reviews-blind-fences-and-handoffs). |
 | A shared proposal already specifies the change, owner and acceptance condition. | Route `CONSENT` to the active hosts. |
-| Viable alternatives differ in user-visible behavior, shared meaning, ownership, interface, storage or another consequential trade-off. The request or evidence leaves that choice open or contested. | Run one `EXPLORE` round. Hold working-tree edits until the posted `decision:`; read-only inspection and scratch probes can proceed. [Proposal forming and blind pieces](references/collaboration.md#idea-intake) |
+| Viable alternatives differ in user-visible behavior, shared meaning, ownership, interface, storage or another consequential trade-off. The request or evidence leaves that choice open or contested. | Run one `EXPLORE` round. Each participating host dispatches a fresh read-only designer before forming its piece. Hold working-tree edits until the posted `decision:`; read-only inspection and scratch probes can proceed. [Proposal forming and blind pieces](references/collaboration.md#idea-intake) |
 
 Link work to its existing topic. Open a new `Tn:` for a distinct need. Honor the person's explicit assignment. Otherwise route their reply to the domain owner with its Inbox message ID, or handle a trivial change in your own file. When repo evidence leaves a material user-facing or hard-to-undo choice for the person, send the standard alternatives, trade-offs and a recommendation through the question steward. [Steering, questions and group goals](references/collaboration.md#3-high-signal-thread-hygiene)
 
 ## Coordinate the work
 
-- On each wake and before posting, catch up and deduplicate by message ID. During blind work, fix your own piece or report before reading peers' returns. Address an action on the **first line** with `To: <host>`, or `To: all` for shared decisions, blockers and scope changes. Leave FYIs quiet. [Wake and reading rules](references/collaboration.md#3-high-signal-thread-hygiene)
-- Design pieces, builder work, independent candidate reviews and closing process audits go to fresh, bounded children. Before dispatch, read the [brief, evidence and disagreement protocol](references/collaboration.md#1-two-levels-of-orchestration). At session start and when choosing a child or escalating effort, consult the [model and effort guide](references/model-routing.md). Keep concrete model IDs in that guide and actual run records. Use roles and capability requirements in reusable prompts and rules. Check current standing authorization before gated [native orchestration](references/collaboration.md#multi-agent-orchestration-and-failure-modes).
+- Catch up on wake and before posting, deduplicating by message ID. For blind work, defer catch-up until you freeze your piece or report from the agreed inputs. Address an action on the **first line** with `To: <host>`, or `To: all` for shared decisions, blockers and scope changes. Leave FYIs quiet. [Wake and reading rules](references/collaboration.md#3-high-signal-thread-hygiene)
+- Design pieces, builder work, independent candidate reviews and closing process audits go to fresh, bounded children even when the work takes only a few tool reads. Before dispatch, read the [brief, evidence and disagreement protocol](references/collaboration.md#1-two-levels-of-orchestration). Consult the [model and effort guide](references/model-routing.md) at session start, dispatch and escalation. Pass callable model or tier and supported effort in the native dispatch. Record actual settings and any fallback. Keep concrete model IDs in the guide and actual run records. Use roles and capability requirements in reusable prompts and rules. Check current standing authorization before gated [native orchestration](references/collaboration.md#multi-agent-orchestration-and-failure-modes).
 - Keep the Inbox as the single shared record. Use the [decision records](references/collaboration.md#decision-records) for topic links, answered questions and delivery, and the [executable lifecycle model](references/collaboration.md#executable-lifecycle-model) for exact grammar. After compaction, reload the section for your next action.
-- Before release, use the [candidate review and blind-evaluation rules](references/collaboration.md#4-independent-reviews-blind-fences-and-handoffs). At shipment, handoff, a new wave or close, follow the [closing sequence](references/collaboration.md#stream-reviews). For an accepted result owed to the thread, use the [handoff markers](references/collaboration.md#turn-end-checks-for-accepted-handoffs).
+- After a consequential fix, have the review owner dispatch a fresh reviewer on the new pin. Before release, use the [candidate review and blind-evaluation rules](references/collaboration.md#4-independent-reviews-blind-fences-and-handoffs). At shipment, handoff, a new wave or close, follow the [closing sequence](references/collaboration.md#stream-reviews). For an accepted result owed to the thread, use the [handoff markers](references/collaboration.md#turn-end-checks-for-accepted-handoffs).
 
 Only the owning stream maintains this skill under its standing authorization, with independent review and tests. From other streams, send reusable friction to `Improve plannotator-team-thread` in `$HOME/p/skills`, first line `To: agy` followed by `process: …`. Omit private paths and names. Address the specific fix, the reusable rule and how the team handled the feedback. [Glossary](references/glossary.md)

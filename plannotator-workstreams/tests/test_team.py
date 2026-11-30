@@ -488,13 +488,74 @@ class SharedThreadTest(unittest.TestCase):
         self.assertEqual(team.notices([record], session, "agy"), ("", None))
         self.assertEqual(team.notices([record], self.ids["claude"], "claude")[1], "msg_anon")
 
-    def test_cli_fallback_keeps_address_on_first_line(self):
-        body = "To: Claude Code\n\nPlease review."
-        with patch.object(sys, "stdin", io.StringIO(body)), patch.object(subprocess, "run") as send:
-            self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "addressed")
-        payload = json.loads(send.call_args.kwargs["input"])
-        self.assertEqual(payload["body"], "To: Claude Code\n**agy:**\n\nPlease review.")
-        self.assertEqual(payload["idempotency_key"], f"team/{self.ids['agy']}/addressed")
+    def test_post_preserves_routing_headers_and_receipt(self):
+        session = self.ids["agy"]
+        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread,
+                              "cursor": 123, "new_thread": False}, indent=2)
+        for body, expected in [
+            ("To: Claude Code\n\nPlease review.", "To: Claude Code\n**agy:**\n\nPlease review."),
+            ("To: codex\n\n**agy:**\nTopic: msg_topic/T1\nReview.",
+             "To: codex\n**agy:**\nTopic: msg_topic/T1\nReview."),
+            ("**agy:**\n\nTo: all\nTopic: msg_topic/T1\nReview.", "To: all\n**agy:**\nTopic: msg_topic/T1\nReview."),
+            ("**claude:**\nTo: all\nReview.", "**agy:** **claude:**\nTo: all\nReview."),
+            ("To: codex", "To: codex\n**agy:**"),
+            ("**AGY:** Hello: registered and subscribed", "**agy:** Hello: registered and subscribed"),
+            ("To: all\n**claude:** quoted attribution", "To: all\n**agy:**\n**claude:** quoted attribution"),
+            ("Topic: msg_topic/T1\n**agy:** inner label", "**agy:** Topic: msg_topic/T1\n**agy:** inner label"),
+        ]:
+            with self.subTest(body=body), patch.object(sys, "stdin", io.StringIO(body)), patch.object(
+                    subprocess, "run", return_value=Mock(stdout=receipt)) as send:
+                output = self.cli("post", "--host", "agy", "--session", session, "--key", "addressed")
+                self.assertEqual(output, receipt)
+                self.assertEqual(json.loads(send.call_args.kwargs["input"]), {
+                    "project_path": str(Path.cwd().resolve()), "reply_to": self.thread, "body": expected,
+                    "idempotency_key": f"team/{session}/addressed",
+                })
+
+    def test_post_rejects_empty_labelled_body(self):
+        for body in ("**agy:**", "To: all\n**AGY:**", "**agy:**\nTo: all"):
+            with self.subTest(body=body), patch.object(sys, "stdin", io.StringIO(body)), patch.object(
+                    subprocess, "run") as send, self.assertRaisesRegex(ValueError, "message on stdin"):
+                self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "empty")
+            send.assert_not_called()
+
+    def test_post_requires_receipt_for_this_thread(self):
+        for result in ("", "[]", "{}", '{"message_id":"msg_sent","thread_id":"msg_other"}',
+                       '{"message_id":24,"thread_id":"msg_first"}',
+                       '{"message_id":"malformed","thread_id":"msg_first"}'):
+            with self.subTest(result=result), patch.object(sys, "stdin", io.StringIO("update")), patch.object(
+                    subprocess, "run", return_value=Mock(stdout=result)) as send, contextlib.redirect_stderr(
+                    io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
+                self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "update")
+            self.assertEqual(raised.exception.code, 1)
+            self.assertIn(self.thread, err.getvalue())
+            self.assertIn("same --key", err.getvalue())
+            send.assert_called_once()
+
+    def test_post_positional_body_explains_stdin(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
+            self.cli("post", "--host", "agy", "--key", "update", "wrong position")
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("stdin", err.getvalue())
+
+    def test_capture_after_hello_is_only_an_advisory(self):
+        capture = "T1: Review the change — Choose an approach → EXPLORE"
+        examples = f"Example:\n```md\n{capture}\n```\n> {capture}\n    {capture}\n- {capture}\n`{capture}`"
+        bodies = [
+            ("msg_hello", f"To: agy\n**codex:** Hello: registered and subscribed\n\n{capture}", "agent"),
+            ("msg_short", "Please review.\nT1: x → FIX", "agent"),
+            ("msg_indent", "Please review.\n  " + capture, "agent"),
+            ("msg_example", examples + "\n> T1: x → FIX\nT1: prose mentions → something else", "agent"),
+            ("msg_person", "Please take this on\n" + capture, "person"),
+            ("msg_direct", "To: agy\n**codex:**\n" + capture, "agent"),
+        ]
+        entries = team.decision_entries({"messages": [
+            {"id": mid, "body": body, "author": {"kind": kind}, "created_at": "2026-01-01"}
+            for mid, body, kind in bodies
+        ]})
+        self.assertEqual([entry.topic.key for entry in entries], ["msg_direct/T1"])
+        self.assertEqual([mid for mid, _ in entries.record_warnings], ["msg_hello", "msg_short", "msg_indent"])
+        self.assertIn("before", entries.record_warnings[0][1])
 
     def test_installed_plugin_discovers_only_joined_threads_for_this_session(self):
         session = self.ids["claude"]

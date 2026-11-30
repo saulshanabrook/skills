@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from textwrap import shorten
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from rich.console import Console
 from rich.table import Table
@@ -24,6 +24,7 @@ import workstream_model as model
 from native_session import launch_directory
 from session_live import is_session_live
 from host_status import host_status
+from startup_health import HELLO
 
 
 ITERM = '''
@@ -243,7 +244,7 @@ def orchestration_setting(path):
     return value
 
 
-def launch_plan(args):
+def launch_plan(args, *, launch=False):
     local_directory = Path.cwd()
     shell_pwd = Path(os.environ.get("PWD") or local_directory)
     if shell_pwd.is_absolute() and shell_pwd.resolve() == local_directory:
@@ -355,7 +356,8 @@ def launch_plan(args):
         if registration is None:
             project_arg = shlex.quote(str(project_path))
             prompt = (f"Use plannotator-workstreams to join Inbox thread {thread} in {project_arg}. "
-                      "Register this session, subscribe, and post a hello. "
+                      "Register this session, subscribe, then post a separate first message with the exact body "
+                      f"{HELLO!r} before triaging work. "
                       f"The Inbox thread name is {title}. Use that name for this session if supported.")
         elif not (team.roster_dir(thread) / host / sid / "enabled").exists():
             project_arg = shlex.quote(str(project_path))
@@ -371,7 +373,52 @@ def launch_plan(args):
                 command.append("--prompt-interactive")
             command.append(prompt)
         panes.append((name, f"cd -- {shlex.quote(str(directory))} && {shlex.join(command)}"))
+    if launch and panes and not args.dry_run:
+        launch_panes(args, thread, project_path, panes, planned)
     return panes
+
+
+def launch_panes(args, thread, project, panes, planned):
+    # OSC 1 supplies the pane name as literal text. Profiles decide how to display it.
+    # Pass the script through iTerm's command parser without a second round of quoting.
+    bootstrap = 'eval "$(printf %s "$1" | /usr/bin/base64 -D)"'
+    on_error = "rc=$?; printf '\\nAgent exited with code %s.\\n' \"$rc\"; exec /bin/zsh -il"
+    commands = []
+    intake_index = 0
+    for name, command in panes:
+        script = f"printf '\\033]1;%s\\007' {shlex.quote(name)} && {command} || {{ {on_error}; }}"
+        encoded = b64encode(script.encode()).decode()
+        commands.append(shlex.join(["/bin/zsh", "-lc", bootstrap, "workstream", encoded]))
+        if args.action == "start" and name.endswith(" (agy)"):
+            intake_index = len(commands)
+
+    roster = team.roster_dir(thread)
+    receipts = roster / "startup"
+    receipts.mkdir(mode=0o700, parents=True, exist_ok=True)
+    hosts = {host: {"cwd": str(directory), "resumed_session": sid,
+                    "expects_hello": registration is None,
+                    "prior_sessions": sorted(path.parent.name for path in (roster / host).glob("*/registration.json"))}
+             for _, directory, _, host, sid, registration in planned}
+    attempt = str(uuid4())
+    # Record the dispatch request. AppleScript may fail after opening only some panes.
+    path = receipts / f"{attempt}.json"
+    receipt = {
+        "attempt_id": attempt, "started_at": datetime.now(timezone.utc).isoformat(),
+        "project": str(project.resolve()), "hosts": hosts,
+    }
+    team.save(path, receipt)
+    try:
+        subprocess.run(["/usr/bin/osascript", "-e", ITERM, args.layout or "split",
+                        str(intake_index), *commands], check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        receipt["dispatch_failure"] = ({"returncode": exc.returncode} if isinstance(exc, subprocess.CalledProcessError)
+                                       else {"errno": exc.errno})
+        try:
+            team.save(path, receipt)
+        except OSError:
+            # The initial receipt remains available. Preserve the dispatch error.
+            pass
+        raise
 
 
 def registered_workstreams(project=None, *, include_resolved=True):
@@ -1094,25 +1141,10 @@ def main():
                                                    "Inbox notifications. Quit its terminal session when ready.",
                                                    soft_wrap=True)
             return
-        panes = launch_plan(args)
+        panes = launch_plan(args, launch=True)
         if args.dry_run:
             for name, command in panes:
                 print(f"{name}\n  {command}")
-        elif panes:
-            # OSC 1 supplies the pane name as literal text. Profiles decide how to display it.
-            # Pass the script through iTerm's command parser without a second round of quoting.
-            bootstrap = 'eval "$(printf %s "$1" | /usr/bin/base64 -D)"'
-            on_error = "rc=$?; printf '\\nAgent exited with code %s.\\n' \"$rc\"; exec /bin/zsh -il"
-            commands = []
-            intake_index = 0
-            for name, command in panes:
-                script = f"printf '\\033]1;%s\\007' {shlex.quote(name)} && {command} || {{ {on_error}; }}"
-                encoded = b64encode(script.encode()).decode()
-                commands.append(shlex.join(["/bin/zsh", "-lc", bootstrap, "workstream", encoded]))
-                if args.action == "start" and name.endswith(" (agy)"):
-                    intake_index = len(commands)
-            subprocess.run(["/usr/bin/osascript", "-e", ITERM, args.layout or "split",
-                            str(intake_index), *commands], check=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"{exc}\n")
 

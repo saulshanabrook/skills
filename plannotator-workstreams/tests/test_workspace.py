@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -137,13 +138,91 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(launch[3:5], ["tabs", "2"])
         self.assertEqual(len(launch[5:]), 3)
 
+    def test_real_launch_records_the_attempt_even_if_iterm_fails(self):
+        prior = self.register("claude", self.root)
+        receipts = workspace.team.roster_dir(self.thread) / "startup"
+        directory = self.root / "agy project"
+        directory.mkdir()
+        failures = iter((subprocess.CalledProcessError(1, ["/usr/bin/osascript"]),
+                         PermissionError(13, "iTerm dispatch denied")))
+
+        def fail(command, *, check):
+            self.assertEqual(command[0], "/usr/bin/osascript")
+            self.assertTrue(check)
+            unmarked = [path for path in receipts.glob("*.json")
+                        if "dispatch_failure" not in json.loads(path.read_text())]
+            self.assertEqual(len(unmarked), 1)
+            raise next(failures)
+
+        run = self.patch(workspace.subprocess, "run", side_effect=fail)
+        with patch.object(sys, "argv", ["workspace", "start", self.thread, "--project", str(self.root),
+                                       "--host", "agy", "--host", "claude", "--cwd", f"agy={directory}",
+                                       "--cwd", f"claude={self.root}"]):
+            for _ in range(2):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                    workspace.main()
+                self.assertEqual(result.exception.code, 1)
+        self.assertEqual(run.call_count, 2)
+        paths = sorted(receipts.glob("*.json"))
+        self.assertEqual(len(paths), 2)
+        outcomes = []
+        for path in paths:
+            receipt = json.loads(path.read_text())
+            outcomes.append(receipt["dispatch_failure"])
+            self.assertEqual(receipt["attempt_id"], path.stem)
+            self.assertEqual(UUID(path.stem).version, 4)
+            self.assertEqual(datetime.fromisoformat(receipt["started_at"]).tzinfo, timezone.utc)
+            self.assertEqual(receipt["project"], str(self.root))
+            self.assertEqual(receipt["hosts"], {
+                "agy": {"cwd": str(directory), "resumed_session": None, "expects_hello": True,
+                        "prior_sessions": []},
+                "claude": {"cwd": str(self.root), "resumed_session": None, "expects_hello": True,
+                           "prior_sessions": [prior]},
+            })
+        self.assertCountEqual(outcomes, [{"returncode": 1}, {"errno": 13}])
+
+    def test_dispatch_error_survives_failure_to_update_the_attempt_receipt(self):
+        self.patch(workspace.subprocess, "run", side_effect=OSError("iTerm dispatch failed"))
+        original_save = workspace.team.save
+
+        def save(path, record):
+            if "dispatch_failure" in record:
+                raise OSError("receipt update failed")
+            original_save(path, record)
+
+        write = self.patch(workspace.team, "save", side_effect=save)
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["workspace", "start", self.thread, "--project", str(self.root),
+                                       "--host", "agy"]), contextlib.redirect_stderr(output), self.assertRaises(SystemExit):
+            workspace.main()
+        self.assertEqual(write.call_count, 2)
+        self.assertEqual(output.getvalue(), "iTerm dispatch failed\n")
+        path, = (workspace.team.roster_dir(self.thread) / "startup").glob("*.json")
+        self.assertNotIn("dispatch_failure", json.loads(path.read_text()))
+
+    def test_dry_run_previews_hello_without_dispatching_or_recording_attempt(self):
+        run = self.patch(workspace.subprocess, "run")
+        create = self.patch(workspace, "create_thread")
+        with patch.object(sys, "argv", ["workspace", "start", "New plan", "--project", str(self.root),
+                                       "--host", "agy", "--dry-run"]), contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace.main()
+        self.assertIn("Would create Inbox thread 'New plan'", output.getvalue())
+        self.assertIn("Hello: registered and subscribed", output.getvalue())
+        self.assertFalse(workspace.team.workstreams_state_dir().exists())
+        run.assert_not_called()
+        create.assert_not_called()
+
     def test_resume_leaves_focus_to_iterm_even_when_opening_agy(self):
-        self.register("agy", self.root)
+        sid = self.register("agy", self.root)
         run = self.patch(workspace.subprocess, "run")
         with patch.object(sys, "argv",
                           ["workspace", "resume", self.title, "--project", str(self.root)]):
             workspace.main()
         self.assertEqual(run.call_args.args[0][3:5], ["split", "0"])
+        receipt, = (workspace.team.roster_dir(self.thread) / "startup").glob("*.json")
+        expected = json.loads(receipt.read_text())["hosts"]["agy"]
+        self.assertEqual(expected["resumed_session"], sid)
+        self.assertFalse(expected["expects_hello"])
 
     def test_exact_resume_by_name_and_per_host_directory(self):
         first_dir = self.root / "one host's checkout"
@@ -193,6 +272,7 @@ class WorkspaceTest(unittest.TestCase):
             if host == "claude":
                 self.assertEqual(args[args.index("--model") + 1], "sonnet")
             self.assertIn(f"join Inbox thread {self.thread} in {shlex.quote(str(alias))}", args[-1])
+            self.assertIn("'Hello: registered and subscribed' before triaging work", args[-1])
         self.assertIn("--prompt-interactive", shlex.split(plan[2][1]))
 
     def test_start_reopens_unregistered_native_sessions_and_asks_them_to_join(self):

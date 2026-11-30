@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 import fcntl
 import hashlib
 from http.client import HTTPConnection, HTTPException
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -209,11 +210,12 @@ DECISION_LINE = re.compile(
 )
 MESSAGE_OR_TOPIC = re.compile(r"msg_[A-Za-z0-9]+(?:/T[1-9][0-9]*)?")
 ANSWER_REFERENCE = re.compile(r"msg_[A-Za-z0-9]+(?:/q-[A-Za-z0-9_-]+)?")
+CAPTURE_END = rf"[ \t]+(?:→|⇒|->|=>)[ \t]+({'|'.join(model.CAPTURE_CLASSES)})[ \t]*"
 CAPTURE_LINE = re.compile(
-    r"(T[1-9][0-9]*):[ \t]+(.+?)[ \t]+[—–-][ \t]+(.+?)[ \t]+(?:→|⇒|->|=>)[ \t]+"
-    rf"({'|'.join(model.CAPTURE_CLASSES)})[ \t]*",
-    re.IGNORECASE,
+    r"(T[1-9][0-9]*):[ \t]+(.+?)[ \t]+[—–-][ \t]+(.+?)" + CAPTURE_END, re.IGNORECASE,
 )
+# Up to three leading spaces are ordinary Markdown. Four begin an indented code example.
+CAPTURE_CANDIDATE = re.compile(r" {0,3}T[1-9][0-9]*:[ \t]+\S.*?" + CAPTURE_END, re.IGNORECASE)
 LOCAL_TOPIC = re.compile(r"T[1-9][0-9]*", re.IGNORECASE)
 CAPTURE_SLOT = re.compile(r"T[1-9][0-9]*:", re.IGNORECASE)
 CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
@@ -481,15 +483,19 @@ def decision_entries(thread):
                             unparsed[predecessor].discard(slot)
                             if not unparsed[predecessor]:
                                 del unparsed[predecessor]
-            for line in details.splitlines():
-                if not line.strip():
+            capture_lines = unfenced_lines(details)
+            for line in capture_lines:
+                if line is not None and not line.strip():
                     continue
-                match = CAPTURE_LINE.fullmatch(line)
+                match = CAPTURE_LINE.fullmatch(line or "")
                 if match is None:
-                    if slot_match := CAPTURE_SLOT.match(line):
+                    if slot_match := CAPTURE_SLOT.match(line or ""):
                         if CAPTURE_ARROW.search(line):
                             unparsed.setdefault(mid, set()).add(slot_match[0][:-1].upper())
                         continue
+                    if any(CAPTURE_CANDIDATE.fullmatch(candidate or "")
+                           for candidate in chain((line,), capture_lines)):
+                        warnings.append((mid, "Unparsed topic capture; put unindented Tn: Title — Need → CLASS before prose"))
                     break
                 slot, title, need, process = match.groups()
                 slot, process = slot.upper(), process.upper()
@@ -983,7 +989,8 @@ def deliver(host, session, batch):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    post_usage = "workstream-thread post THREAD --host HOST --key KEY < message.md"
+    p = argparse.ArgumentParser(description=__doc__, epilog=f"Post a body from stdin: {post_usage}")
     p.add_argument("action", choices=["join", "subscriptions", "post", "threads", "history", "decisions", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log", "handoff-dispatch", "handoff-complete"])
     p.add_argument("thread", nargs="?")
     p.add_argument("--after", help="Exclusive Inbox message ID or numeric cursor")
@@ -1003,7 +1010,10 @@ def main():
     p.add_argument("--summary", help="Result promised by the delegated handoff")
     p.add_argument("--await-join", action="store_true")
     p.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
-    a = p.parse_args()
+    a, extra = p.parse_known_args()
+    if extra:
+        hint = f" (post reads its body from stdin: {post_usage})" if a.action == "post" else ""
+        p.error(f"unrecognized arguments: {' '.join(extra)}{hint}")
     if a.action == "decisions":
         if not a.thread or any(value is not None and value is not False for key, value in vars(a).items()
                                if key not in {"action", "thread", "project"}):
@@ -1092,18 +1102,33 @@ def main():
         print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
     elif a.action == "post":
         reg = json.loads((member / "registration.json").read_text())
-        body = sys.stdin.read().strip()
-        if not body or not a.key:
-            raise ValueError("Provide a message on stdin and a stable --key")
+        source = sys.stdin.read().strip()
+        label = f"**{host}:**"
+        own_label = re.compile(rf"^[\r\n]*{re.escape(label)}(?:[ \t]+|\r?\n|$)", re.IGNORECASE)
+        body = own_label.sub("", source, count=1).lstrip("\r\n")
+        prefix = f"{label} "
         if ADDRESS_LINE.match(body):
-            header, newline, content = body.partition("\n")
-            body = f"{header}\n**{host}:**{newline}{content}"
-        else:
-            body = f"**{host}:** {body}"
+            header, newline, body = body.partition("\n")
+            prefix = f"{header}\n{label}{newline}"
+            body = own_label.sub("", body, count=1)
+        if not a.key or (not body.strip() and not ADDRESS_LINE.fullmatch(source)):
+            raise ValueError("Provide a message on stdin and a stable --key")
+        body = prefix + body
         payload = {"project_path": reg["project"], "reply_to": a.thread,
                    "body": body, "idempotency_key": f"team/{session}/{a.key}"}
-        subprocess.run(["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
-                       input=json.dumps(payload), text=True, check=True, cwd=reg["project"])
+        sent = subprocess.run(["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
+                              input=json.dumps(payload), text=True, check=True, cwd=reg["project"],
+                              stdout=subprocess.PIPE)
+        try:
+            receipt = json.loads(sent.stdout)
+        except json.JSONDecodeError:
+            receipt = None
+        if (not isinstance(receipt, dict) or receipt.get("thread_id") != a.thread
+                or not isinstance(receipt.get("message_id"), str)
+                or not THREAD_ID.fullmatch(receipt["message_id"])):
+            p.exit(1, f"Unconfirmed post to {a.thread} in {reg['project']}. "
+                   "Check thread history before retrying with the same --key.\n")
+        sys.stdout.write(sent.stdout)
     elif a.action == "stop":
         (member / "enabled").unlink(missing_ok=True)
     elif a.action == "ack":
