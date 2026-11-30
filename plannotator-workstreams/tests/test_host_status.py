@@ -60,5 +60,8 @@ class HostStatusTests(unittest.TestCase):
                  patch("host_status.is_session_live", return_value=True):
                 self.assertIn("codex live, 5m ago · last topic #1",
                               host_status(thread, now, entries=list(reversed(decision_entries(thread)))))
+                thread["messages"].append(post("msg_dangling", "codex", "Topic: msg_missing/T1\n\nNew work", 26))
+                self.assertNotIn("last topic", host_status(thread, now, entries=decision_entries(thread)))
+                thread["messages"].pop()
                 thread["messages"].append(post("msg_ship", "claude", "Implements: msg_two/T1\nShipped: Done", 26))
                 self.assertNotIn("last topic", host_status(thread, now, entries=decision_entries(thread)))

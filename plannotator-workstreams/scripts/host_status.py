@@ -53,9 +53,13 @@ def host_status(thread, now=None, *, entries=()):
             continue
         if session not in newest or newest[session] <= stamp:
             newest[session] = stamp
-        if rows := topic_rows.get(message.get("id")):
-            if session not in newest_topic or newest_topic[session][0] <= stamp:
-                newest_topic[session] = (stamp, rows)
+        if session not in newest_topic or newest_topic[session][0] <= stamp:
+            rows = topic_rows.get(message.get("id"))
+            if rows is None:
+                headers, *_ = team.record_headers(message.get("body") or "")
+                if not set(headers).intersection(("topic", "implements", "resolves")):
+                    continue
+            newest_topic[session] = (stamp, rows or set())
 
     counts = Counter(host for host, _, _, _ in registrations)
     parts = []

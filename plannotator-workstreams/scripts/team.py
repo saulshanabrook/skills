@@ -371,7 +371,7 @@ def record_headers(body):
 
 
 def unfenced_lines(body):
-    """Yield top-level text, keeping fence boundaries as paragraph breaks."""
+    """Yield unfenced text and signal fence boundaries with None."""
     fence = None
     for line in body.splitlines():
         if marker := re.match(r"^ {0,3}([`]{3,}|~{3,})(.*)$", line):
@@ -450,6 +450,7 @@ def decision_entries(thread):
     unlinked = []
     warnings = []
     applied_answers = {}
+    unlinked_deliveries = {}
     aim = None
     by_id = {message["id"]: message for message in thread["messages"]}
     message_order = {mid: index for index, mid in enumerate(by_id)}
@@ -608,7 +609,8 @@ def decision_entries(thread):
                     if key in decisions:
                         withdrawals[key] = (message, withdrawal[1])
             delivery = None
-            for target in dict.fromkeys(headers.get("implements", ())):
+            implementation_targets = tuple(dict.fromkeys(headers.get("implements", ())))
+            for target in implementation_targets:
                 topic = topics.get(target)
                 if target in decisions or (topic and topic.process == "FIX" and not topic.revision and not topic.closure):
                     if delivery is None:
@@ -665,7 +667,16 @@ def decision_entries(thread):
                 line is not None and (SHIPPED_SUMMARY.match(line) or PARTIAL_SUMMARY.match(line))
                 for line in unfenced_lines(details)
             ):
-                warnings.append((mid, "Unlinked delivery report; add Implements"))
+                unlinked_deliveries[mid] = "Unlinked delivery report; add Implements"
+            if delivery and (delivery.attested or delivery.partial) and delivery.reference:
+                repaired = set(implementation_targets)
+                for line in unfenced_lines(details):
+                    if line and line.lower().startswith("sources:"):
+                        refs = [ref.strip().strip("`") for ref in line.partition(":")[2].split(",")]
+                        if all(MESSAGE_OR_TOPIC.fullmatch(ref) for ref in refs):
+                            repaired.update(refs)
+                for source in repaired:
+                    unlinked_deliveries.pop(source, None)
 
         for topic in scoped:
             topic.activity = max(topic.activity, date)
@@ -751,7 +762,7 @@ def decision_entries(thread):
             ))
         elif entry.message_id not in absorbed:
             entries.append(decisions[entry.message_id])
-    return DecisionEntries(entries, unparsed, unlinked, warnings, aim)
+    return DecisionEntries(entries, unparsed, unlinked, (*warnings, *unlinked_deliveries.items()), aim)
 
 
 def render_decisions(thread, entries):

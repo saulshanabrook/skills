@@ -392,6 +392,14 @@ class SharedThreadTest(unittest.TestCase):
         current, = entries
         self.assertEqual(current.topic.revision, "msg_new")
         self.assertFalse(current.deliveries)
+        thread["messages"] += [
+            post("msg_reported", "Implements: msg_new\n\nNo attestation\nSources: msg_partial"),
+            post("msg_fixed", "Implements: msg_new\nShipped: New choice\n"
+                 "Ref: 123abcd\nReach: main\n\nSources: msg_partial"),
+        ]
+        corrected = team.decision_entries(thread)
+        self.assertEqual(corrected.record_warnings, ())
+        self.assertEqual(corrected[0].status, "Shipped")
 
     def test_topic_lifecycle_keeps_identity_and_uses_current_decision_revision(self):
         fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
