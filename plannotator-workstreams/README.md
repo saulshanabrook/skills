@@ -55,25 +55,42 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
 
 ## How-to guides
 
-- **Customize launch options & recover missed hosts:** Omit `--task` to type your first task into `agy` or the Inbox thread; re-running `workstream start` launches only missing hosts (useful if a folder-trust prompt exited). Useful `workstream start` flags: `--host codex --host claude` (subset of hosts), `--layout tabs`, `--session HOST=UUID` (reopens a saved native session), `--project DIR` (override auto-detected main repo from a linked worktree), `--no-codex-memory` (disable Codex saved memories for isolated/benchmark runs), and `--dry-run` (preview commands without creating the thread).
-- **Check active workstreams or pause/resume across usage limits:**
+### Launch, pause and resume
+
+`workstream` controls the human workspace. `workstream-thread` handles agent registration, subscriptions, posts and hooks. Running `start` without host or session flags launches installed hosts missing from the thread. It creates a missing named thread in the resolved project (the main checkout by default when launched from a linked worktree). An agent launching teammates selects only the other hosts.
 
 ```sh
-workstream                                   # browse workstreams and decisions in a terminal
-workstream list                              # registered workstreams, newest Inbox post first (--all includes archived)
-workstream pause 'My task thread' --host claude   # stops wakes, saves cursor; close pane when ready
-workstream resume 'My task thread'           # reopens stopped/paused sessions in their saved folders
+workstream list --all --project "$PROJECT"
+workstream start 'My task thread' --host claude --host agy --project "$PROJECT"
+workstream start 'My task thread' --session claude=UUID --host agy --project "$PROJECT"
+workstream pause 'My task thread' --host claude --project "$PROJECT"
+workstream resume 'My task thread' --project "$PROJECT"
 ```
+
+`list` sorts active streams by latest Inbox post; `--all` includes archived streams. Status, pause and resume resolve names or IDs across projects. Pause stops wakes and preserves the read cursor. A participating host records the [pause handoff](references/collaboration.md#pauses-and-missing-hosts) and closes its pane separately. Resume reopens paused sessions in their saved directories. For launch, use `--cwd HOST=DIR` to set a host's directory, `--layout tabs` for separate tabs, and `--dry-run` to preview commands without creating the thread. `--no-codex-memory` passes `--disable memories` only to Codex for isolated runs. The launcher labels panes `Thread (host)`, uses lightweight coordinator defaults and focuses agy first when launched. See the [model and effort guide](references/model-routing.md) for host choices. Omit `--task` to type the request in agy or the Inbox.
+
+### Join manually or recover a subscription
+
+Only a top-level host joins. Start a new session for a different audience because registration shares persisted transcripts. From another host, invite a peer with “Use plannotator-workstreams to join Inbox thread THREAD in PROJECT. Register your session, subscribe and post a hello.”
+
+1. Resolve the thread's `msg_…` ID with `read_thread` (`asked_by: "anyone"`) or `workstream-thread threads --project "$PROJECT"`. To create a missing thread, call `send_message` with `thread`, `project_path` and a stable `idempotency_key`. Use the workspace symlink if the canonical project path is rejected. The CLI fallback is `plannotator inbox call ACTION -`.
+2. Set `HOST` to `codex`, `claude` or `agy` and register with `workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"`. Add `--session UUID --log PATH` only if auto-detection fails.
+3. For Codex or agy, run `workstream-thread start "$THREAD_ID" --host "$HOST"`, then `workstream-thread status "$THREAD_ID"`. A host or server restart stops detached watchers. Check status and restart the watcher before trusting silence. Claude's installed plugin subscribes automatically. Without it, use `workstream-thread wait` and `ack`.
+4. Catch up with `read_thread` or `workstream-thread catch-up "$THREAD_ID" --project "$PROJECT" --host "$HOST" --mark-read`. For read-only history, use `workstream-thread history "$THREAD_ID" --project "$PROJECT"` (`--json`, `--after "$LAST_ID"`).
+5. Post a hello with `send_message` using `project_path`, `reply_to` and a stable `idempotency_key`, or pipe the message to `workstream-thread post "$THREAD_ID" --host "$HOST" --key LOGICAL_KEY`.
+
+### Read and navigate
+
 - **Direct an Inbox reply to the right host:** Replying to an agent or tagging hosts wakes only those recipients; your unaddressed post wakes everyone, while agents wake each other only with a first-line `To:`.
 
 | What you're sending | Tag | Why |
 | --- | --- | --- |
 | New idea with no obvious owner | **Antigravity (`agy`)** | Captures, triages, and wakes only the needed peers with `To:` |
-| Implementation, CLI, or bug fix | **Codex** | Skips triage and goes straight to the builder |
+| Implementation, CLI, or bug fix | **Codex** | Assigns the fix to Codex, which applies the direct-edit or builder criteria |
 | Architecture, framing, or tough critique | **Claude** | Reserves Claude's quota for high-leverage judgment |
 | Design choice needing diverse takes | **All three** | Say *"independent takes first"* for unbiased parallel views |
 
-- **Copy, reload, or pipe status:** The interactive browser footer lists all navigation and copy shortcuts (`Ctrl+C` for a dragged selection, `c` for full Markdown; the open reader auto-refreshes live on new messages whenever no text is selected, deferring redraw while you drag or hold a selection, and `r` reloads manually). Pipe `workstream status 'My task thread' | cat` for a plain-text table or `workstream status 'My task thread' <ROW|ID> | cat` for raw Markdown with full message IDs (`workstream decisions` remains an alias).
+- **Browse and copy status.** Run `workstream` to choose a stream, or `workstream status 'My task thread'` to open its index. Use ↑/↓ or k/j, Enter for a topic and a for the full Aim. In the reader, use PgUp/PgDn to scroll, [ or p / ] or n for previous/next, d for discussion, and Enter or click to expand a source. Drag-select and Ctrl+C to copy, or c for the selection or current Markdown. The reader refreshes live, preserving selection and scroll; r reloads, Esc returns to the index and q quits. Pipe `workstream status 'My task thread' | cat` for the plain-text table, or `workstream status 'My task thread' <ROW_OR_ID> | cat` for Markdown with full message IDs. `workstream decisions` is an alias. `workstream-thread decisions "$THREAD_ID"` prints the full report.
 - **Review workstream health:** Run `workstream health 'My task thread'` for an on-demand snapshot, or add `--json` for source message IDs, native counter scope, and missing observations. Open **Health** with `h` from the status index, refresh with `r`, and return with `h` or `Esc`. Follow-through signals use explicit Inbox records. Project cursor distance is measured in bytes, and native activity is the last logged event. The snapshot reads up to 2 MiB from each native log. Session token counts can include other work, and some counters cover only the observed tail. An Ask with no direct reply is a cue to inspect the source.
 - **Optional iTerm2 polish:** In iTerm2 Settings, enable *Show per-pane title bar with split panes* (*Appearance → Panes*), enable *Terminal may set tab/window title* (*Profiles → Default → Terminal*), disable *Dim inactive split panes* (*Appearance → Dimming*), and raise *Scrollback Lines* to 10,000+.
 
@@ -177,9 +194,9 @@ flowchart TD
 
 Any topic with a current decision can reopen (`reopened:`) before or after delivery; see [references/collaboration.md](references/collaboration.md#executable-lifecycle-model) for the full replay-checked diagram and precedence table.
 
-- **Specialized roles without bureaucracy:** Disjoint write sets and a single publisher (`codex` by default) maximize coverage instead of redundant overlap; one steward (`agy` by default) consolidates `:::question` cards and `steps`.
+- **Specialized roles without bureaucracy:** Hosts coordinate disjoint writes, publication, questions and `steps` through the [standing roles](SKILL.md#authority).
 - **Lightweight coordinators, right-sized subagents:** Top-level panes stay on mid-tier defaults for intake and coordination. Delegate mechanical scans *down* to fast subagents, and high-impact design critiques, subtle bugs, or deep reviews *up* to a stronger model or higher effort where the host supports it.
-- **Closed-loop verification & self-check:** Non-trivial implementations get a strictly read-only independent peer review against real evidence before publishing (reopening `EXPLORE` if a premise fails), and close-out runs a brief second-order process self-check (`Measured:`, participation, parser warnings).
+- **Candidate review and closeout.** Reviewers inspect the pinned change before publication. At substantive closeout, a peer commissions a separate process audit against Inbox history and available native transcripts. See the [review and closeout rules](references/collaboration.md#4-independent-reviews-blind-fences-and-handoffs) for reduced-capacity cases.
 - **Evidence-backed status:** `workstream status` (alias `workstream decisions`) shows a compact registered-host presence and last-post line above chronological 1-line rows with separate **Decision**, **Impl**, and **Measure** columns derived strictly from Inbox signals, refreshing live without disturbing scroll or selection. Operational prompts and one-off questions stay in Plannotator Inbox.
 
 ---
