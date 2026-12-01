@@ -65,15 +65,15 @@ class SessionLiveTest(unittest.TestCase):
         contents = {"pid": 123, "sessionId": self.session, "kind": "interactive", "pidDomain": "darwin",
                     "procStart": start}
         marker.write_text(json.dumps(contents), encoding="utf-8")
-        command = ["/bin/ps", "-ww", "-p", "123", "-o", "comm=", "-o", "lstart="]
+        command = ["/bin/ps", "-ww", "-p", "123", "-o", "lstart=", "-o", "comm="]
         with patch("session_live.subprocess.run", return_value=subprocess.CompletedProcess(
-                command, 0, stdout=f"/Custom Root/bin/claude  {start}\n", stderr="")) as ps:
+                command, 0, stdout=f"{start}    /Custom Root/bin/claude\n", stderr="")) as ps:
             self.assertTrue(is_session_live(registration))
             self.assertEqual(ps.call_args.args[0], command)
             self.assertEqual(ps.call_args.kwargs["env"]["TZ"], "UTC")
-            ps.return_value.stdout = "/Custom Root/bin/claude Sat Nov 28 23:51:00 2026\n"
+            ps.return_value.stdout = "Sat Nov 28 23:51:00 2026    /Custom Root/bin/claude\n"
             self.assertFalse(is_session_live(registration))
-            ps.return_value.stdout = f"/Custom Root/bin/other  {start}\n"
+            ps.return_value.stdout = f"{start}    /Custom Root/bin/other\n"
             self.assertFalse(is_session_live(registration))
             ps.return_value = subprocess.CompletedProcess(command, 1, stdout="", stderr="")
             self.assertFalse(is_session_live(registration))

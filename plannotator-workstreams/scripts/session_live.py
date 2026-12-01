@@ -44,13 +44,14 @@ def claude_session_live(directory, session):
         proc_start = record.get("procStart")
         if not isinstance(proc_start, str) or not proc_start:
             continue
+        # macOS ps truncates the command field unless it is the last column.
         proc = subprocess.run(
-            ["/bin/ps", "-ww", "-p", str(pid), "-o", "comm=", "-o", "lstart="],
+            ["/bin/ps", "-ww", "-p", str(pid), "-o", "lstart=", "-o", "comm="],
             env=os.environ | {"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, text=True, check=False,
         )
-        fields = proc.stdout.strip().rsplit(None, 5)
-        if (proc.returncode == 0 and len(fields) == 6 and Path(fields[0]).name == "claude"
-                and fields[1:] == proc_start.split()):
+        fields = proc.stdout.split(None, 5)
+        if (proc.returncode == 0 and len(fields) == 6 and Path(fields[5].strip()).name == "claude"
+                and fields[:5] == proc_start.split()):
             return True
     return False
 
