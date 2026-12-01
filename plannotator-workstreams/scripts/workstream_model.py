@@ -67,6 +67,7 @@ QUESTION_STATES = {
     "open": ("Open", "", True),
     "picked": ("Pending", "unsent pick", True),
     "sent": ("Answered", "", False),
+    "answered_in_reply": ("Answered", "in reply", False),
     "skipped": ("Skipped", "", False),
     "closed": ("Closed", "", False),
     "superseded": ("Superseded", "", False),
@@ -82,7 +83,7 @@ PROCESS_DIAGRAM = """flowchart TD
     captured -->|"Direct FIX: Implements: + Shipped:"| fixed["Shipped (direct fix)"]
     captured -->|"Linked contribution"| exploring["Exploring"]
     exploring -->|"Open or picked question"| waiting["Waiting"]
-    waiting -->|"Answer sent"| exploring
+    waiting -->|"Answer sent or recorded from a reply"| exploring
     exploring -->|"decision: + Resolves:"| decided["Decision recorded"]
     decided -->|"Implements:"| reported["Implementation reported"]
     decided -->|"Implements: + Shipped:"| shipped["Shipped"]
@@ -117,6 +118,15 @@ STORAGE_DIAGRAM = """flowchart TD
 BEGIN = "<!-- workstream-model:begin -->"
 END = "<!-- workstream-model:end -->"
 REFERENCE = Path(__file__).resolve().parents[1] / "references" / "collaboration.md"
+
+
+def question_reply_id(question):
+    """Return the native answer source for a submitted choice or a prose reply."""
+    if question["state"] == "sent":
+        return question.get("sent_reply_id")
+    if question["state"] == "answered_in_reply":
+        return (question.get("answered_in_reply") or {}).get("reply_id")
+    return None
 
 
 def project_stage(rules, **facts):

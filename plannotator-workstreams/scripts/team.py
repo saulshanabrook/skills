@@ -334,11 +334,11 @@ class DecisionEntries(list):
         self.aim = aim
 
 
-def message_content(body):
+def message_content(body, *, host_label=HOST_LABEL):
     if ADDRESS_LINE.match(body):
         body = body.partition("\n")[2]
     # The CLI's post action inserts this label before the actual message.
-    return HOST_LABEL.sub("", body.lstrip("\r\n"), count=1).lstrip("\r\n")
+    return host_label.sub("", body.lstrip("\r\n"), count=1).lstrip("\r\n")
 
 
 def record_headers(body):
@@ -430,6 +430,10 @@ def question_entry(message, name, question):
             details.append(outcome)
         if answer.get("note"):
             details.append(f"**Note**  {answer['note']}")
+    elif state == "answered_in_reply":
+        outcome = (question.get("answered_in_reply") or {}).get("quote") or ""
+        if outcome:
+            details.append(outcome)
     return DecisionEntry(
         message["id"], message["created_at"], name, " ".join(question["prompt"].split()),
         stage, "\n\n".join(details), outcome=outcome, question_key=question["key"], question=question,
@@ -705,9 +709,11 @@ def decision_entries(thread):
             topic.questions.append(entry)
             topic.exploring = True
             topic.sources[mid] = message
-            reply = by_id.get(question.get("sent_reply_id"))
-            updated_at = reply["created_at"] if reply and question["state"] == "sent" else date
-            topic.activity = max(topic.activity, updated_at)
+            answer_reply_id = model.question_reply_id(question)
+            history_reply_id = (answer_reply_id or question.get("sent_reply_id")
+                                or (question.get("answered_in_reply") or {}).get("reply_id"))
+            reply = by_id.get(history_reply_id)
+            topic.activity = max(topic.activity, reply["created_at"] if reply and answer_reply_id else date)
             if reply:
                 topic.sources[reply["id"]] = reply
 
@@ -750,9 +756,9 @@ def decision_entries(thread):
             )
             if topic.process in ("EXPLORE", "CONSENT") and stage not in ("Closed", "Withdrawn", "Superseded", "Shipped"):
                 for question in topic.questions:
-                    reply_id = question.question.get("sent_reply_id")
+                    reply_id = model.question_reply_id(question.question)
                     card_id = f"{question.message_id}/{question.question_key}"
-                    if (question.stage == "Answered" and reply_id in by_id
+                    if (reply_id in by_id
                             and by_id[reply_id]["author"]["kind"] == "person"
                             and message_order[reply_id] > max(applied_answers.get(reply_id, -1),
                                                               applied_answers.get(card_id, -1))):
@@ -791,7 +797,14 @@ def render_decisions(thread, entries):
             if entry.topic.reopening:
                 lines.extend((f"**Why reopened**  {entry.topic.reopening}", ""))
             for question in entry.topic.questions:
-                lines.extend((f"- {question.status} · {question.title} · `{question.message_id}/{question.question_key}`",))
+                summary = f"- {question.status} · {question.title} · `{question.message_id}/{question.question_key}`"
+                if question.question["state"] == "answered_in_reply":
+                    if reply := model.question_reply_id(question.question):
+                        summary += f" · Reply `{reply}`"
+                    lines.append(summary)
+                    lines.extend(f"  > {line}" for line in question.outcome.splitlines())
+                else:
+                    lines.append(summary)
             if entry.topic.questions:
                 lines.append("")
             if entry.topic.revision:
@@ -803,8 +816,8 @@ def render_decisions(thread, entries):
                     lines.extend((report.body, ""))
         if entry.details:
             lines.extend((entry.details, ""))
-        if entry.status == "Answered" and entry.question and entry.question.get("sent_reply_id"):
-            lines.extend((f"Reply `{entry.question['sent_reply_id']}`", ""))
+        if entry.question and (reply := model.question_reply_id(entry.question)):
+            lines.extend((f"Reply `{reply}`", ""))
     return "\n".join(lines).rstrip()
 
 

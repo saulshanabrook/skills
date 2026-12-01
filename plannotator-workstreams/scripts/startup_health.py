@@ -3,12 +3,14 @@
 from datetime import datetime, timezone
 import json
 import os
+import re
 
 import team
 from handoffs import native_owner
 
 
 HELLO = "Hello: registered and subscribed"
+HELLO_LABEL = re.compile(team.HOST_LABEL.pattern, re.IGNORECASE)
 
 
 def _timestamp(value):
@@ -88,7 +90,7 @@ def startup_findings(thread, now):
             posted = _timestamp(message.get("created_at"))
             body = message.get("body")
             if (posted is not None and started <= posted <= now and isinstance(body, str)
-                    and team.message_content(body).strip() == HELLO):
+                    and team.message_content(body, host_label=HELLO_LABEL).strip() == HELLO):
                 break
         else:
             kind = "silent_joiner" if registrations else "not_started"

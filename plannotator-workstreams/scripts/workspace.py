@@ -743,7 +743,7 @@ def question_sections(entry, *, agent_authored):
                 context = prose
         if context:
             sections.extend(("**Context**", context))
-    answer = (question.get("answer") or {}) if entry.stage == "Answered" else {}
+    answer = (question.get("answer") or {}) if question["state"] == "sent" else {}
     picked = answer.get("selected") or []
     choices = []
     for choice in question.get("choices") or []:
@@ -776,7 +776,7 @@ def decision_detail_sections(thread, entries, selected, *, human):
             if topic.reopening:
                 sections.extend(("**Why reopened**", topic.reopening))
             deliveries = {report.source["id"] for report in entry.deliveries}
-            question_replies = {question.question.get("sent_reply_id") for question in topic.questions}
+            question_replies = {model.question_reply_id(question.question) for question in topic.questions}
             check_ids = {check.source["id"] for check in entry.checks}
             excluded = {*topic.revisions, *deliveries, *check_ids, *question_replies, entry.message_id}
             thinking = []
@@ -803,13 +803,14 @@ def decision_detail_sections(thread, entries, selected, *, human):
             if topic.questions:
                 sections.append("## Your input")
             for question in topic.questions:
-                answer = (question.question.get("answer") or {}) if question.stage == "Answered" else {}
+                state = question.question["state"]
+                answer = (question.question.get("answer") or {}) if state == "sent" else {}
                 selected_labels = set(answer.get("selected") or ())
                 choice_labels = {choice["label"] for choice in question.question.get("choices") or ()}
                 explicit_answer = question.outcome and (answer.get("other") or not selected_labels
                                                         or selected_labels - choice_labels)
                 sections.append(f"### {question.title}")
-                if not explicit_answer:
+                if state == "answered_in_reply" or not explicit_answer:
                     sections.append(question.status)
                 if question in topic.pending_questions:
                     sections.append("Pending follow-through")
@@ -821,8 +822,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 if answer.get("note"):
                     sections.extend(("**Note**", answer["note"]))
                 sources.append(("Question", f"{question.message_id}/{question.question_key}"))
-                if question.stage == "Answered" and question.question.get("sent_reply_id"):
-                    sources.append(("Reply", question.question["sent_reply_id"]))
+                if reply := model.question_reply_id(question.question):
+                    sources.append(("Reply", reply))
         else:
             sections.append("Recorded directly (no captured topic).")
 

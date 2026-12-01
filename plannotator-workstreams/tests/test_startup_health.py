@@ -1,15 +1,18 @@
+import contextlib
 from datetime import datetime, timedelta, timezone
+import io
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from startup_health import HELLO, startup_findings
+import team
 from team import roster_dir
 
 
@@ -86,6 +89,29 @@ class StartupHealthTest(unittest.TestCase):
 
         self.post(sid, body=f"To: all\n**claude:**\n\n{HELLO}", host="claude-code")
         self.assertEqual(startup_findings(self.thread, NOW), [])
+
+    def test_cli_hello_and_mixed_case_display_label_require_native_identity(self):
+        self.attempt()
+        sid = str(uuid4())
+        self.register(sid, NOW)
+        thread = self.thread["thread_id"]
+        argv = ["workstream-thread", "post", thread, "--host", "claude", "--session", sid, "--key", "hello"]
+        receipt = json.dumps({"thread_id": thread, "message_id": "msg_hello"})
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(f"To: all\n**Claude:** {HELLO}")), \
+                patch("team.subprocess.run", return_value=Mock(stdout=receipt)) as send, \
+                contextlib.redirect_stdout(io.StringIO()):
+            team.main()
+        self.assertIn(sid, send.call_args.args[0])
+        posted = json.loads(send.call_args.kwargs["input"])["body"]
+        self.assertEqual(posted, f"To: all\n**claude:**\n{HELLO}")
+        for body in (posted, f"To: all\n**Claude:** {HELLO}"):
+            with self.subTest(body=body):
+                self.thread["messages"].clear()
+                self.post(sid, host="codex", body=body)
+                self.post(str(uuid4()), host="claude", body=body)
+                self.assertEqual(startup_findings(self.thread, NOW)[0]["type"], "silent_joiner")
+                self.post(sid, host="claude", body=body)
+                self.assertEqual(startup_findings(self.thread, NOW), [])
 
     def test_known_session_matches_only_its_registration_in_the_expected_project(self):
         sid, other = str(uuid4()), str(uuid4())

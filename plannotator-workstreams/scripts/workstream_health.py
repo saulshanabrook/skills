@@ -11,7 +11,8 @@ from handoffs import message_owner, native_owner, project_handoffs, registered_b
 from startup_health import startup_findings
 import team
 from session_live import is_session_live
-from workstream_model import COMPLETED_STAGES, OPERATIONAL_CARDS, QUESTION_STATES, UNKNOWN_QUESTION_STATE
+from workstream_model import (COMPLETED_STAGES, OPERATIONAL_CARDS, QUESTION_STATES, UNKNOWN_QUESTION_STATE,
+                              question_reply_id)
 
 
 # A refresh reads a bounded tail rather than replaying arbitrary-size native logs.
@@ -78,7 +79,7 @@ def flow_and_outcomes(thread, entries, now):
             clocks["delivery_to_measurement"].append(measured_clock)
 
         if topic:
-            follow_through.extend({"type": "apply_answer", "source": card.question["sent_reply_id"], "topic": key}
+            follow_through.extend({"type": "apply_answer", "source": question_reply_id(card.question), "topic": key}
                                   for card in topic.pending_questions)
         if check and check.outcome in ("adjust", "reopen") and entry.stage not in ("Closed", "Superseded", "Withdrawn"):
             delivery_after_check = [report.source["id"] for report in delivered
@@ -231,7 +232,14 @@ def native_observations(path, host, session):
                 if row.get("isSidechain") is False:
                     working = working or kind in ("user", "assistant", "progress")
                     if kind == "system" and row.get("subtype") == "turn_duration":
-                        end_kind = "turn_duration"
+                        # Claude emits this boundary even while its background agents are pending.
+                        # An absent count is the native no-pending form. Only a known idle
+                        # boundary can establish a completion for the handoff comparison.
+                        pending = row.get("pendingBackgroundAgentCount", 0)
+                        if type(pending) is int and pending == 0:
+                            end_kind = "turn_duration"
+                        else:
+                            working = True
                 if kind == "assistant" and isinstance(message, dict):
                     if message.get("stop_reason") == "tool_use":
                         activity = "assistant tool_use"

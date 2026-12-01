@@ -212,6 +212,38 @@ class HealthReplayTest(unittest.TestCase):
         self.assertEqual(observe("claude", [claude, claude | {"type": "assistant", "isSidechain": True}])["completion"],
                          {"kind": "turn_duration", "at": "2026-11-30T12:00:00+00:00"})
 
+    def test_claude_turn_duration_with_pending_background_agents_is_not_a_stop(self):
+        session, foreign = str(UUID(int=1)), str(UUID(int=2))
+        member = self.root / "plannotator-workstreams" / THREAD / "claude" / session
+        member.mkdir(parents=True)
+        log = member / f"{session}.jsonl"
+        (member / "registration.json").write_text(json.dumps({"host": "claude", "session": session, "log": str(log)}))
+        (member / "enabled").touch()
+        author = {"kind": "agent", "host": "claude", "session": session}
+        thread = {"thread_id": THREAD, "messages": [
+            record("accept", "22:59", "Handoff: review accept Post verdict", author=author),
+        ]}
+        boundary = {"type": "system", "subtype": "turn_duration", "sessionId": session,
+                    "isSidechain": False, "timestamp": "2026-11-30T22:59:57.412Z"}
+        pending = boundary | {"pendingBackgroundAgentCount": 1}
+        metadata = boundary | {"subtype": "informational", "timestamp": "2026-11-30T23:07:43.199Z"}
+        later = boundary | {"timestamp": "2026-11-30T23:13:36.529Z"}
+        now = datetime(2026, 11, 30, 23, 14, tzinfo=timezone.utc)
+
+        def replay(*rows):
+            log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            with patch("workstream_health.is_session_live", return_value=True):
+                return health_snapshot(thread, now)["coordination"]
+
+        for value in (1, 2, "1", False, -1, None):
+            with self.subTest(pending=value):
+                self.assertEqual(replay(boundary, pending | {"pendingBackgroundAgentCount": value}, metadata), [])
+        self.assertEqual(replay(pending, metadata, boundary | {"timestamp": "2026-11-30T22:59:55Z"}), [])
+        # The next idle parent boundary stands on its own. Child/foreign records cannot supersede it.
+        for idle in (later, later | {"pendingBackgroundAgentCount": 0}):
+            owed, = replay(pending, metadata, idle, pending | {"isSidechain": True}, pending | {"sessionId": foreign})
+            self.assertEqual(owed["completion"], {"kind": "turn_duration", "at": "2026-11-30T23:13:36.529000+00:00"})
+
     def test_startup_observations_in_json_and_runtime(self):
         rows = [{"type": kind, "attempt_id": f"attempt-{host}", "host": host, "elapsed_seconds": 60,
                  "evidence": {"receipt": f"/{host}.json", "registrations": []}}
