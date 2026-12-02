@@ -11,8 +11,15 @@ from time import monotonic
 from typing import Any, Literal
 
 from . import team
-from .handoffs import HANDOFF_ID, Handoff, Owner, message_owner, native_owner, project_handoffs, registered_by_session
-from .legacy_compat import LEGACY_ASK_HOSTS
+from .handoffs import (
+    HANDOFF_ID,
+    Handoff,
+    Owner,
+    message_owner,
+    native_owner,
+    project_handoffs,
+    registered_by_session,
+)
 from .native_idle import agy_idle, codex_idle, codex_top_level, file_version, log_records, stamp
 from .session_live import is_session_live
 from .startup_health import startup_findings
@@ -23,6 +30,7 @@ from .workstream_model import (
     UNKNOWN_QUESTION_STATE,
     question_reply_id,
 )
+from .workstream_queue import journal_owner
 
 # A refresh reads a bounded tail rather than replaying arbitrary-size native logs.
 NATIVE_LOG_BYTES = 2 * 1024 * 1024
@@ -112,23 +120,12 @@ def asks_without_reply(
             if isinstance(reply, str) and reply != thread_id:
                 references.add(reply)
             replies.update((source, owner.host) for source in references & ask_sources)
-        body = team.message_content(body)
-        for line in team.unfenced_lines(body):
-            if line and line.startswith("Asks: "):
-                value = line.removeprefix("Asks: ")
-                matches = list(team.ASK.finditer(value))
-                if matches and not team.ASK.sub("", value).strip(" ,\t"):
-                    ask_sources.add(message["id"])
-                    asks.extend(
-                        {
-                            "type": "ask_without_direct_reply",
-                            "source": message["id"],
-                            "host": LEGACY_ASK_HOSTS.get(match[1].lower(), match[1].lower()),
-                            "request": match[2].strip(),
-                        }
-                        for match in matches
-                    )
-                break
+        if requests := team.body_asks(body):
+            ask_sources.add(message["id"])
+            asks.extend(
+                {"type": "ask_without_direct_reply", "source": message["id"], "host": host, "request": request}
+                for host, request in requests
+            )
     return [ask for ask in asks if (ask["source"], ask["host"]) not in replies]
 
 
@@ -386,15 +383,20 @@ def runtime_and_usage(
     return sessions
 
 
-def topic_refs(message: team.InboxMessage, question: dict[str, Any] | None = None) -> set[str]:
+def topic_refs(
+    message: team.InboxMessage, question: dict[str, Any] | None = None, *, include_implements: bool = False
+) -> set[str]:
     headers = team.record_headers(message.get("body") or "")[0]
     if question:
         context = team.record_headers(question.get("context") or "")[0]
         if "topic" in context:
             headers = context
-    return {
+    refs = {
         f"{message['id']}/{ref.upper()}" if team.LOCAL_TOPIC.fullmatch(ref) else ref for ref in headers.get("topic", ())
     }
+    if include_implements:
+        refs.update(headers.get("implements", ()))
+    return refs
 
 
 def handoff_findings(
@@ -484,18 +486,23 @@ def workstream_activity(
     handoffs: Mapping[str, Handoff],
     owners: Mapping[str, Owner],
     asks: Sequence[dict[str, str]],
+    thread_id: str,
 ) -> dict[str, Any]:
     """Find a current work source without treating general agent conversation as steering."""
     positions = {post["id"]: index for index, post in enumerate(messages)}
     done = -1
     scoped_closeouts = {}
     people = set()
-    handled = set()
+    handled: dict[str, set[str]] = {}
     settled = []
     active = {}
     blockers = []
     for index, post in enumerate(messages):
         mid = post["id"]
+        key = post.get("idempotency_key") or ""
+        # A supervisor envelope remains machine traffic even if replay metadata gives it person attribution.
+        if key.startswith(team.STALL_KEY_PREFIX):
+            continue
         if post["author"]["kind"] == "person":
             if post.get("body") or post.get("attachments"):
                 people.add(mid)
@@ -503,10 +510,15 @@ def workstream_activity(
         if post["author"]["kind"] != "agent":
             continue
         headers, _, _, _, body = team.record_headers(post.get("body") or "")
-        handled.update(headers.get("applies", ()))
-        if post.get("reply_to"):
-            handled.add(post["reply_to"])
-        if message_owner(post, owners):
+        owner = journal_owner(post, owners)
+        if owner and not key.startswith("workstream-piece/"):
+            replies = set(headers.get("applies", ()))
+            if (reply := post.get("reply_to")) and reply != thread_id:
+                replies.add(reply)
+            # Only earlier person posts qualify. Edits preserve the first append order.
+            for ref in replies & people:
+                handled.setdefault(ref, set()).add(mid)
+        if owner:
             for line in team.unfenced_lines(body):
                 if line:
                     line = line.rstrip()
@@ -572,7 +584,8 @@ def workstream_activity(
                 if positions[mid] >= positions[finish] and (topic.key in refs or topic.revision in refs)
             ]
             settled.extend([finish, *scoped])
-            if scoped and topic.revision:
+            genuine_finish = journal_owner(messages[positions[finish]], owners)
+            if genuine_finish and scoped and topic.revision:
                 # A scoped closeout can cover a person reply explicitly cited by the shipped
                 # decision and addressed to this topic's earlier post. A citation alone is background.
                 decision = messages[positions[topic.revision]]
@@ -589,11 +602,10 @@ def workstream_activity(
             for mid in sources:
                 if positions[mid] > positions[finish]:
                     continue
-                post = messages[positions[mid]]
-                people.discard(mid)
-                for ref in team.record_headers(post.get("body") or "")[0].get("applies", ()):
-                    people.discard(ref)
-                people.discard(post.get("reply_to"))
+                if genuine_finish:
+                    if positions[mid] < positions[finish]:
+                        people.discard(mid)
+                    people.difference_update({ref for ref in people if mid in handled.get(ref, ())})
             continue
         if partials:
             activation = max([activation, *partials], key=positions.__getitem__)
@@ -604,7 +616,10 @@ def workstream_activity(
             activation = max([activation, *reopened], key=positions.__getitem__)
         active[activation] = topic.key
 
-    active.update(dict.fromkeys(people, "person steering"))
+    for mid in people:
+        response = max((positions[ref] for ref in handled.get(mid, ())), default=None)
+        if response is None or response > done:
+            active[mid] = "person steering"
     obligations = {}
     for key, handoff in handoffs.items():
         if handoff.state == "waiting":
@@ -621,7 +636,7 @@ def workstream_activity(
             )
         elif handoff.state == "open":
             obligations[handoff.obligation_source] = f"handoff {key}"
-    active = {mid: reason for mid, reason in active.items() if positions[mid] > done}
+    active = {mid: reason for mid, reason in active.items() if reason == "person steering" or positions[mid] > done}
     if not active:
         active = {mid: reason for mid, reason in obligations.items() if positions[mid] > done}
     blockers = [item for item in blockers if positions[item["source"]] >= done]
@@ -700,6 +715,8 @@ def idle_coverage(
     # A quiet piece can complete after its peers stop. Only new work/routed input
     # changes the boundary against which their own native stops must be checked.
     messages = thread["messages"]
+    history = {post["id"]: (index, post) for index, post in enumerate(messages)}
+    quiet_replies = {post["id"]: team.quiet_ask_recipient(post, history, owners)[0] for post in messages}
     start = next(i for i, post in enumerate(messages) if post["id"] == activity["source"])
     hosts = []
     undated = datetime.max.replace(tzinfo=UTC)
@@ -713,6 +730,7 @@ def idle_coverage(
             )
             if (
                 routed
+                or ((recipient := quiet_replies[post["id"]]) is not None and recipient.host == host)
                 or post["id"] in assigned
                 or post["author"]["kind"] == "person"
                 or post["author"].get("session") in members[host]
@@ -829,7 +847,7 @@ def health_snapshot(
     governance.extend(asks)
     handoffs = project_handoffs(thread["messages"], registered_sessions=owners)
     stopped, coverage = handoff_findings(thread["messages"], registered, owners, handoffs, now)
-    activity = workstream_activity(thread["messages"], entries, handoffs, owners, asks)
+    activity = workstream_activity(thread["messages"], entries, handoffs, owners, asks, thread["thread_id"])
     activity["blockers"].extend({"reason": "malformed native question", "source": mid} for mid in unknown_questions)
     startup = startup_findings(thread, now)
     findings = startup + stopped

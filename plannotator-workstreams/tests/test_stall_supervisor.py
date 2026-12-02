@@ -1,0 +1,628 @@
+import fcntl
+import json
+import os
+import sqlite3
+import sys
+import threading
+from contextlib import closing, nullcontext
+from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
+from uuid import UUID
+
+import pytest
+
+from plannotator_workstreams import stall_supervisor as stalls
+from plannotator_workstreams import team, workstream_health
+from plannotator_workstreams.handoffs import Owner
+from plannotator_workstreams.workstream_audit import observe
+
+THREAD = "msg_stall"
+SOURCE = "msg_accept"
+SID = str(UUID(int=1))
+NOW = datetime(2026, 11, 30, 12, 20, tzinfo=UTC)
+
+
+def event(mid=SOURCE, at="2026-11-30T12:05:00Z", **changes):
+    return {
+        "id": mid,
+        "thread_id": THREAD,
+        "created_at": at,
+        "author": {"kind": "agent", "host": "agy", "session": SID},
+        "body": "Handoff: review accept Review the candidate",
+    } | changes
+
+
+@pytest.fixture
+def running(tmp_path, monkeypatch, request):
+    host = getattr(request, "param", "agy")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    root = tmp_path.resolve()
+    worker = stalls.Supervisor(THREAD, root, root)
+    member = worker.roster / host / SID
+    member.mkdir(parents=True)
+    journal = root / "messages.jsonl"
+    message = event(author={"kind": "agent", "host": host, "session": SID})
+    journal.write_text(json.dumps({"seq": 1, "kind": "message", "record": message}) + "\n")
+    if host == "claude":
+        log = member / "session.jsonl"
+        log.write_text(
+            json.dumps(
+                {
+                    "type": "system",
+                    "subtype": "turn_duration",
+                    "isSidechain": False,
+                    "sessionId": SID,
+                    "timestamp": "2026-11-30T12:10:00Z",
+                }
+            )
+            + "\n"
+        )
+        monkeypatch.setattr(workstream_health, "is_session_live", lambda _: True)
+    else:
+        log = root / "brain" / SID / ".system_generated/logs/transcript.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps({"type": "USER_INPUT", "created_at": "2026-11-30T12:04:00Z"}) + "\n")
+        with closing(sqlite3.connect(root / "conversation_summaries.db")) as database, database:
+            database.executescript(
+                """
+                    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status, not_fully_idle,
+                        killed, last_modified_time, last_user_input_time, parent_conversation_id);
+                    CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id);
+                    """
+            )
+            database.execute(
+                "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 0, 0, ?, ?, '')",
+                (SID, "2026-11-30T12:10:00Z", "2026-11-30T12:04:00Z"),
+            )
+    team.save(
+        member / "registration.json",
+        {
+            "thread": THREAD,
+            "project": str(root),
+            "journal": str(journal),
+            "log": str(log),
+            "host": host,
+            "session": SID,
+        },
+    )
+    team.save(
+        member / "cursor.json", {"offset": journal.stat().st_size, "seen": [SOURCE], "inode": journal.stat().st_ino}
+    )
+    (member / "enabled").touch()
+    startup = worker.roster / "startup"
+    startup.mkdir()
+    team.save(
+        startup / "test.json",
+        {
+            "attempt_id": "test",
+            "started_at": "2026-11-30T10:00:00Z",
+            "project": str(root),
+            "hosts": {host: {"expects_hello": False, "resumed_session": SID, "prior_sessions": [SID]}},
+        },
+    )
+    monkeypatch.setattr(stalls.subprocess, "Popen", Mock())
+    stalls.start(THREAD, root)
+    clock = Mock()
+    clock.now.return_value = NOW
+    window = {"thread_id": THREAD, "_inbox_cursor": 1, "messages": [message]}
+    monkeypatch.setattr(team, "read_window_decisions", Mock(return_value=window))
+    monkeypatch.setattr(team, "journal_for", Mock(return_value=journal))
+    monkeypatch.setattr(stalls, "datetime", clock)
+    monkeypatch.setattr(stalls, "observe", lambda thread, **kw: observe(thread, clock.now(), **kw))
+    send = Mock(return_value={"thread_id": THREAD, "message_id": "msg_wake"})
+    monkeypatch.setattr(team, "send_launcher_message", send)
+    presence = root / "presence"
+    presence.mkdir()
+    watcher = (member / "watch.lock").open("a+") if host == "agy" else nullcontext()
+    with watcher as guard, team.lock(presence / f"{SID}.lock"):
+        if guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+        yield worker, root, member, journal, window, clock, send, guard
+
+
+def test_real_observation_and_registered_watcher_deliver_exactly_one_nudge(running, monkeypatch):
+    worker, _, member, journal, window, clock, send, guard = running
+    sample, _ = worker.tick(None)
+    assert sample.candidate.owner == Owner("agy", SID)
+    clock.now.return_value = NOW + timedelta(seconds=59)
+    worker.tick(sample)
+    send.assert_not_called()
+    clock.now.return_value = NOW + timedelta(seconds=60)
+    team.read_window_decisions.side_effect = [window | {"_inbox_cursor": 2}, window | {"_inbox_cursor": 3}]
+    worker.tick(sample)
+    payload = send.call_args.args[0]
+    wake = event(
+        "msg_wake",
+        author={"kind": "agent"},
+        body=payload["body"],
+        idempotency_key=payload["idempotency_key"],
+        reply_to=THREAD,
+    )
+    other_session = str(UUID(int=2))
+    other = member.parent / other_session
+    other.mkdir()
+    team.save(
+        other / "registration.json", json.loads((member / "registration.json").read_text()) | {"session": other_session}
+    )
+    team.save(other / "cursor.json", json.loads((member / "cursor.json").read_text()))
+    (other / "enabled").touch()
+    with journal.open("a") as writer:
+        writer.write(json.dumps({"seq": 2, "kind": "message", "record": wake}) + "\n")
+        writer.write(
+            json.dumps({"seq": 3, "kind": "message", "record": event("msg_sentinel", body="To: agy\nRead this")}) + "\n"
+        )
+    batch = team.wait_batch(member)
+    assert "msg_wake " in batch["text"]
+    assert team.wait_batch(member) == batch
+    assert "msg_wake " not in team.wait_batch(other)["text"]
+
+    # Serve consumes the persisted pending batch and hands it to the native agy command.
+    def agentapi(command, **kwargs):
+        assert command[-3:] == ["send-message", SID, batch["text"]]
+        (member / "enabled").unlink()
+        return Mock(returncode=0, stdout='{"response":{"sendMessage":{}}}', stderr="")
+
+    transport = Mock(side_effect=agentapi)
+    monkeypatch.setattr(team.subprocess, "run", transport)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["team", "serve", THREAD, "--host", "agy", "--session", SID, "--lock-fd", str(os.dup(guard.fileno()))],
+    )
+    team.main()
+    transport.assert_called_once()
+    assert "pending" not in json.loads((member / "cursor.json").read_text())
+    for damaged in (wake | {"reply_to": SOURCE}, wake | {"body": "To: all\nWake everyone"}):
+        assert team.notices([damaged], SID, "agy") == ("", None)
+
+
+def test_competing_supervisors_and_restart_reclaim_only_stale_process_lock(running):
+    worker, root, _, _, _, _, _, *_ = running
+    launcher = stalls.subprocess.Popen
+    launcher.reset_mock()
+    held = []
+
+    def inherit(*args, pass_fds, **kwargs):
+        held.append(os.dup(pass_fds[0]))
+
+    launcher.side_effect = inherit
+    contender = threading.Barrier(2)
+
+    def launch():
+        contender.wait(timeout=5)
+        stalls.start(THREAD, root)
+
+    threads = [threading.Thread(target=launch) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+    try:
+        launcher.assert_called_once()
+        epoch = stalls.lease_state(worker.path, root)["epoch"]
+        stalls.pause(THREAD, root)
+        stalls.start(THREAD, root)
+        launcher.assert_called_once()
+        resumed = stalls.lease_state(worker.path, root)["epoch"]
+        assert resumed != epoch
+        os.close(held.pop())
+        stalls.start(THREAD, root)
+        assert launcher.call_count == 2
+        assert stalls.lease_state(worker.path, root)["epoch"] == resumed
+    finally:
+        for descriptor in held:
+            os.close(descriptor)
+
+
+def test_pause_during_send_validation_invalidates_sample_even_after_resume(running, monkeypatch):
+    worker, root, _, _, _, clock, send, *_ = running
+    previous, _ = worker.tick(None)
+    sampled = worker.sample
+    clock.now.return_value = NOW + timedelta(minutes=1)
+
+    def pause_during_recheck(*args):
+        recheck = sampled(*args)
+        if worker.sample.call_count == 2:
+            stalls.pause(THREAD, root)
+            stalls.start(THREAD, root)
+        return recheck
+
+    monkeypatch.setattr(worker, "sample", Mock(side_effect=pause_during_recheck))
+    worker.tick(previous)
+    send.assert_not_called()
+    assert stalls.lease_state(worker.path, root)["attempts"] == {}
+    stalls.pause(THREAD, root)
+    assert worker.tick(previous) == (None, False)
+
+
+def test_in_flight_send_and_pause_share_the_same_gate(running):
+    worker, root, _, _, _, clock, send, *_ = running
+    previous, _ = worker.tick(None)
+    clock.now.return_value += timedelta(minutes=1)
+    entered = threading.Event()
+    finish = threading.Event()
+    paused = threading.Event()
+
+    def transport(*args, **kwargs):
+        entered.set()
+        assert finish.wait(timeout=5)
+        return {"thread_id": THREAD, "message_id": "msg_wake"}
+
+    def pause():
+        stalls.pause(THREAD, root)
+        paused.set()
+
+    send.side_effect = transport
+    delivery = threading.Thread(target=worker.tick, args=(previous,))
+    pauser = threading.Thread(target=pause)
+    delivery.start()
+    assert entered.wait(timeout=5)
+    pauser.start()
+    try:
+        assert not paused.wait(timeout=0.05)
+    finally:
+        finish.set()
+        delivery.join(timeout=5)
+        pauser.join(timeout=5)
+    assert paused.is_set()
+    assert worker.tick(previous) == (None, False)
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("first_receipt", ("timeout", "wrong_thread"))
+def test_restart_retries_same_key_after_uncertain_send_and_never_duplicates_confirmed(running, first_receipt):
+    worker, root, _, _, _, clock, send, *_ = running
+    delivered = set()
+
+    def retry(payload, **kwargs):
+        key = payload["idempotency_key"]
+        if key not in delivered:
+            delivered.add(key)
+            if first_receipt == "timeout":
+                raise ValueError("Transport confirmed delivery too late")
+            return {"thread_id": "msg_other", "message_id": "msg_wake"}
+        return {"thread_id": THREAD, "message_id": "msg_wake"}
+
+    send.side_effect = retry
+    previous, _ = worker.tick(None)
+    clock.now.return_value = NOW + timedelta(minutes=1)
+    with pytest.raises(ValueError, match="too late|unconfirmed"):
+        worker.tick(previous)
+    first = send.call_args.args[0]
+    assert stalls.lease_state(worker.path, root)["attempts"][SOURCE] == {"key": first["idempotency_key"]}
+    restarted = stalls.Supervisor(THREAD, root, root)
+    clock.now.return_value += timedelta(minutes=13)
+    previous, _ = restarted.tick(None)
+    clock.now.return_value += timedelta(minutes=1)
+    restarted.tick(previous)
+    send.assert_called_once()
+    clock.now.return_value += timedelta(minutes=1)
+    restarted.tick(previous)
+    assert send.call_count == 2
+    assert send.call_args.args[0] == first
+    clock.now.return_value += timedelta(minutes=20)
+    previous, _ = restarted.tick(None)
+    clock.now.return_value += timedelta(minutes=1)
+    restarted.tick(previous)
+    assert send.call_count == 2
+    assert len(delivered) == 1
+
+
+def test_new_unresolved_source_cannot_bypass_thread_cooldown(running):
+    worker, _, _, _, window, clock, send, *_ = running
+    previous, _ = worker.tick(None)
+    clock.now.return_value += timedelta(minutes=1)
+    worker.tick(previous)
+
+    window["messages"].append(event("msg_other", body="Handoff: other accept Verify the follow-up"))
+    clock.now.return_value += timedelta(minutes=13)
+    changed, _ = worker.tick(None)
+    assert changed.candidate.source == "msg_other"
+    clock.now.return_value += timedelta(minutes=1)
+    worker.tick(changed)
+    send.assert_called_once()
+    clock.now.return_value += timedelta(minutes=1)
+    worker.tick(changed)
+    assert send.call_count == 2
+    assert f"/{THREAD}/msg_other/agy/{SID}" in send.call_args.args[0]["idempotency_key"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    (
+        "wait",
+        "person",
+        "pause",
+        "invalidated",
+        "stale",
+        "old_observation",
+        "closure",
+        "wrong_registration",
+    ),
+)
+def test_no_nudge_without_fresh_affirmative_evidence(running, monkeypatch, change):
+    worker, root, member, _, window, clock, send, *_ = running
+    previous, _ = worker.tick(None)
+    assert previous is not None
+    clock.now.return_value += timedelta(minutes=1)
+    if change == "wait":
+        window["messages"].append(event("msg_wait", body="Handoff: review wait Person must approve"))
+    elif change == "person":
+        window["messages"].append(event("msg_person", author={"kind": "person"}, body="Decide later"))
+    elif change == "pause":
+        (member / "enabled").unlink()
+    elif change == "invalidated":
+        team.read_window_decisions.side_effect = [window, window | {"resolved_at": NOW.isoformat()}]
+    elif change == "stale":
+        clock.now.return_value += timedelta(minutes=4)
+    elif change == "old_observation":
+        monkeypatch.setattr(stalls, "observe", lambda thread, **kw: observe(thread, NOW, **kw))
+    elif change == "closure":
+        window["resolved_at"] = NOW.isoformat()
+    elif change == "wrong_registration":
+        registration = member / "registration.json"
+        team.save(registration, json.loads(registration.read_text()) | {"journal": str(root / "other.jsonl")})
+    worker.tick(previous)
+    send.assert_not_called()
+    state = stalls.lease_state(worker.path, root)
+    assert state["attempts"] == {}
+    assert (state["epoch"] is None) is (change == "closure")
+
+
+def test_recipient_registration_is_checked_after_the_final_inbox_read(running):
+    worker, root, member, _, window, clock, send, *_ = running
+    previous, _ = worker.tick(None)
+    clock.now.return_value += timedelta(minutes=1)
+
+    def replace_identity(*args):
+        if team.read_window_decisions.call_count == 3:
+            registration = member / "registration.json"
+            team.save(registration, json.loads(registration.read_text()) | {"session": str(UUID(int=2))})
+        return window
+
+    team.read_window_decisions.side_effect = replace_identity
+    worker.tick(previous)
+    send.assert_not_called()
+    assert stalls.lease_state(worker.path, root)["attempts"] == {}
+
+
+def test_newly_observed_edit_resets_quiet_time_even_if_message_date_stays_old(running):
+    worker, _, _, _, window, clock, send, *_ = running
+    previous, _ = worker.tick(None)
+    window["messages"][0]["body"] = "Handoff: review accept Review the revised candidate"
+    for minute in range(1, 6):
+        clock.now.return_value = NOW + timedelta(minutes=minute)
+        previous, _ = worker.tick(previous)
+        send.assert_not_called()
+    clock.now.return_value = NOW + timedelta(minutes=6)
+    worker.tick(previous)
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("running", ("claude",), indirect=True)
+def test_claude_enabled_only_handoff_has_no_exact_supervisor_route(running):
+    worker, _, member, _, window, clock, send, _ = running
+    observation = observe(window, clock.now(), inspect_native=True)
+    assert observation["state"] == "active"
+    assert observation["idle"] == "all_idle"
+    assert (member / "enabled").is_file()
+    assert not (member / "watch.lock").exists()
+    assert worker.tick(None) == (None, True)
+    clock.now.return_value += timedelta(minutes=1)
+    assert worker.tick(None) == (None, True)
+    send.assert_not_called()
+
+
+def test_stale_watcher_file_with_no_held_lock_prevents_send(running):
+    worker, _, member, _, _, clock, send, guard = running
+    previous, _ = worker.tick(None)
+    clock.now.return_value += timedelta(minutes=1)
+    fcntl.flock(guard, fcntl.LOCK_UN)
+    assert (member / "watch.lock").exists() and (member / "enabled").exists()
+    worker.tick(previous)
+    send.assert_not_called()
+
+
+def test_unassigned_topic_routes_to_unique_live_facilitator(running):
+    worker, _, _, _, window, clock, send, _ = running
+    window["messages"][0]["body"] = "T1: Candidate — Verify the result → FIX"
+    sample, _ = worker.tick(None)
+    assert sample.candidate.owner == Owner("agy", SID)
+    clock.now.return_value += timedelta(minutes=1)
+    worker.tick(sample)
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("contradiction", ("blockers", "disabled"))
+def test_inconsistent_idle_observation_cannot_produce_a_candidate(running, contradiction):
+    _, root, _, journal, window, clock, _, _ = running
+    registered = stalls.registrations(THREAD, journal, project=root)
+    observation = observe(window, clock.now(), inspect_native=True)
+    assert stalls.candidate_for(window, observation, registered)
+    if contradiction == "blockers":
+        observation["blockers"] = [{"reason": "waiting for person", "source": SOURCE}]
+    else:
+        observation["sessions"][0]["delivery_enabled"] = False
+    assert stalls.candidate_for(window, observation, registered) is None
+
+
+def test_two_exact_handoff_owners_for_the_source_scope_prevent_nudging(running):
+    _, root, _, journal, window, clock, _, _ = running
+    registered = stalls.registrations(THREAD, journal, project=root)
+    observation = observe(window, clock.now(), inspect_native=True)
+    original = window["messages"][0]
+    window["messages"] = [
+        original | {"body": "T1: Candidate — Verify the result → FIX"},
+        event("msg_first", body=f"Topic: {SOURCE}/T1\nHandoff: review accept Verify"),
+    ]
+    observation["basis"] = f"{SOURCE}/T1"
+    assert stalls.candidate_for(window, observation, registered).owner == Owner("agy", SID)
+    second_session = str(UUID(int=2))
+    registered[second_session] = Owner("codex", second_session)
+    observation["sessions"].append(observation["sessions"][0] | {"host": "codex", "session": second_session})
+    window["messages"].append(
+        event(
+            "msg_second",
+            body=f"Topic: {SOURCE}/T1\nHandoff: verify accept Verify independently",
+            author={"kind": "agent", "host": "codex", "session": second_session},
+        )
+    )
+    assert stalls.candidate_for(window, observation, registered) is None
+
+
+def test_native_completion_must_be_five_minutes_old_before_either_qualifying_sample(running):
+    worker, _, _, _, _, clock, send, _ = running
+    for minute in (13, 14):
+        clock.now.return_value = NOW.replace(minute=minute)
+        assert worker.tick(None) == (None, True)
+    clock.now.return_value = NOW.replace(minute=15)
+    first, _ = worker.tick(None)
+    assert first.changed_at is None
+    clock.now.return_value = NOW.replace(minute=16)
+    worker.tick(first)
+    send.assert_called_once()
+
+
+def test_uncertain_source_nudge_is_never_retargeted(running):
+    worker, root, _, _, _, clock, send, _ = running
+    initial = stalls.lease_state(worker.path, root)
+    former = str(UUID(int=2))
+    old_key = f"{team.STALL_KEY_PREFIX}{THREAD}/{SOURCE}/agy/{former}"
+    team.save(
+        worker.path,
+        initial | {"last_attempt": (NOW - timedelta(minutes=30)).isoformat(), "attempts": {SOURCE: {"key": old_key}}},
+    )
+    first, _ = worker.tick(None)
+    assert first.candidate.owner == Owner("agy", SID)
+    clock.now.return_value += timedelta(minutes=1)
+    worker.tick(first)
+    send.assert_not_called()
+    assert stalls.lease_state(worker.path, root)["attempts"][SOURCE] == {"key": old_key}
+
+
+@pytest.fixture
+def implementation(running, monkeypatch, request):
+    worker, root, agy, journal, window, clock, send, _ = running
+    host = getattr(request, "param", "codex")
+    owner = Owner(host, str(UUID(int=2)))
+    peer = worker.roster / host / owner.session
+    peer.mkdir(parents=True)
+    registration = json.loads((agy / "registration.json").read_text())
+    team.save(peer / "registration.json", registration | {"host": host, "session": owner.session})
+    (peer / "enabled").touch()
+    (peer / "watch.lock").touch()
+    startup = worker.roster / "startup" / "test.json"
+    receipt = json.loads(startup.read_text())
+    receipt["hosts"][host] = {
+        "expects_hello": False,
+        "resumed_session": owner.session,
+        "prior_sessions": [owner.session],
+    }
+    team.save(startup, receipt)
+
+    native = workstream_health.native_observations
+    presence = workstream_health.is_session_live
+
+    def observation(path, native_host, session, now=None, **options):
+        if (native_host, session) == (host, owner.session):
+            end = {"at": "2026-11-30T12:10:00Z", "kind": "task_complete" if host == "codex" else "turn_duration"}
+            return {"completion": end, "idle_completion": end}
+        return native(path, native_host, session, now, **options)
+
+    monkeypatch.setattr(workstream_health, "native_observations", observation)
+    monkeypatch.setattr(
+        workstream_health, "is_session_live", lambda reg: reg["session"] == owner.session or presence(reg)
+    )
+    decision = [
+        event(body="T1: Candidate — Verify the result → CONSENT"),
+        event("msg_revision", "2026-11-30T12:06:00Z", body=f"Resolves: {SOURCE}/T1\ndecision: Build the candidate"),
+    ]
+    partial = event(
+        "msg_partial", "2026-11-30T12:08:00Z", body="Implements: msg_revision\nPartial: Implementation underway."
+    )
+
+    def record_work(*posts, include_partial=True):
+        messages = [*decision, *posts, *([partial] if include_partial else [])]
+        window["messages"] = messages
+        journal.write_text(
+            "".join(
+                json.dumps({"seq": index, "kind": "message", "record": message}) + "\n"
+                for index, message in enumerate(messages, 1)
+            )
+        )
+        cursor = {"offset": journal.stat().st_size, "inode": journal.stat().st_ino, "seen": [m["id"] for m in messages]}
+        for member in (agy, peer):
+            team.save(member / "cursor.json", cursor)
+        observed = observe(window, clock.now(), inspect_native=True)
+        assert (observed["state"], observed["idle"], observed["source"], observed["basis"]) == (
+            "active",
+            "all_idle",
+            "msg_partial" if include_partial else "msg_revision",
+            f"{SOURCE}/T1",
+        )
+
+    return worker, root, journal, window, clock, send, peer, owner, record_work
+
+
+@pytest.mark.parametrize(
+    ("implementation", "watching", "nudged", "include_partial"),
+    [
+        ("claude", False, False, True),
+        ("claude", False, False, False),
+        ("codex", False, False, True),
+        ("codex", True, True, True),
+    ],
+    indirect=["implementation"],
+)
+def test_exact_implements_handoff_prevents_fallback_to_live_agy(implementation, watching, nudged, include_partial):
+    worker, _, _, _, clock, send, peer, owner, record_work = implementation
+    obligation = event(
+        "msg_obligation",
+        "2026-11-30T12:07:00Z",
+        body="Implements: msg_revision\nHandoff: review accept Verify the candidate",
+        author={"kind": "agent", "host": owner.host, "session": owner.session},
+    )
+    if owner.host == "claude":
+        record_work(
+            obligation | {"body": obligation["body"].replace("msg_revision", "msg_unrelated")},
+            include_partial=include_partial,
+        )
+        assert worker.tick(None)[0].candidate.owner == Owner("agy", SID)
+    record_work(obligation, include_partial=include_partial)
+    sample, _ = worker.tick(None)
+    if owner.host == "claude":
+        assert sample is None
+    else:
+        assert sample.candidate.owner == owner
+    clock.now.return_value += timedelta(minutes=1)
+    with team.lock(peer / "watch.lock") if watching else nullcontext():
+        worker.tick(sample)
+    if nudged:
+        send.assert_called_once()
+        assert send.call_args.args[0]["idempotency_key"].endswith(f"/msg_partial/codex/{owner.session}")
+    else:
+        send.assert_not_called()
+
+
+def test_partial_implements_claim_prevents_unassigned_nudge(implementation):
+    worker, root, journal, window, clock, send, _, owner, record_work = implementation
+    offer = event("msg_offer", "2026-11-30T12:07:00Z", body="Offers: implementation msg_revision — Implement candidate")
+    record_work(offer)
+    assert worker.tick(None)[0].candidate.owner == Owner("agy", SID)
+    record_work(
+        offer,
+        event(
+            "msg_claim",
+            "2026-11-30T12:07:01Z",
+            body="Claims: implementation msg_offer start",
+            author={"kind": "agent", "host": owner.host, "session": owner.session},
+            idempotency_key=f"team/{owner.session}/start",
+        ),
+    )
+    registered = stalls.registrations(THREAD, journal, project=root)
+    assert stalls.replay_queue(window["messages"], registered).offers["implementation"].owner == owner
+    assert worker.tick(None) == (None, True)
+    clock.now.return_value += timedelta(minutes=1)
+    assert worker.tick(None) == (None, True)
+    send.assert_not_called()

@@ -539,6 +539,19 @@ class ActiveIdleTest(unittest.TestCase):
         self.assertFalse(result["activity"]["roster_known"])
         self.assertEqual(result["coordination"], [])
 
+    def test_explicit_ask_reply_counts_as_input_for_its_addressed_watcher(self):
+        claude = {"kind": "agent", "host": "claude", "session": self.sessions[1]["session"]}
+        self.messages += [
+            record("ask", "12:04", "To: claude\nAsks: claude (Review)", author=self.codex, thread_id=THREAD),
+            record("response", "12:16", "To: agy\nClear.", author=claude, thread_id=THREAD, reply_to="msg_ask"),
+        ]
+        for host in self.sessions[:2]:
+            host["native"] = {"idle_completion": self.boundary | {"at": "2026-11-30T12:17:00Z"}}
+        activity = self.snapshot()["activity"]
+        self.assertEqual(activity["idle"], "all_idle")
+        codex = next(row for row in activity["hosts"] if row["host"] == "codex")
+        self.assertEqual(codex["source"], "msg_ask")
+
     def test_done_new_person_steering_and_wait_are_ordered(self):
         self.messages.append(record("done", "12:04", "**All finished**", author=self.codex))
         self.assertEqual(self.snapshot()["activity"]["state"], "settled")
@@ -584,6 +597,75 @@ class ActiveIdleTest(unittest.TestCase):
             record("reopen", "12:06", "Topic: msg_topic/T1\nreopened: assess keyboard usage", author=self.codex)
         )
         self.assertEqual(self.snapshot()["activity"]["source"], "msg_reopen")
+
+    def test_person_steering_requires_later_exact_attributable_evidence(self):
+        self.messages += [
+            record("early", "12:01", "Applies: msg_person\nPrewritten", author=self.codex, reply_to="msg_person"),
+            record("person", "12:02", "Use a different config.", author={"kind": "person"}),
+            record("unknown", "12:03", "Applies: msg_person\nClaim", author={"kind": "agent"}, reply_to="msg_person"),
+            record("unrelated", "12:04", "Applies: msg_person/q-policy\nDifferent scope", author=self.codex),
+            record("closed", "12:05", "All finished.", author=self.codex),
+        ]
+        activity = self.snapshot()["activity"]
+        self.assertEqual(activity["source"], "msg_person")
+        self.assertEqual(
+            activity["blockers"], [{"reason": "person steering without a linked response", "source": "msg_person"}]
+        )
+        self.messages.append(record("applied", "12:06", "Applies: msg_person\nGoing ahead.", author=self.codex))
+        for finish in (
+            None,
+            record(
+                "unregistered",
+                "12:07",
+                "All finished.",
+                author={"kind": "agent", "host": "codex", "session": str(UUID(int=99))},
+            ),
+        ):
+            if finish is not None:
+                self.messages.append(finish)
+            activity = self.snapshot()["activity"]
+            self.assertEqual(
+                (activity["state"], activity["source"], activity["blockers"]), ("active", "msg_person", [])
+            )
+        self.messages.append(record("verified", "12:08", "All finished.", author=self.codex))
+        activity = self.snapshot()["activity"]
+        self.assertEqual((activity["state"], activity["source"], activity["blockers"]), ("settled", "msg_verified", []))
+        self.messages.insert(2, record("other", "12:02", "Check the logs too.", author={"kind": "person"}))
+        activity = self.snapshot()["activity"]
+        self.assertEqual((activity["state"], activity["source"]), ("active", "msg_other"))
+        self.assertEqual(
+            activity["blockers"], [{"reason": "person steering without a linked response", "source": "msg_other"}]
+        )
+
+    def test_registered_exact_applies_can_settle_steering_in_its_closeout(self):
+        self.messages = [
+            record("person", "12:02", "Use a different config.", author={"kind": "person"}),
+            record("verified", "12:03", "Applies: msg_person\nAll finished.", author=self.codex),
+        ]
+        activity = self.snapshot()["activity"]
+        self.assertEqual((activity["state"], activity["source"], activity["blockers"]), ("settled", "msg_verified", []))
+
+    def test_person_root_default_replies_do_not_clear_steering(self):
+        self.messages.insert(0, record("health", "11:59", "Investigate the file.", author={"kind": "person"}))
+        self.messages.append(record("general", "12:01", "General conversation", author=self.codex, reply_to=THREAD))
+        self.assertEqual(self.snapshot()["activity"]["blockers"][0]["source"], THREAD)
+        self.messages.append(record("applied", "12:02", f"Applies: {THREAD}\nWill do.", author=self.codex))
+        self.assertEqual(self.snapshot()["activity"]["blockers"], [])
+
+    def test_reserved_stall_envelope_cannot_become_person_steering(self):
+        self.messages.append(
+            record(
+                "nudge",
+                "12:06",
+                team.stall_body("codex", "msg_topic"),
+                author={"kind": "person"},
+                idempotency_key=f"{team.STALL_KEY_PREFIX}{THREAD}/msg_topic/codex/{self.codex['session']}",
+                reply_to=THREAD,
+            )
+        )
+        activity = self.snapshot()["activity"]
+        self.assertEqual(activity["source"], "msg_topic")
+        self.assertEqual(activity["blockers"], [])
 
     def test_older_shipment_does_not_settle_a_new_answer_attached_to_the_same_topic(self):
         self.messages = [

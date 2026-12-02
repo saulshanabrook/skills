@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from plannotator_workstreams import team
 from plannotator_workstreams.routing_compliance import TABLE_PIN
+from plannotator_workstreams.workstream_queue import registrations
 
 
 class PostLintTest(unittest.TestCase):
@@ -439,6 +440,81 @@ class SharedThreadTest(unittest.TestCase):
         self.join("codex")
         team.acknowledge(member, "later")
         self.assertEqual(team.wait_batch(member)["token"], "while-stopped")
+
+    def test_watcher_routes_quiet_ask_reply_to_exact_asking_session(self):
+        alternate_session = str(uuid4())
+        agy_root = team.roster_dir(self.thread) / "agy"
+        alternate = agy_root / alternate_session
+        alternate.mkdir()
+        main = agy_root / self.ids["agy"]
+        reg = json.loads((main / "registration.json").read_text())
+        team.save(alternate / "registration.json", reg | {"session": alternate_session})
+        team.save(alternate / "cursor.json", json.loads((main / "cursor.json").read_text()))
+        (alternate / "enabled").touch()
+        self.post("msg_ask", "agy", body="To: Claude Code\nAsks: claude (Review)")
+        self.post("msg_reply", "claude", body="Clear", reply_to="msg_ask")
+        self.post("msg_explicit", "claude", body="To: codex\nClear", reply_to="msg_ask")
+        self.post("msg_blind", "claude", body="Clear", reply_to="msg_ask", idempotency_key="workstream-piece/one/sid")
+        self.post("msg_fence", "agy", body="To: claude\n```\nAsks: claude (Example)\n```")
+        self.post("msg_example", "claude", body="Clear", reply_to="msg_fence")
+        self.post("msg_unasked", "codex", body="Clear", reply_to="msg_ask")
+        self.post("msg_dangling", "claude", body="Clear", reply_to="msg_absent")
+        self.post("msg_final", "codex", body="To: all\nDelivery sentinel")
+        for host in ("agy", "claude", "codex"):
+            member = team.roster_dir(self.thread) / host / self.ids[host]
+            batch = team.wait_batch(member)
+            self.assertEqual(team.wait_batch(member), batch)
+            self.assertEqual("msg_reply " in batch["text"], host == "agy")
+            self.assertEqual("msg_explicit " in batch["text"], host == "codex")
+            self.assertNotIn("msg_blind ", batch["text"])
+            self.assertNotIn("msg_example ", batch["text"])
+            self.assertNotIn("msg_unasked ", batch["text"])
+            self.assertNotIn("msg_dangling ", batch["text"])
+        self.assertNotIn("msg_reply ", team.wait_batch(alternate)["text"])
+
+    def test_quiet_ask_reply_with_same_registered_author_stays_quiet(self):
+        self.post("msg_ask", "codex", body="To: codex\nAsks: codex (Check)")
+        self.post("msg_self", "codex", body="Checking", reply_to="msg_ask")
+        history = team.project_history(self.journal, self.thread)
+        owners = registrations(self.thread, self.journal)
+        # Health also uses this inference outside notices' raw self-message filter.
+        self.assertEqual(team.quiet_ask_recipient(history["msg_self"][1], history, owners), (None, False))
+
+    def test_nudge_envelope_cannot_wake_a_claude_watcher(self):
+        sid = self.ids["claude"]
+        self.assertEqual(
+            team.notices(
+                [
+                    {
+                        "id": "msg_nudge",
+                        "thread_id": self.thread,
+                        "reply_to": self.thread,
+                        "author": {"kind": "agent"},
+                        "body": team.stall_body("claude", "msg_source"),
+                        "idempotency_key": f"{team.STALL_KEY_PREFIX}{self.thread}/msg_source/claude/{sid}",
+                    }
+                ],
+                sid,
+                "claude",
+            ),
+            ("", None),
+        )
+
+    def test_watcher_quiet_ask_reply_with_hostless_responder_and_ambiguous_parent(self):
+        self.post("msg_ask", "codex", body="To: Antigravity\nAsks: agy (Check)")
+        self.post("msg_other", "claude", body="To: agy\nAsks: agy (Check)")
+        self.post("msg_reply", "agy", body="Clear", reply_to="msg_ask")
+        self.post("msg_applies", "agy", body="Applies: msg_ask\nClear", reply_to=self.thread)
+        claude_registration = team.roster_dir(self.thread) / "claude" / self.ids["claude"] / "registration.json"
+        claude_registration.unlink()
+        self.post("msg_ambiguous", "agy", body="Clear", reply_to="msg_other")
+        member = team.roster_dir(self.thread) / "codex" / self.ids["codex"]
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            batch = team.wait_batch(member)
+        self.assertIn("msg_reply ", batch["text"])
+        self.assertNotIn("msg_applies ", batch["text"])
+        self.assertNotIn("msg_ambiguous ", batch["text"])
+        self.assertIn("Could not verify one recipient for Ask reply msg_ambiguous", err.getvalue())
 
     def test_addressed_wake_matches_first_line_and_aliases(self):
         self.post("several", "agy", body="tO: CoDeX, CLAUDE CODE\r\nPlease review.")

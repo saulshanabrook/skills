@@ -26,13 +26,14 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from . import team
+from . import stall_supervisor, team
 from . import workstream_model as model
 from .handoffs import native_owner, registered_by_session
 from .native_idle import stamp
 from .native_session import launch_directory
 from .session_live import is_session_live
 from .startup_health import HELLO
+from .team import send_launcher_message
 from .workstream_audit import observe
 from .workstream_health import age, health_question_records
 from .workstream_monitor import monitor
@@ -205,37 +206,6 @@ def resolve_thread(
             raise ValueError(f"Expected one Inbox thread matching {thread!r} in {where}; matches: {matches}")
         title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
     return thread, title, project_path
-
-
-def send_launcher_message(payload: dict[str, str | None]) -> dict[str, Any]:
-    # Preserve the active Inbox installation without inheriting the caller's agent identity.
-    env = {
-        key: os.environ[key]
-        for key in (
-            "PATH",
-            "HOME",
-            "TMPDIR",
-            "USER",
-            "LOGNAME",
-            "PLANNOTATOR_DATA_DIR",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-        )
-        if key in os.environ
-    }
-    result = subprocess.run(
-        ["plannotator", "inbox", "call", "send_message", "-"],
-        env=env,
-        input=json.dumps(payload),
-        text=True,
-        capture_output=True,
-    )
-    if result.returncode:
-        raise ValueError(f"Could not send Inbox message: {result.stderr.strip() or result.returncode}")
-    try:
-        return json.loads(result.stdout)
-    except ValueError as exc:
-        raise ValueError("Inbox returned an invalid response. Check the Inbox before retrying.") from exc
 
 
 def create_thread(title: str, project: Path) -> tuple[str, Path]:
@@ -501,6 +471,8 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             # A nonempty pane list comes from the plan that resolved or created this thread.
             assert thread is not None
         launch_panes(args, thread, project_path, panes, planned)
+    if launch and thread is not None and not args.dry_run:
+        stall_supervisor.start(thread, project_path)
     return panes
 
 
@@ -1788,10 +1760,12 @@ def main() -> None:
         if args.action == "pause":
             if args.cwd:
                 parser.error("--cwd applies only to start or resume")
-            thread, _, members, _ = selected_members(args, (args.project or Path.cwd()).expanduser())
+            thread, _, members, project = selected_members(args, (args.project or Path.cwd()).expanduser())
             if TYPE_CHECKING:
                 # Pause resolves an existing thread and requires a registered session for each selected host.
                 assert thread is not None
+            if not args.dry_run:
+                stall_supervisor.pause(thread, project)
             for host, (sid, _) in members.items():
                 if TYPE_CHECKING:
                     assert sid is not None

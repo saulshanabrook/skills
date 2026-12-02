@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from http.client import HTTPConnection, HTTPException
 from itertools import chain
 from pathlib import Path
-from typing import Any, Literal, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, cast
 from uuid import UUID
 
 from . import workstream_model as model
@@ -36,8 +36,13 @@ from .legacy_compat import (
 )
 from .routing_compliance import EFFORTS, LEAVES, TABLE_PIN, parse_delegation
 
+if TYPE_CHECKING:
+    from .handoffs import Owner
+
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
+STALL_KEY_PREFIX = "workstream-stall/"
+STALL_WATCH_HOSTS = ("codex", "agy")
 
 type InboxMessage = dict[str, Any]
 type InboxThread = dict[str, Any]
@@ -1418,6 +1423,38 @@ def render_decisions(thread: InboxThread, entries: Sequence[DecisionEntry]) -> s
     return "\n".join(lines).rstrip()
 
 
+def send_launcher_message(payload: dict[str, str | None], *, timeout: float | None = None) -> dict[str, Any]:
+    # Preserve the active Inbox installation without inheriting the caller's agent identity.
+    env = {
+        key: os.environ[key]
+        for key in (
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "USER",
+            "LOGNAME",
+            "PLANNOTATOR_DATA_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+        )
+        if key in os.environ
+    }
+    result = subprocess.run(
+        ["plannotator", "inbox", "call", "send_message", "-"],
+        env=env,
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+    )
+    if result.returncode:
+        raise ValueError(f"Could not send Inbox message: {result.stderr.strip() or result.returncode}")
+    try:
+        return json.loads(result.stdout)
+    except ValueError as exc:
+        raise ValueError("Inbox returned an invalid response. Check the Inbox before retrying.") from exc
+
+
 def read_decision_thread(thread: str, project: Path | None) -> InboxThread:
     roster_dir(thread)  # Validate the ID without requiring a registration.
     request = {"thread_id": thread, "format": "full"}
@@ -1462,12 +1499,76 @@ def read_window_decisions(inbox_file: Path, thread: str, project: Path | None) -
         raise ValueError(f"Could not refresh decisions for {thread}: {exc}") from exc
 
 
+def body_asks(body: str) -> list[tuple[str, str]]:
+    """Read the canonical Asks line without matching quoted examples or native cards."""
+    for line in unfenced_lines(message_content(body), skip_cards=True):
+        if line and line.startswith("Asks: "):
+            value = line.removeprefix("Asks: ")
+            if not ASK.sub("", value).strip(" ,\t"):
+                return [
+                    (LEGACY_ASK_HOSTS.get(match[1].lower(), match[1].lower()), match[2].strip())
+                    for match in ASK.finditer(value)
+                ]
+            break
+    return []
+
+
+def quiet_ask_recipient(
+    message: InboxMessage, history: JournalRows, registered: Mapping[str, Owner]
+) -> tuple[Owner | None, bool]:
+    """Route a quiet reply only with earlier, same-thread addressed Ask and exact identities."""
+    from .workstream_queue import journal_owner
+
+    body = message.get("body") or ""
+    thread = message.get("thread_id")
+    reply = message.get("reply_to")
+    if (
+        message["author"]["kind"] != "agent"
+        or ADDRESS_LINE.match(body)
+        or (message.get("idempotency_key") or "").startswith("workstream-piece/")
+        or not isinstance(thread, str)
+        or not isinstance(reply, str)
+        or reply == thread
+    ):
+        return None, False
+    prior = history.get(reply)
+    current = history.get(message["id"])
+    if prior is None or current is None:
+        return None, False
+    seq, parent = prior
+    if seq >= current[0] or parent.get("thread_id") != thread or parent["author"]["kind"] != "agent":
+        return None, False
+    parent_body = parent.get("body") or ""
+    address = ADDRESS_LINE.match(parent_body)
+    asked = {host for host, _ in body_asks(parent_body)}
+    if not address or not asked or (parent.get("idempotency_key") or "").startswith("workstream-piece/"):
+        return None, False
+    addressed = {name.strip().casefold() for name in address[1].split(",")}
+    expected = {host for host in asked if addressed & (ADDRESS_ALIASES[host] | {"all"})}
+    responder = journal_owner(message, registered)
+    if responder is None:
+        return None, bool(expected)
+    if responder.host not in expected:
+        return None, False
+    recipient = journal_owner(parent, registered)
+    if recipient is None:
+        return None, True
+    if recipient == responder:
+        return None, False
+    return recipient, False
+
+
+def stall_body(host: str, source: str) -> str:
+    return f"To: {host}\n\nWorkstreams detected a stall on {source}. Check the Inbox and continue if you can."
+
+
 def notices(
     posts: Iterable[InboxMessage],
     session: str,
     host: str,
-    history: Mapping[str, tuple[int, InboxMessage]] | None = None,
+    history: JournalRows | None = None,
     preview_limit: int | None = None,
+    registered: Mapping[str, Owner] | None = None,
 ) -> tuple[str, str | None]:
     aliases = ADDRESS_ALIASES[host] | {"all"}
     parts = []
@@ -1479,9 +1580,37 @@ def notices(
             continue
         body = m.get("body") or ""
         audience = ""
-        if author["kind"] != "person":
+        key = m.get("idempotency_key") or ""
+        if key.startswith(STALL_KEY_PREFIX):
+            # This machine message must never fall through to host-wide or person delivery.
+            match = re.fullmatch(
+                rf"({THREAD_ID.pattern})/({THREAD_ID.pattern})/({ROUND_OWNER})", key[len(STALL_KEY_PREFIX) :]
+            )
+            if (
+                match is None
+                or host not in STALL_WATCH_HOSTS
+                or m.get("thread_id") != match[1]
+                or m.get("reply_to") != match[1]
+                or match[3] != f"{host}/{session}"
+                or body != stall_body(host, match[2])
+            ):
+                continue
+        elif author["kind"] != "person":
             address = ADDRESS_LINE.match(body)
-            if not address or aliases.isdisjoint(name.strip().casefold() for name in address[1].split(",")):
+            if address:
+                if aliases.isdisjoint(name.strip().casefold() for name in address[1].split(",")):
+                    continue
+            elif history is not None and registered is not None:
+                recipient, ambiguous = quiet_ask_recipient(m, history, registered)
+                if ambiguous:
+                    print(
+                        f"workstream-thread: Could not verify one recipient for Ask reply {m['id']}. "
+                        "Use an explicit first-line To header.",
+                        file=sys.stderr,
+                    )
+                if recipient is None or (recipient.host, recipient.session) != (host, session):
+                    continue
+            else:
                 continue
         else:
             parent = history.get(m.get("reply_to")) if history else None
@@ -1529,6 +1658,8 @@ def notices(
 
 def wait_batch(member: Path, ready: Callable[[], bool] | None = None) -> WakeBatch | None:
     """Subscribe before draining to close the check/sleep race."""
+    from .workstream_queue import registrations
+
     reg = json.loads((member / "registration.json").read_text())
     journal = Path(reg["journal"])
     with contextlib.ExitStack() as stack:
@@ -1566,10 +1697,27 @@ def wait_batch(member: Path, ready: Callable[[], bool] | None = None) -> WakeBat
                     return state["pending"]
                 old = state["offset"], state.get("inode")
                 posts = scan(journal, state, reg["thread"], limit=None if ready else 16)
-                history = None
-                if any(post["author"]["kind"] == "person" and post.get("reply_to") for post in posts):
+                needs_ask_history = any(
+                    post["author"]["kind"] == "agent"
+                    and not ADDRESS_LINE.match(post.get("body") or "")
+                    and post.get("reply_to") not in (None, reg["thread"])
+                    for post in posts
+                )
+                history = owners = None
+                if needs_ask_history or any(
+                    post["author"]["kind"] == "person" and post.get("reply_to") for post in posts
+                ):
                     history = project_history(journal, reg["thread"])
-                body, token = notices(posts, reg["session"], reg["host"], history, preview_limit=16 if ready else None)
+                if needs_ask_history:
+                    owners = registrations(reg["thread"], journal, project=Path(reg["project"]).resolve())
+                body, token = notices(
+                    posts,
+                    reg["session"],
+                    reg["host"],
+                    history,
+                    preview_limit=16 if ready else None,
+                    registered=owners,
+                )
                 if body:
                     state["pending"] = {
                         "token": token,
@@ -1596,6 +1744,17 @@ def acknowledge(member: Path, token: str | None) -> None:
         if (state.get("pending") or {}).get("token") == token:
             del state["pending"]
             save(member / "cursor.json", state)
+
+
+def watcher_running(member: Path) -> bool:
+    try:
+        with (member / "watch.lock").open("rb") as guard:
+            fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False
 
 
 def codex_queue_available(session: str) -> bool:
@@ -1878,14 +2037,7 @@ def main() -> None:
             enabled = (file.parent / "enabled").exists()
             watcher = "session-managed" if enabled else "stopped"
             if reg["host"] != "claude":
-                guard = file.parent / "watch.lock"
-                watcher = "stopped"
-                if guard.exists():
-                    try:
-                        with guard.open("rb") as f:
-                            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        watcher = "running"
+                watcher = "running" if watcher_running(file.parent) else "stopped"
             rows.append(reg | {"registered_for_delivery": enabled, "watcher": watcher})
         if a.action == "peer-log":
             active = [r for r in rows if r["registered_for_delivery"]] or rows

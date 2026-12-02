@@ -36,6 +36,8 @@ class WorkspaceTest(unittest.TestCase):
         self.patch(workspace.shutil, "which", side_effect=lambda host: f"/bin/{host}")
         self.patch(workspace, "is_session_live", return_value=False)
         self.patch(workspace, "launch_directory", side_effect=lambda reg: Path(reg["cwd"]) if reg.get("cwd") else None)
+        self.stall_start = self.patch(workspace.stall_supervisor, "start")
+        self.stall_pause = self.patch(workspace.stall_supervisor, "pause")
         env = patch.dict(os.environ, XDG_STATE_HOME=str(self.root))
         env.start()
         self.addCleanup(env.stop)
@@ -301,12 +303,14 @@ class WorkspaceTest(unittest.TestCase):
         self.assertFalse(workspace.team.workstreams_state_dir().exists())
         run.assert_not_called()
         create.assert_not_called()
+        self.stall_start.assert_not_called()
 
     def test_resume_leaves_focus_to_iterm_even_when_opening_agy(self):
         sid = self.register("agy", self.root)
         run = self.patch(workspace.subprocess, "run")
         with patch.object(sys, "argv", ["workspace", "resume", self.title, "--project", str(self.root)]):
             workspace.main()
+        self.stall_start.assert_called_once_with(self.thread, self.root)
         self.assertEqual(run.call_args.args[0][3:5], ["split", "0"])
         (receipt,) = (workspace.team.roster_dir(self.thread) / "startup").glob("*.json")
         expected = json.loads(receipt.read_text())["hosts"]["agy"]
@@ -677,6 +681,7 @@ class WorkspaceTest(unittest.TestCase):
         run = self.patch(workspace.subprocess, "run")
         with contextlib.redirect_stdout(io.StringIO()):
             workspace.main()
+        self.stall_pause.assert_called_once_with(self.thread, self.root)
         run.assert_called_once_with(
             [
                 sys.executable,
