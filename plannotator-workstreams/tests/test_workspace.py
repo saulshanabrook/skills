@@ -94,6 +94,15 @@ class WorkspaceTest(unittest.TestCase):
                 else:
                     self.assertEqual(command, default[name])
 
+    def test_thread_id_does_not_match_a_title(self):
+        missing = "msg_missing"
+        self.add_thread("msg_other", missing)
+        self.register("agy", self.root, thread="msg_other")
+        with self.assertRaisesRegex(ValueError, "Expected one Inbox thread"):
+            workspace.resolve_thread(missing, self.root)
+        with self.assertRaisesRegex(ValueError, "No registered workstream"):
+            workspace.resolve_thread(missing, self.root, registered=True)
+
     def test_orchestration_opt_in_applies_to_launch_and_resume_and_can_be_revoked(self):
         def config(*args):
             output = io.StringIO()

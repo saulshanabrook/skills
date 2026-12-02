@@ -95,9 +95,12 @@ def inbox_thread_name_key(name):
 
 
 def resolve_thread(thread, project_path, *, registered=False, use_primary_worktree=False, allow_create=False):
+    exact_id = team.THREAD_ID.fullmatch(thread) is not None
     if registered:
         matches = [
-            (title, Path(root), tid) for title, root, _, tid, _ in registered_workstreams() if thread in (tid, title)
+            (title, Path(root), tid)
+            for title, root, _, tid, _ in registered_workstreams()
+            if thread == (tid if exact_id else title)
         ]
         if len(matches) != 1:
             if matches:
@@ -117,17 +120,16 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
                 missing = exc
             else:
                 missing = None
-            matches = (
-                [thread]
-                if thread in rows and rows[thread][1]["thread_id"] == thread
-                else [
+            if exact_id:
+                matches = [thread] if thread in rows and rows[thread][1]["thread_id"] == thread else []
+            else:
+                matches = [
                     record["id"]
                     for _, record in rows.values()
                     if record["id"] == record["thread_id"]
                     and (record.get("thread_name") or record.get("subject")) == thread
                 ]
-            )
-            if not matches and allow_create and not team.THREAD_ID.fullmatch(thread):
+            if not matches and allow_create and not exact_id:
                 key = inbox_thread_name_key(thread)
                 matches = [
                     record["id"]
@@ -147,7 +149,7 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
                     project = project_path = primary
                     use_primary_worktree = False
                     continue
-            if not matches and allow_create and not team.THREAD_ID.fullmatch(thread):
+            if not matches and allow_create and not exact_id:
                 return None, thread, project_path
             if missing and project == original_project:
                 raise missing

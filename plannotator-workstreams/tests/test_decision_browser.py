@@ -1,9 +1,13 @@
+import asyncio
+import subprocess
+import sys
 import unittest
 from dataclasses import replace
+from threading import Event
 from unittest.mock import patch
 
 from textual.containers import VerticalScroll
-from textual.widgets import Markdown, OptionList, Static
+from textual.widgets import Button, Markdown, OptionList, Static
 
 from plannotator_workstreams import workspace
 from plannotator_workstreams.decision_browser import (
@@ -13,6 +17,7 @@ from plannotator_workstreams.decision_browser import (
     DiscussionSource,
     IndexScreen,
     ReaderScreen,
+    ResumeScreen,
     WorkstreamsScreen,
 )
 
@@ -115,6 +120,141 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIs(app.screen, hub)
             self.assertEqual(options.highlighted, 0)
+
+    async def test_hub_actions_run_once_on_highlighted_row_and_refresh(self):
+        first = ("2026-11-30 09:10", "Same title", "/project/first", "agy", "msg_first")
+        second = ("2026-11-30 09:05", "Same title", "/project/second", "codex", "msg_second")
+        streams = [first, second]
+        started = Event()
+        release = Event()
+
+        def run(command, **kwargs):
+            if command[5] == "pause":
+                started.set()
+                if not release.wait(10):
+                    raise AssertionError("Pause was not released")
+                streams[:] = [(*second[:3], "codex (paused)", second[4]), first]
+                return subprocess.CompletedProcess(command, 0, "Paused codex", "")
+            return subprocess.CompletedProcess(command, 0, "", "codex is already active")
+
+        app = DecisionBrowser(
+            "Workstreams",
+            None,
+            load_workstreams=lambda: list(streams),
+            thread_loader=lambda *_: lambda: snapshot(["A"]),
+        )
+        prefix = [sys.executable, "-I", "-B", "-m", "plannotator_workstreams.workspace"]
+        target = ["msg_second", "--project", "/project/second"]
+        with (
+            patch("plannotator_workstreams.decision_browser.subprocess.run", side_effect=run) as dispatch,
+            patch.object(app, "notify") as notify,
+        ):
+            async with app.run_test(size=(80, 24)) as pilot:
+                await app.workers.wait_for_complete()
+                hub = app.screen
+                choices = hub.query_one(OptionList)
+                try:
+                    await pilot.press("down", "p")
+                    self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                    notify.assert_called_once_with("Running…", title="Pause · Same title", markup=False)
+                    await pilot.press("p", "u", "r")
+                    self.assertEqual(dispatch.call_count, 1)
+                    self.assertIs(app.screen, hub)
+                finally:
+                    release.set()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                self.assertEqual(dispatch.call_args.args[0], [*prefix, "pause", *target])
+                self.assertEqual(dispatch.call_args.kwargs["stdin"], subprocess.DEVNULL)
+                self.assertEqual(choices.highlighted, 0)
+                self.assertIn("codex (paused)", str(choices.highlighted_option.prompt))
+                self.assertEqual(notify.call_args.args[0], "Paused codex")
+
+                await pilot.press("u")
+                dialog = app.screen
+                self.assertIsInstance(dialog, ResumeScreen)
+                self.assertIn("/project/second\nmsg_second", str(dialog.query_one(Static).content))
+                self.assertEqual(dialog.focused.id, "cancel")
+                self.assertEqual(dispatch.call_count, 1)
+                await pilot.press("enter")
+                self.assertIs(app.screen, hub)
+                self.assertEqual(dispatch.call_count, 1)
+                await pilot.press("u", "escape")
+                self.assertIs(app.screen, hub)
+                self.assertEqual(dispatch.call_count, 1)
+
+                await pilot.press("u")
+                choices.highlighted = 1
+                await pilot.press("tab")
+                self.assertIs(app.screen.focused, app.screen.query_one("#resume", Button))
+                await pilot.press("enter")
+                await app.workers.wait_for_complete()
+                self.assertEqual(dispatch.call_args.args[0], [*prefix, "resume", *target])
+                self.assertEqual(dispatch.call_args.kwargs["stdin"], subprocess.DEVNULL)
+                self.assertEqual(notify.call_args.args[0], "codex is already active")
+                self.assertEqual(notify.call_args.kwargs["severity"], "warning")
+
+                await pilot.press("enter")
+                await app.workers.wait_for_complete()
+                self.assertIsInstance(app.screen, IndexScreen)
+                await pilot.press("p", "u", "enter")
+                self.assertIsInstance(app.screen, ReaderScreen)
+                await pilot.press("p", "u")
+                self.assertEqual(dispatch.call_count, 2)
+
+    async def test_hub_actions_require_selection_and_show_cli_failures(self):
+        streams = []
+        app = DecisionBrowser("Workstreams", None, load_workstreams=lambda: list(streams))
+        failure = "Choose a registered codex --session codex=UUID from ['first', 'second']"
+        with (
+            patch(
+                "plannotator_workstreams.decision_browser.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 1, "", failure),
+            ) as dispatch,
+            patch.object(app, "notify") as notify,
+        ):
+            async with app.run_test(size=(80, 24)) as pilot:
+                await app.workers.wait_for_complete()
+                await pilot.press("p", "u")
+                dispatch.assert_not_called()
+
+                streams.append(("—", "Registered stream", "/project", "codex", "msg_stream"))
+                await pilot.press("r")
+                await app.workers.wait_for_complete()
+                await pilot.press("u", "tab", "enter")
+                await app.workers.wait_for_complete()
+                dispatch.assert_called_once()
+                notify.assert_called_with(failure, title="Resume · Registered stream", severity="error", markup=False)
+
+    async def test_hub_actions_show_timeout_and_spawn_error(self):
+        streams = [("—", "Registered stream", "/project", "codex", "msg_stream")]
+        app = DecisionBrowser("Workstreams", None, load_workstreams=lambda: streams)
+        with (
+            patch(
+                "plannotator_workstreams.decision_browser.subprocess.run",
+                side_effect=[subprocess.TimeoutExpired([], 60), OSError("could not spawn command")],
+            ) as dispatch,
+            patch.object(app, "notify") as notify,
+        ):
+            async with app.run_test(size=(80, 24)) as pilot:
+                await app.workers.wait_for_complete()
+                hub = app.screen
+                await pilot.press("u", "tab", "enter")
+                await app.workers.wait_for_complete()
+                self.assertEqual(dispatch.call_args.kwargs["timeout"], 60)
+                notify.assert_called_with(
+                    "Timed out after 60 seconds. Check delivery state and iTerm2 panes before retrying.",
+                    title="Resume · Registered stream",
+                    severity="error",
+                    markup=False,
+                )
+                await pilot.press("r", "p")
+                await app.workers.wait_for_complete()
+                self.assertIs(app.screen, hub)
+                self.assertEqual(dispatch.call_count, 2)
+                notify.assert_called_with(
+                    "could not spawn command", title="Pause · Registered stream", severity="error", markup=False
+                )
 
     async def test_grouped_index_keeps_lane_only_keys_and_follows_selection_across_closure(self):
         def post(mid, body):

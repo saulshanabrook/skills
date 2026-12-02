@@ -70,6 +70,8 @@ workstream resume 'My task thread' --project "$PROJECT"
 
 `list` sorts active streams by latest Inbox post; `--all` includes archived streams. Status, pause and resume resolve names or IDs across projects. Pause stops wakes and preserves the read cursor. A participating host records the [pause handoff](src/plannotator_workstreams/references/collaboration.md#pauses-and-missing-hosts) and closes its pane separately. Resume reopens paused sessions in their saved directories. For launch, use `--cwd HOST=DIR` to set a host's directory, `--layout tabs` for separate tabs, and `--dry-run` to preview commands without creating the thread. `--no-codex-memory` passes `--disable memories` only to Codex for isolated runs. The launcher labels panes `Thread (host)`, uses lightweight coordinator defaults and focuses agy first when launched. See the [model and effort guide](src/plannotator_workstreams/references/model-routing.md) for host choices. Omit `--task` to type the request in agy or the Inbox.
 
+In the Workstreams Hub (`workstream`), highlight a registered stream and press `p` to pause or `u` to review and confirm a resume in iTerm2. Both actions use the CLI defaults. Press Esc to cancel a resume or `r` to refresh the Hub.
+
 ### Join manually or recover a subscription
 
 Only a top-level host joins. Start a new session for a different audience because registration shares persisted transcripts. From another host, invite a peer with “Use plannotator-workstreams to join Inbox thread THREAD in PROJECT. Register your session, subscribe and post a hello.”

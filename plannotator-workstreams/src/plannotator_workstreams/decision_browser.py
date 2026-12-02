@@ -1,4 +1,4 @@
-"""Interactive, read-only browser for Workstreams and their decisions."""
+"""Interactive Workstreams Hub and decision browser."""
 
 import subprocess
 import sys
@@ -88,6 +88,28 @@ class AimScreen(ModalScreen):
 
     def on_mount(self):
         self.query_one(VerticalScroll).focus()
+
+
+class ResumeScreen(ModalScreen[bool]):
+    BINDINGS = [Binding("escape", "dismiss(False)", "Cancel", key_display="Esc")]
+
+    def __init__(self, name, root, thread):
+        super().__init__()
+        self.target = f"{name}\n{root}\n{thread}"
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="resume-dialog"):
+            yield Static(f"Resume registered sessions in iTerm2?\n\n{self.target}", markup=False)
+            with Horizontal():
+                yield Button("Cancel", id="cancel")
+                yield Button("Resume", id="resume", variant="primary")
+
+    def on_mount(self):
+        self.query_one("#cancel", Button).focus()
+
+    @on(Button.Pressed)
+    def choose(self, event):
+        self.dismiss(event.button.id == "resume")
 
 
 class IndexScreen(Screen):
@@ -206,13 +228,18 @@ class IndexScreen(Screen):
 
 class WorkstreamsScreen(Screen):
     app: DecisionBrowser
-    BINDINGS = [Binding("r", "refresh_workstreams", "Refresh")]
+    BINDINGS = [
+        Binding("r", "refresh_workstreams", "Refresh"),
+        Binding("p", "manage_workstream('pause')", "Pause"),
+        Binding("u", "manage_workstream('resume')", "Resume"),
+    ]
 
     def __init__(self):
         super().__init__()
         self.streams = {}
         self.rows = {}
         self.worker = None
+        self.action_worker = None
 
     def compose(self) -> ComposeResult:
         yield Static("Workstreams", classes="screen-title", markup=False)
@@ -226,6 +253,65 @@ class WorkstreamsScreen(Screen):
     def action_refresh_workstreams(self):
         if self.worker is None or self.worker.is_finished:
             self.worker = self.fetch_workstreams()
+
+    def action_manage_workstream(self, action):
+        if self.action_worker is not None and not self.action_worker.is_finished:
+            return
+        highlighted = self.query_one(DecisionIndex).highlighted
+        if highlighted is None or not 0 <= highlighted < len(self.rows):
+            self.app.notify("No workstream selected.", severity="warning")
+            return
+        root, thread = list(self.rows)[highlighted]
+        name = self.streams[(root, thread)]
+        title = f"{action.capitalize()} · {name}"
+
+        def dispatch(confirmed):
+            if confirmed:
+                self.app.notify("Running…", title=title, markup=False)
+                self.action_worker = self.run_workstream_action(action, root, thread, title)
+
+        if action == "resume":
+            self.app.push_screen(ResumeScreen(name, root, thread), dispatch)
+        else:
+            dispatch(True)
+
+    @work(thread=True)
+    def run_workstream_action(self, action, root, thread, title):
+        command = [
+            sys.executable,
+            "-I",
+            "-B",
+            "-m",
+            "plannotator_workstreams.workspace",
+            action,
+            thread,
+            "--project",
+            root,
+        ]
+        try:
+            result = subprocess.run(
+                command, stdin=subprocess.DEVNULL, text=True, errors="replace", capture_output=True, timeout=60
+            )
+        except subprocess.TimeoutExpired as exc:
+            self.app.notify(
+                f"Timed out after {exc.timeout:g} seconds. Check delivery state and iTerm2 panes before retrying.",
+                title=title,
+                severity="error",
+                markup=False,
+            )
+        except OSError as exc:
+            self.app.notify(str(exc), title=title, severity="error", markup=False)
+        else:
+            warnings = result.stderr.strip()
+            if result.returncode:
+                message = warnings or result.stdout.strip() or f"Command exited with status {result.returncode}."
+                self.app.notify(message, title=title, severity="error", markup=False)
+            elif warnings:
+                self.app.notify(warnings, title=title, severity="warning", markup=False)
+            else:
+                message = result.stdout.strip() if action == "pause" else "Resume command completed."
+                self.app.notify(message or "Pause command completed.", title=title, markup=False)
+        self.app.call_from_thread(self.action_refresh_workstreams)
 
     @work(thread=True)
     def fetch_workstreams(self):
@@ -461,8 +547,11 @@ class DecisionBrowser(App):
     #index-summary { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
     #index-title { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
     #index-aim { height: 1; padding: 0 2; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
-    AimScreen { align: center middle; }
+    AimScreen, ResumeScreen { align: center middle; }
     #aim-dialog { width: 1fr; max-width: 92; height: auto; max-height: 80%; padding: 1 2; background: $panel; }
+    #resume-dialog { width: 1fr; max-width: 72; height: auto; padding: 1 2; background: $panel; }
+    #resume-dialog Horizontal { height: auto; margin-top: 1; }
+    #resume-dialog Button { margin-right: 1; }
     #index-columns { height: 1; padding: 0 1; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     #decisions, #workstreams {
         width: 1fr; height: 1fr; padding: 0 1; border: none;
