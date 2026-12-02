@@ -1505,13 +1505,38 @@ def deliver(host, session, batch):
         exe = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE") or "agy"
         prefix = [exe] if "agentapi" in Path(exe).name.lower() else [exe, "agentapi"]
         command = [*prefix, "send-message", session, batch["text"]]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        # TimeoutExpired includes the command arguments, including the private wake text.
+        raise RuntimeError(f"{host} delivery timed out. Check the destination before retrying.") from None
+    if host == "agy":
+        try:
+            response = json.loads(result.stdout)
+        except ValueError:
+            response = {}
+        error = response.get("error") if isinstance(response, dict) else None
+        if isinstance(error, str) and (
+            error == "ANTIGRAVITY_LS_ADDRESS is not set"
+            or error.startswith("rpc error: code = Unavailable desc = connection error:")
+            or (
+                error.startswith(("rpc error: code = PermissionDenied", "rpc error: code = Unauthenticated"))
+                and "csrf" in error.casefold()
+            )
+        ):
+            raise RuntimeError(
+                "Antigravity server connection or CSRF rejected. The batch remains pending. "
+                "Check the destination, then run workstream-thread start from the current Antigravity session."
+            )
+        if not result.returncode and (
+            not isinstance(response, dict)
+            or error
+            or not isinstance(response.get("response"), dict)
+            or "sendMessage" not in response["response"]
+        ):
+            raise RuntimeError("Unconfirmed agy delivery. Check the destination before retrying.")
     if result.returncode:
         raise RuntimeError(f"{host} delivery exited {result.returncode}. Check the destination before retrying.")
-    if host == "agy":
-        response = json.loads(result.stdout)
-        if response.get("error") or "sendMessage" not in (response.get("response") or {}):
-            raise RuntimeError("Unconfirmed agy delivery. Check the destination before retrying.")
     return "queued; inspect resume warning" if result.stderr.strip() else "accepted by host"
 
 

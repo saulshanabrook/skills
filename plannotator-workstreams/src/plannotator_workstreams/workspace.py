@@ -1,4 +1,4 @@
-"""List Plannotator workstreams, review decisions, or manage agent panes."""
+"""List Plannotator workstreams, review decisions, monitor health, or manage agent panes."""
 
 import argparse
 import json
@@ -31,6 +31,7 @@ from .session_live import is_session_live
 from .startup_health import HELLO
 from .workstream_audit import observe
 from .workstream_health import age, health_question_records
+from .workstream_monitor import monitor
 from .workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, QueueSnapshot, with_coordination
 from .workstream_projection import project as project_status
 from .workstream_queue import registrations as queue_registrations
@@ -1416,7 +1417,7 @@ def browse_workstreams(thread=None, project=None, item=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("list", "status", "start", "resume", "pause", "config"))
+    parser.add_argument("action", choices=("list", "status", "monitor", "start", "resume", "pause", "config"))
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name, or config operation get/set")
     parser.add_argument("item", nargs="?", help="Decision row/message ID or config key")
     parser.add_argument("value", nargs="?", help="Value for config set")
@@ -1457,11 +1458,15 @@ def main():
     parser.add_argument("--view", choices=STATUS_VIEWS, help="List the rows counted in one status lane")
     parser.add_argument("--plain", "--no-tui", action="store_true", help="Print status without opening the TUI")
     parser.add_argument("--aim", action="store_true", help="Print only the current workstream aim")
+    parser.add_argument("--interval", type=int, metavar="SECONDS", help="Monitor sampling delay, 5–3600 (default: 60)")
+    parser.add_argument("--samples", type=int, metavar="COUNT", help="Stop monitoring after COUNT samples")
     try:
         if len(sys.argv) == 1 and sys.stdin.isatty() and sys.stdout.isatty():
             browse_workstreams()
             return
         args = parser.parse_args(["list"] if len(sys.argv) == 1 else None)
+        if (args.interval is not None or args.samples is not None) and args.action != "monitor":
+            parser.error("--interval and --samples apply only to monitor")
         if args.task is not None and args.action != "start":
             parser.error("--task applies only to start")
         if args.json and args.action != "status":
@@ -1501,8 +1506,15 @@ def main():
             parser.error("--all applies only to list")
         if not args.thread:
             parser.error(f"{args.action} requires a thread name or ID")
-        if args.action == "status":
-            if args.host or args.session or args.cwd or args.layout or args.dry_run:
+        if args.action in ("status", "monitor"):
+            if args.action == "monitor":
+                if args.host or args.session or args.cwd or args.layout or args.dry_run:
+                    parser.error("Use monitor THREAD [--project DIR] [--interval SECONDS] [--samples COUNT]")
+                if args.interval is not None and not 5 <= args.interval <= 3600:
+                    parser.error("--interval must be between 5 and 3600 seconds")
+                if args.samples is not None and args.samples < 1:
+                    parser.error("--samples must be positive")
+            elif args.host or args.session or args.cwd or args.layout or args.dry_run:
                 parser.error("Use status THREAD [ITEM | --view LANE | --aim] [--project DIR] [--plain] [--json]")
             thread, project = args.thread, args.project
             if not team.THREAD_ID.fullmatch(thread):
@@ -1511,6 +1523,17 @@ def main():
                     project.expanduser() if project else Path.cwd(),
                     registered=project is None,
                 )
+            if args.action == "monitor":
+                data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True, timeout=2).strip())
+                with suppress(KeyboardInterrupt):
+                    monitor(
+                        data_dir / "inbox" / "inbox.json",
+                        thread,
+                        project.expanduser() if project is not None else None,
+                        interval=args.interval if args.interval is not None else 60,
+                        samples=args.samples,
+                    )
+                return
             if not (args.json or args.view or args.plain or args.aim) and sys.stdin.isatty() and sys.stdout.isatty():
                 browse_workstreams(thread, project, args.item)
                 return

@@ -574,6 +574,59 @@ class SharedThreadTest(unittest.TestCase):
         ):
             team.deliver("agy", self.ids["agy"], {"text": "event"})
 
+    def test_agy_server_failure_preserves_the_batch_for_restart(self):
+        session = self.ids["agy"]
+        member = team.roster_dir(self.thread) / "agy" / session
+        self.post("msg_deliver")
+        serve = ("--host", "agy", "--session", session)
+        for status, error in (
+            (1, "rpc error: code = Unavailable desc = connection error: private-fixture-port"),
+            (1, "rpc error: code = PermissionDenied desc = invalid private-fixture CSRF token"),
+            (1, "rpc error: code = Unauthenticated desc = invalid private-fixture csrf token"),
+            (0, "ANTIGRAVITY_LS_ADDRESS is not set"),
+        ):
+            with self.subTest(error=error):
+                result = subprocess.CompletedProcess([], status, json.dumps({"error": error}), "")
+                with (
+                    patch.object(team.subprocess, "run", return_value=result) as run,
+                    self.assertRaisesRegex(RuntimeError, "start from the current Antigravity session") as failure,
+                ):
+                    self.cli("serve", *serve)
+                self.assertNotIn("private-fixture", str(failure.exception))
+                run.assert_called_once()
+                batch = json.loads((member / "cursor.json").read_text())["pending"]
+                self.assertEqual(batch["token"], "msg_deliver")
+                self.assertTrue((member / "enabled").exists())
+
+        def fresh_server(command, **kwargs):
+            self.assertEqual(command[-2:], [session, batch["text"]])
+            (member / "enabled").unlink()
+            return subprocess.CompletedProcess(command, 0, '{"response":{"sendMessage":{}}}', "")
+
+        with patch.object(team.subprocess, "run", side_effect=fresh_server) as run:
+            self.cli("serve", *serve)
+        run.assert_called_once()
+        self.assertNotIn("pending", json.loads((member / "cursor.json").read_text()))
+
+    def test_agy_non_csrf_permission_failure_uses_generic_delivery_error(self):
+        result = subprocess.CompletedProcess(
+            [], 1, '{"error":"rpc error: code = PermissionDenied desc = private recipient rejected"}', ""
+        )
+        with (
+            patch.object(team.subprocess, "run", return_value=result) as run,
+            self.assertRaisesRegex(RuntimeError, "^agy delivery exited 1[.] Check the destination before retrying[.]$"),
+        ):
+            team.deliver("agy", self.ids["agy"], {"text": "event"})
+        run.assert_called_once()
+
+    def test_delivery_timeout_does_not_echo_the_wake(self):
+        timeout = subprocess.TimeoutExpired(["agy", "private wake"], 30)
+        with (
+            patch.object(team.subprocess, "run", side_effect=timeout),
+            self.assertRaisesRegex(RuntimeError, "^agy delivery timed out. Check the destination before retrying.$"),
+        ):
+            team.deliver("agy", self.ids["agy"], {"text": "private wake"})
+
     def test_history_and_personal_bookmarks(self):
         self.post("msg_second", thread="msg_second")
         self.post("late")
