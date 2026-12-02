@@ -78,13 +78,13 @@ def journal_for(project, *, data_dir=None):
     raise ProjectJournalMissing(f"No Inbox project journal for {project}. Create the thread or use --project DIR.")
 
 
-def journal_messages(journal, thread=None, *, through=None, strict=False):
+def journal_messages(journal, thread=None, *, through=None, strict=False, allow_incomplete_tail=False):
     """Read complete message appends, optionally bounded by the project cursor."""
     prior = 0
     with journal.open("rb") as stream:
         for line in stream:
             if not line.endswith(b"\n"):
-                if strict:
+                if strict and not allow_incomplete_tail:
                     raise ValueError("Incomplete Inbox journal append")
                 break
             event = json.loads(line)
@@ -109,14 +109,22 @@ def journal_messages(journal, thread=None, *, through=None, strict=False):
 
 def project_history(journal, thread=None, *, until=None):
     """Use first append order, applying revisions only through the requested cutoff."""
+    rows, _ = replay_history(journal_messages(journal, thread), until=until)
+    return rows
+
+
+def replay_history(appends, *, until=None):
+    """Replay complete appends and retain the last append even if it was an edit."""
     rows = {}
-    for seq, record in journal_messages(journal, thread):
+    boundary = None
+    for seq, record in appends:
         mid = record["id"]
         first = rows[mid][0] if mid in rows else seq
         rows[mid] = first, record
+        boundary = seq, mid
         if mid == until:
             break
-    return rows
+    return rows, boundary
 
 
 def history_command(args):
@@ -1526,6 +1534,7 @@ def main():
             "decisions",
             "usage",
             "audit",
+            "export",
             "catch-up",
             "start",
             "serve",
@@ -1540,11 +1549,11 @@ def main():
     )
     p.add_argument("thread", nargs="?")
     p.add_argument("--after", help="Exclusive Inbox message ID, or numeric cursor for history")
-    p.add_argument("--until", metavar="MSG_ID", help="Inclusive Inbox cutoff for usage or audit")
-    p.add_argument("--topic", metavar="REF", help="Piece topic, or filter usage and audit by topic")
+    p.add_argument("--until", metavar="MSG_ID", help="Inclusive Inbox cutoff for usage, audit, or export")
+    p.add_argument("--topic", metavar="REF", help="Piece topic, or filter usage, audit, and export by topic")
     p.add_argument("--round", metavar="MSG_ID", help="Driver message for a piece round")
     p.add_argument("--frozen", type=Path, metavar="FILE", help="Frozen raw return for a piece")
-    p.add_argument("--journal", type=Path, help="Read usage or audit Inbox evidence from a saved journal")
+    p.add_argument("--journal", type=Path, help="Read usage, audit, or export evidence from a saved Inbox journal")
     p.add_argument("--ready", action="store_true", help="Print a one-line usage summary")
     p.add_argument("--limit", type=int)
     p.add_argument("--json", action="store_true", help="Structured JSON (JSON Lines for history)")
@@ -1584,6 +1593,29 @@ def main():
             diagnostics = post_lint(stream.read(POST_LINT_BODY_LIMIT + 1))
         if diagnostics:
             p.exit(1, "".join(f"workstream-thread lint: {diagnostic}\n" for diagnostic in diagnostics))
+        return
+    if a.action == "export":
+        from .workstream_export import export_evidence, export_markdown
+
+        allowed = {"action", "thread", "project", "journal", "after", "until", "topic", "json"}
+        if (
+            not a.thread
+            or not THREAD_ID.fullmatch(a.thread)
+            or (a.project is not None and a.journal is not None)
+            or (a.topic is not None and (a.after is not None or a.until is not None))
+            or any(value is not None and value is not False for key, value in vars(a).items() if key not in allowed)
+        ):
+            p.error("Use export THREAD [--project DIR | --journal FILE] [--topic REF | --after ID --until ID] [--json]")
+        try:
+            journal = a.journal or journal_for((a.project or Path.cwd()).expanduser().resolve(strict=True))
+            packet = export_evidence(journal.expanduser(), a.thread, after=a.after, until=a.until, topic=a.topic)
+        except OSError, subprocess.SubprocessError, ProjectJournalMissing:
+            p.exit(1, "Unable to read the selected Inbox journal\n")
+        except KeyError, TypeError, AttributeError, UnicodeError, json.JSONDecodeError:
+            p.exit(1, "Invalid Inbox journal record\n")
+        except ValueError as exc:
+            p.exit(1, f"{exc}\n")
+        print(json.dumps(packet, indent=2, allow_nan=False) if a.json else export_markdown(packet))
         return
     if a.action != "piece" and a.project is None:
         a.project = Path.cwd()

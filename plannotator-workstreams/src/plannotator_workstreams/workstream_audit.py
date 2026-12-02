@@ -36,6 +36,29 @@ def inbox_interval(thread, after, until):
     return thread | {"messages": messages[:stop]}, messages[start:stop], lower, upper
 
 
+def topic_sources(entry):
+    """Source IDs used by the audit and export topic selections."""
+    return {
+        entry.message_id,
+        *entry.topic.sources,
+        *entry.topic.revisions,
+        *entry.related,
+        *(delivery.source["id"] for delivery in entry.deliveries),
+        *(check.source["id"] for check in entry.checks),
+    }
+
+
+def inbox_topic_selection(entries, selected, topic):
+    topics = [entry for entry in entries if entry.topic is not None]
+    if topic is not None:
+        topics = [entry for entry in topics if entry.topic.key == topic]
+        if len(topics) != 1:
+            raise ValueError("Topic is outside this thread")
+        sources = topic_sources(topics[0])
+        selected = [post for post in selected if post["id"] in sources]
+    return topics, selected
+
+
 def observe(thread, now=None, *, inspect_native=False, bounded_native=False, entries=None):
     """Live evidence, optionally using the status view's bounded native read."""
     now = now or datetime.now(UTC)
@@ -233,21 +256,7 @@ def report(
     projection, unknown_cards = health_question_records(projection)
     questions_known = historical and archived_cards is not None and not unknown_cards
     entries = team.decision_entries(projection)
-    topics = [entry for entry in entries if entry.topic is not None]
-    if topic is not None:
-        topics = [entry for entry in topics if entry.topic.key == topic]
-        if len(topics) != 1:
-            raise ValueError("Topic is outside this thread")
-        entry = topics[0]
-        sources = {
-            entry.message_id,
-            *entry.topic.sources,
-            *entry.topic.revisions,
-            *entry.related,
-            *(delivery.source["id"] for delivery in entry.deliveries),
-            *(check.source["id"] for check in entry.checks),
-        }
-        selected = [post for post in selected if post["id"] in sources]
+    topics, selected = inbox_topic_selection(entries, selected, topic)
 
     interval = {
         "after": after,
