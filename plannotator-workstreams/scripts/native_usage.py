@@ -68,6 +68,8 @@ def new_node(host, session, root, parent):
         "subagent_tokens_source": None,
         "planner_tool_calls": None,
         "planner_tool_calls_source": None,
+        "compactions": None,
+        "compactions_source": None,
     }
 
 
@@ -98,10 +100,12 @@ def claude_completion(record):
     if not isinstance(content, str) or not (task := CLAUDE_COMPLETION.match(content)):
         return None
     trailer = CLAUDE_USAGE_TRAILER.search(content)
-    if trailer is None:
+    if trailer is None or content.count("<task-notification>") != 1 or content.count("</task-notification>") != 1:
         return task[1], None
     # Status is recorded before the result, whose text may imitate metadata.
-    head = content[task.end() :].split("<result>", 1)[0]
+    head, result, _ = content[task.end() : trailer.start()].partition("<result>")
+    if not result:
+        return task[1], None
     return task[1], int(trailer[1]) if re.search(r"<status>completed</status>", head) else None
 
 
@@ -112,6 +116,8 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
     samples, errors = {}, Counter()
     tool_calls = set()
     planner_calls, earlier_planner_steps = {}, set()
+    compactions = {}
+    compaction_history_valid = True
     meter_reasons = set()
     observed_models, observed_efforts = set(), set()
     requested_models, requested_efforts = set(), set()
@@ -151,6 +157,7 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                     raise ValueError()
             except ValueError, RecursionError:
                 bad = True
+                compaction_history_valid = False
                 continue
             kind = r.get("type")
             when = stamp(r.get("timestamp") or r.get("created_at"))
@@ -179,8 +186,13 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
             elif host == "codex" and kind == "session_meta":
                 raise ValueError()
 
+            is_compaction = (host == "codex" and kind == "compacted") or (
+                host == "claude" and kind == "system" and r.get("subtype") == "compact_boundary"
+            )
             if host == "claude":
                 if r.get("sessionId") != root_session:
+                    if is_compaction and not r.get("sessionId"):
+                        compaction_history_valid = False
                     continue
                 if parent and (r.get("agentId") != sid or r.get("isSidechain") is not True):
                     continue
@@ -188,7 +200,21 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                     continue
             if host == "codex" and (not isinstance(p, dict) or p.get("thread_id", sid) != sid):
                 terminal_history_valid = False
+                if is_compaction and not isinstance(p, dict):
+                    compaction_history_valid = False
                 continue
+            if is_compaction:
+                if when is None:
+                    compaction_history_valid = False
+                else:
+                    # Claude supplies a stable record id. Codex witnesses a
+                    # compaction with its native transcript item at this line.
+                    marker = r.get("uuid") if host == "claude" else None
+                    if not isinstance(marker, str) or not marker:
+                        marker = index
+                    previous = compactions.setdefault(marker, (when, index + 1))
+                    if previous[0] != when:
+                        compaction_history_valid = False
             if when is None and historical:
                 terminal_history_valid = False
                 if parent and after is not None and host != "codex":
@@ -304,6 +330,10 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                             else None
                         )
                         planner_calls[key] = count, when, index + 1
+                elif selected:
+                    # An undated revision can replace a dated planner snapshot,
+                    # but cannot substantiate a count at the observation cutoff.
+                    planner_calls[key] = None, None, index + 1
                 if selected:
                     observe_settings(r.get("model"))
             else:
@@ -443,6 +473,22 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
             "lines": [min(lines), max(lines)],
             "from": min(times).isoformat(),
             "through": max(times).isoformat(),
+        }
+    selected_compactions = [(when, line) for when, line in compactions.values() if after is None or when > after]
+    if host in ("codex", "claude") and compaction_history_valid and first is not None:
+        times, lines = (
+            zip(*selected_compactions, strict=True)
+            if selected_compactions
+            else ((first, last), (first_line, last_line))
+        )
+        node["compactions"] = len(selected_compactions)
+        node["compactions_source"] = {
+            "node_id": node["id"],
+            "lines": [min(lines), max(lines)],
+            "from": min(times).isoformat(),
+            "through": max(times).isoformat(),
+            "event": "compacted" if host == "codex" else "compact_boundary",
+            "basis": "native_markers" if selected_compactions else "decoded_native_rows",
         }
     inactive_fields = set()
     # A dated, previously metered child with no selected activity can have a
@@ -736,7 +782,7 @@ def usage_snapshot(thread, *, as_of, after=None, until=None):
         reasons.add("overlapping_roots")
         duplicates = Counter(row["id"] for row in nodes)
         incomplete_hosts.update(row["host"] for row in nodes if duplicates[row["id"]] > 1)
-    totals = {}
+    totals, output_delegation = {}, {}
     for host, rows in groups.items():
         common = set(TOKEN_FIELDS[host])
         for row in rows:
@@ -746,6 +792,20 @@ def usage_snapshot(thread, *, as_of, after=None, until=None):
             if common and host not in incomplete_hosts
             else None
         )
+        # These node counters exclude native subtree and completion counters.
+        root_output = child_output = share = None
+        if totals[host] is not None and "output_tokens" in totals[host]:
+            root_output = sum(row["tokens"]["output_tokens"] for row in rows if row["parent_id"] is None)
+            total = totals[host]["output_tokens"]
+            child_output = total - root_output
+            if total > 0:
+                share = child_output / total
+        output_delegation[host] = {
+            "scope": "witnessed_native_inventory",
+            "root_output_tokens": root_output,
+            "child_output_tokens": child_output,
+            "child_output_share": share,
+        }
     costs = [row["cost_usd"] for row in nodes if row["parent_id"] is None]
     known_cost = [x for x in costs if x is not None]
     complete = bool(nodes) and not reasons and all(row["coverage"] == "complete" for row in nodes)
@@ -773,6 +833,7 @@ def usage_snapshot(thread, *, as_of, after=None, until=None):
         ),
         "totals": {
             "tokens": totals,
+            "output_delegation": output_delegation,
             "cost_usd": sum(costs)
             if costs
             and len(known_cost) == len(costs)

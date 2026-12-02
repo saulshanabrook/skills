@@ -350,6 +350,24 @@ def report_markdown(report):
                 f"Evidence digest `{report['evidence_digest']}`. Use `--json` for citations and coverage.",
             )
         )
+    delegation = usage.get("totals", {}).get("output_delegation", {})
+    if delegation:
+        lines.extend(
+            (
+                "",
+                "| Host | Root output tokens | Child output tokens | "
+                "Child share of witnessed root + child output tokens |",
+                "| --- | ---: | ---: | ---: |",
+            )
+        )
+        for host, counts in sorted(delegation.items()):
+            root = counts["root_output_tokens"]
+            child = counts["child_output_tokens"]
+            share = counts["child_output_share"]
+            root = root if root is not None else "unknown"
+            child = child if child is not None else "unknown"
+            share = f"{share:.1%}" if share is not None else "unknown"
+            lines.append(f"| {host} | {root} | {child} | {share} |")
     lines.extend(
         (
             "",
@@ -366,16 +384,19 @@ def report_markdown(report):
         details = ", ".join(reason.replace("_", " ") for reason in node["reasons"])
         if details:
             counts += f" ({details})"
-        other = "—"
+        other = []
         if node["host"] == "claude" and node["parent_id"]:
             count = node.get("subagent_tokens")
-            other = f"Parent-recorded completion tokens (Claude harness): {count if count is not None else 'unknown'}"
+            count = count if count is not None else "unknown"
+            other.append(f"Parent-recorded completion tokens (Claude harness): {count}")
         elif node["host"] == "agy":
             count = node.get("planner_tool_calls")
-            other = f"Planner-emitted tool calls: {count if count is not None else 'unknown'}"
+            other.append(f"Planner-emitted tool calls: {count if count is not None else 'unknown'}")
+        compactions = node.get("compactions")
+        other.append(f"Observed compactions: {compactions if compactions is not None else 'unknown'}")
         lines.append(
             f"| {node['host']} | `{node['id']}` | {settings} | "
-            f"{span if span is not None else 'unknown'} | {counts} | {other} |"
+            f"{span if span is not None else 'unknown'} | {counts} | {', '.join(other)} |"
         )
     if not usage["nodes"]:
         lines.append("| — | No native nodes observed | unknown | unknown | unknown | — |")

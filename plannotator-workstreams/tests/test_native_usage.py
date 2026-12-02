@@ -151,7 +151,24 @@ class NativeUsageTests(unittest.TestCase):
         )
         self.assertIsNone(self.snapshot()["nodes"][1]["subagent_tokens"])
         self.log(root, msg, notice)
-        self.assertEqual(self.snapshot()["totals"]["tokens"]["claude"], {"input_tokens": 6, "output_tokens": 2})
+        totals = self.snapshot()["totals"]
+        self.assertEqual(totals["tokens"]["claude"], {"input_tokens": 6, "output_tokens": 2})
+        self.assertEqual(
+            totals["output_delegation"]["claude"],
+            {
+                "scope": "witnessed_native_inventory",
+                "root_output_tokens": 1,
+                "child_output_tokens": 1,
+                "child_output_share": 0.5,
+            },
+        )
+        content = notice["message"]["content"]
+        for invalid in (content + content, content.replace("<result>", "", 1)):
+            with self.subTest(envelope="multiple" if invalid == content + content else "missing result opener"):
+                self.log(root, msg, dict(notice, message=dict(notice["message"], content=invalid)))
+                kid = self.snapshot()["nodes"][1]
+                self.assertIsNone(kid["subagent_tokens"])
+                self.assertIsNone(kid["subagent_tokens_source"])
 
     def test_agy_counts_dated_planner_lists_without_disclosing_tool_data(self):
         path = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
@@ -174,8 +191,18 @@ class NativeUsageTests(unittest.TestCase):
         self.assertIsNone(self.snapshot(after=CUTOFF)["nodes"][0]["planner_tool_calls"])
         self.log(path, first, dict(revised, tool_calls={}))
         self.assertIsNone(self.snapshot()["nodes"][0]["planner_tool_calls"])
+        for update in ({"tool_calls": [call, call]}, {}):
+            with self.subTest(has_tool_calls="tool_calls" in update):
+                undated = dict(row, step_index=1, created_at=None, **update)
+                self.log(path, first, undated)
+                node = self.snapshot()["nodes"][0]
+                self.assertIsNone(node["planner_tool_calls"])
+                self.assertIsNone(node["planner_tool_calls_source"])
+        self.log(path, first, undated, dict(revised, created_at=LATER))
+        self.assertEqual(self.snapshot()["nodes"][0]["planner_tool_calls"], 2)
         self.log(path, absent)
         self.assertIsNone(self.snapshot()["nodes"][0]["planner_tool_calls"])
+        self.assertIsNone(self.snapshot()["nodes"][0]["compactions"])
 
     def test_stale_report_and_overlapping_claude_request(self):
         root = self.home / "projects/proj" / (ROOT + ".jsonl")
@@ -198,6 +225,8 @@ class NativeUsageTests(unittest.TestCase):
         self.assertEqual(result["totals"]["reported_cost_usd"], 0)
         self.assertIsNone(result["totals"]["cost_usd"])
         self.assertIsNone(result["totals"]["tokens"]["claude"])
+        breakdown = result["totals"]["output_delegation"]["claude"]
+        self.assertTrue(all(value is None for key, value in breakdown.items() if key != "scope"))
         for node in result["nodes"]:
             self.assertIn("overlapping_request_ids", node["reasons"])
             self.assertIsNone(node["tokens"])
@@ -289,6 +318,148 @@ class NativeUsageTests(unittest.TestCase):
         self.assertEqual(len(cap["nodes"]), 2)
         self.assertIn("node_limit", cap["reasons"])
         self.assertEqual(cap["coverage"], "incomplete")
+
+    def test_output_delegation_handles_a_metered_root_without_children(self):
+        root = self.home / "projects/proj" / f"{ROOT}.jsonl"
+        self.register("claude", root)
+        for output, share in ((10, 0.0), (0, None)):
+            with self.subTest(output=output):
+                self.log(
+                    root,
+                    {
+                        "type": "assistant",
+                        "sessionId": ROOT,
+                        "timestamp": AT,
+                        "isSidechain": False,
+                        "message": {"id": "root-request", "usage": {"input_tokens": 3, "output_tokens": output}},
+                    },
+                )
+                result = self.snapshot()
+                self.assertEqual(len(result["nodes"]), 1)
+                self.assertEqual(
+                    result["totals"]["output_delegation"]["claude"],
+                    {
+                        "scope": "witnessed_native_inventory",
+                        "root_output_tokens": output,
+                        "child_output_tokens": 0,
+                        "child_output_share": share,
+                    },
+                )
+
+    def test_agy_output_delegation_counts_each_nested_session_once(self):
+        for sid, output in ((ROOT, 12), (CHILD, 3), (GRANDCHILD, 5)):
+            path = self.log(
+                self.home / "brain" / sid / ".system_generated/logs/transcript.jsonl",
+                {
+                    "created_at": AT,
+                    "type": "PLANNER_RESPONSE",
+                    "step_index": 1,
+                    "input_tokens": 100,
+                    "output_tokens": 12,
+                    "subtree_token_usage": {"output_tokens": 1000},
+                },
+                {
+                    "created_at": LATER,
+                    "type": "PLANNER_RESPONSE",
+                    "step_index": 2,
+                    "input_tokens": 1,
+                    "output_tokens": output,
+                },
+            )
+            if sid == ROOT:
+                self.register("agy", path)
+        with closing(sqlite3.connect(self.home / "conversation_summaries.db")) as db, db:
+            db.executescript(
+                "CREATE TABLE conversation_summaries(conversation_id,parent_conversation_id);"
+                "CREATE TABLE conversation_parents(conversation_id,parent_id);"
+            )
+            db.executemany("INSERT INTO conversation_parents VALUES (?,?)", [(CHILD, ROOT), (GRANDCHILD, CHILD)])
+        totals = self.snapshot(after=CUTOFF)["totals"]
+        self.assertEqual(
+            totals["output_delegation"]["agy"],
+            {
+                "scope": "witnessed_native_inventory",
+                "root_output_tokens": 12,
+                "child_output_tokens": 8,
+                "child_output_share": 0.4,
+            },
+        )
+        with patch.object(usage, "NODE_LIMIT", 2):
+            totals = self.snapshot(after=CUTOFF)["totals"]
+        breakdown = totals["output_delegation"]["agy"]
+        self.assertTrue(all(value is None for key, value in breakdown.items() if key != "scope"))
+
+    def test_codex_compactions_are_witnessed_per_selected_session(self):
+        marker = {"type": "compacted", "timestamp": LATER, "payload": {"message": "PRIVATE"}}
+        root = self.codex_log(
+            dict(marker, timestamp=AT),
+            marker,
+            {"type": "event_msg", "timestamp": LATER, "payload": {"type": "context_compacted"}},
+            dict(marker, timestamp=NOW.isoformat()),
+        )
+        child = root.with_name("rollout-" + CHILD + ".jsonl")
+        self.log(
+            child,
+            {
+                "type": "session_meta",
+                "timestamp": AT,
+                "payload": {"id": CHILD, "source": {"subagent": {"thread_spawn": {"parent_thread_id": ROOT}}}},
+            },
+            dict(marker, timestamp=AT),
+        )
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+            db.execute("INSERT INTO threads VALUES (?,?)", (CHILD, str(child)))
+            db.execute("INSERT INTO thread_spawn_edges VALUES (?,?)", (ROOT, CHILD))
+        start, end = datetime.fromisoformat(AT), datetime.fromisoformat(LATER)
+        parent, kid = self.snapshot(after=start, until=end)["nodes"]
+        self.assertEqual(parent["compactions"], 1)
+        self.assertEqual(
+            parent["compactions_source"],
+            {
+                "node_id": parent["id"],
+                "lines": [3, 3],
+                "from": end.isoformat(),
+                "through": end.isoformat(),
+                "event": "compacted",
+                "basis": "native_markers",
+            },
+        )
+        self.assertIsNone(kid["compactions"])
+        self.assertIsNone(kid["compactions_source"])
+        empty_window = self.snapshot(after=end, until=end)["nodes"][0]
+        self.assertIsNone(empty_window["compactions"])
+        self.assertEqual([node["compactions"] for node in self.snapshot()["nodes"]], [3, 1])
+        header = json.loads(root.read_text().splitlines()[0])
+        self.log(root, header, self.counter(LATER, 2, 1))
+        node = self.snapshot(after=start, until=end)["nodes"][0]
+        self.assertEqual(node["compactions"], 0)
+        self.assertEqual(node["compactions_source"]["basis"], "decoded_native_rows")
+        self.log(root, header, self.counter(LATER, 2, 1), dict(marker, payload=None))
+        node = self.snapshot(after=start, until=end)["nodes"][0]
+        self.assertIsNone(node["compactions"])
+
+    def test_claude_compactions_deduplicate_and_undated_markers_stay_unknown(self):
+        root = self.home / "projects/proj" / (ROOT + ".jsonl")
+        self.register("claude", root)
+        marker = {
+            "type": "system",
+            "subtype": "compact_boundary",
+            "sessionId": ROOT,
+            "timestamp": LATER,
+            "uuid": "PRIVATE",
+        }
+        self.log(root, marker, marker, dict(marker, sessionId=CHILD), dict(marker, isSidechain=True))
+        node = self.snapshot()["nodes"][0]
+        self.assertEqual(node["compactions"], 1)
+        self.assertEqual(node["compactions_source"]["lines"], [1, 1])
+        self.log(root, dict(marker, subtype="api_error"))
+        node = self.snapshot()["nodes"][0]
+        self.assertEqual(node["compactions"], 0)
+        self.assertEqual(node["compactions_source"]["lines"], [1, 1])
+        self.log(root, marker, dict(marker, timestamp=None))
+        node = self.snapshot()["nodes"][0]
+        self.assertIsNone(node["compactions"])
+        self.assertIsNone(node["compactions_source"])
 
     def test_bad_registration_isolated_and_future_registration_omitted(self):
         root = self.home / (ROOT + ".jsonl")

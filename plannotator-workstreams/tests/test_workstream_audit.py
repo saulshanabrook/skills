@@ -349,17 +349,36 @@ class WorkstreamAuditTest(unittest.TestCase):
 
     def test_native_metric_labels_keep_counters_and_planner_calls_separate(self):
         nodes = [
-            node(CHILD, child=True, host="claude") | {"subagent_tokens": 267318},
+            node(CHILD, child=True, host="claude") | {"subagent_tokens": 267318, "compactions": 3},
             node(ROOT, host="agy") | {"planner_tool_calls": 0},
             node(CHILD, child=True, host="agy"),
         ]
         for row in nodes:
             row.update(observed_span_seconds=None, reasons=[])
         table = audit.report_markdown(
-            {"as_of": "now", "scope": "window", "coverage": "complete", "nodes": nodes, "reasons": []}
+            {
+                "as_of": "now",
+                "scope": "window",
+                "coverage": "complete",
+                "nodes": nodes,
+                "reasons": [],
+                "totals": {
+                    "output_delegation": {
+                        "agy": {"root_output_tokens": 15, "child_output_tokens": 0, "child_output_share": 0.0},
+                        "claude": {"root_output_tokens": 3, "child_output_tokens": 2, "child_output_share": 0.4},
+                        "codex": {"root_output_tokens": None, "child_output_tokens": None, "child_output_share": None},
+                    }
+                },
+            }
         )
         self.assertIn("Native token counters | Other native metrics", table)
         self.assertIn("input_tokens 0 | Parent-recorded completion tokens (Claude harness): 267318", table)
+        self.assertIn("Child share of witnessed root + child output tokens", table)
+        self.assertIn("| agy | 15 | 0 | 0.0% |", table)
+        self.assertIn("| claude | 3 | 2 | 40.0% |", table)
+        self.assertIn("| codex | unknown | unknown | unknown |", table)
+        self.assertIn("Observed compactions: 3", table)
+        self.assertIn("Observed compactions: unknown", table)
         self.assertIn("Planner-emitted tool calls: 0", table)
         self.assertIn("Planner-emitted tool calls: unknown", table)
 
