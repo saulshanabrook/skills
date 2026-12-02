@@ -61,14 +61,15 @@ def delegated_receipt(member, action, handoff_id, child_id, summary=None):
         raise ValueError("Supply a valid native child ID")
     if not (member / "registration.json").is_file():
         raise ValueError("Register this session before tracking a delegated handoff")
-    if action == "dispatch" and not (summary or "").strip():
+    summary = (summary or "").strip() if action == "dispatch" else ""
+    if action == "dispatch" and not summary:
         raise ValueError("Supply the result you owe to the thread")
     directory = member / "handoffs"
     directory.mkdir(exist_ok=True)
     dispatch = directory / f"{handoff_id}.json"
     with team.lock(directory / "receipts.lock"):
         if action == "dispatch":
-            record = {"child_id": child_id, "summary": summary.strip()}
+            record = {"child_id": child_id, "summary": summary}
             if dispatch.exists() and json.loads(dispatch.read_text()) != record:
                 raise ValueError(f"Handoff {handoff_id!r} is already bound to a different dispatch")
             team.save(dispatch, record)

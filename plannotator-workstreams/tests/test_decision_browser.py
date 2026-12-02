@@ -108,6 +108,20 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(app.screen, hub)
             self.assertEqual(options.highlighted, 0)
 
+    async def test_hub_keeps_showing_workstreams_when_no_thread_loader_is_available(self):
+        stream = ("2026-11-30 09:10", "Workstream", "/project", "codex", "msg_first")
+        app = DecisionBrowser("Workstreams", None, load_workstreams=lambda: [stream])
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            hub = app.screen
+            self.assertEqual(hub.query_one(OptionList).option_count, 1)
+            with patch.object(app, "notify") as notify:
+                await pilot.press("enter")
+                await pilot.pause()
+                notify.assert_called_once_with("Workstream details are unavailable", severity="warning")
+            self.assertIs(app.screen, hub)
+
     async def test_host_status_updates_without_refreshing_open_reader(self):
         decision = (*snapshot(["Recorded choice"]), "Status", "")
         summary = ("State · Active", "codex live, 0m ago")

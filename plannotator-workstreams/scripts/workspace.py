@@ -1229,7 +1229,7 @@ def browse_workstreams(thread=None, project=None, item=None):
         def refresh():
             nonlocal previous, entries, snapshot, displayed
             record = team.read_window_decisions(inbox_file, thread_id, root)
-            if record != previous:
+            if snapshot is None or record != previous:
                 clean_record, _ = health_question_records(record)
                 entries = decision_rows(team.decision_entries(clean_record))
                 snapshot = decision_snapshot(clean_record, entries)

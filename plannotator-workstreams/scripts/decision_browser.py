@@ -72,6 +72,7 @@ class AimScreen(ModalScreen):
 
 
 class IndexScreen(Screen):
+    app: DecisionBrowser
     BINDINGS = [
         Binding("a", "show_aim", "Full aim"),
         Binding("r", "refresh_status", "Refresh"),
@@ -123,6 +124,7 @@ class IndexScreen(Screen):
 
 
 class WorkstreamsScreen(Screen):
+    app: DecisionBrowser
     BINDINGS = [Binding("r", "refresh_workstreams", "Refresh")]
 
     def __init__(self):
@@ -146,8 +148,9 @@ class WorkstreamsScreen(Screen):
 
     @work(thread=True)
     def fetch_workstreams(self):
+        load_workstreams = self.app.load_workstreams
         try:
-            streams = self.app.load_workstreams()
+            streams = load_workstreams() if load_workstreams is not None else None
         except OSError, KeyError, TypeError, ValueError:
             streams = None
         self.app.call_from_thread(self.show_workstreams, streams)
@@ -171,8 +174,12 @@ class WorkstreamsScreen(Screen):
 
     @on(OptionList.OptionSelected, "#workstreams")
     async def open_workstream(self, event):
+        thread_loader = self.app.thread_loader
+        if thread_loader is None:
+            self.app.notify("Workstream details are unavailable", severity="warning")
+            return
         root, thread = list(self.rows)[event.option_index]
-        await self.app.open_thread(self.streams[(root, thread)], self.app.thread_loader(thread, root))
+        await self.app.open_thread(self.streams[(root, thread)], thread_loader(thread, root))
 
 
 class DiscussionSource(Collapsible):
@@ -194,6 +201,7 @@ class DiscussionSource(Collapsible):
 
 
 class ReaderScreen(Screen):
+    app: DecisionBrowser
     BINDINGS = [
         Binding("escape,backspace", "index", "Back to status", key_display="Esc"),
         Binding("left_square_bracket,p", "previous_decision", "Previous", key_display="[/p"),
@@ -404,7 +412,7 @@ class DecisionBrowser(App):
         self.index_screen = None
         self.item = item
         self.rows = {}
-        self.read_detail = None
+        self._read_detail = None
         self.refresh_status = ""
         self.refresh_worker = None
         self.snapshot = None
@@ -413,13 +421,18 @@ class DecisionBrowser(App):
         self.thread_title = title
         self.load_snapshot = loader
         self.rows = {}
-        self.read_detail = None
+        self._read_detail = None
         self.refresh_status = ""
         self.refresh_worker = None
         self.snapshot = None
         self.index_screen = IndexScreen()
         await self.push_screen(self.index_screen)
         self.request_refresh()
+
+    def read_detail(self, index):
+        # A reader index is available only after its snapshot installs the detail callback.
+        assert self._read_detail is not None
+        return self._read_detail(index)
 
     def close_thread(self):
         self.index_screen = None
@@ -472,7 +485,7 @@ class DecisionBrowser(App):
         if changed:
             previous = self.rows
             self.snapshot = snapshot
-            self.thread_title, self.rows, self.read_detail, select_item, _, *header_data = snapshot
+            self.thread_title, self.rows, self._read_detail, select_item, _, *header_data = snapshot
             index_screen.query_one("#index-columns", Static).update(header_data[0] if header_data else "")
             aim = index_screen.query_one("#index-aim", Static)
             aim_text = header_data[1] if len(header_data) > 1 else ""

@@ -316,11 +316,13 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
     # Keep the observation clock in the output. Fingerprint the selected evidence
     # rather than a newly sampled clock, preserving explicitly requested bounds.
     payload = {key: value for key, value in evidence.items() if key not in ("as_of", "usage", "observation")}
-    payload["usage"] = {key: value for key, value in usage.items() if key != "as_of"}
+    usage_payload = {key: value for key, value in usage.items() if key != "as_of"}
     if interval["until_at"] is None:
-        payload["usage"].pop("observed_through", None)
-        if native_interval := payload["usage"].get("interval"):
-            payload["usage"]["interval"] = {key: value for key, value in native_interval.items() if key != "until"}
+        usage_payload.pop("observed_through", None)
+        if native_interval := usage_payload.get("interval"):
+            assert isinstance(native_interval, dict)
+            usage_payload["interval"] = {key: value for key, value in native_interval.items() if key != "until"}
+    payload["usage"] = usage_payload
     if evidence["observation"] is not None:
         payload["observation"] = {key: value for key, value in evidence["observation"].items() if key != "as_of"}
     frozen = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)

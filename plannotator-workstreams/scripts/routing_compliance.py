@@ -138,7 +138,7 @@ def classify_route(host, leaf, node, *, table_pin=None):
     def result(verdict, reason):
         return {"verdict": verdict, "reason": reason, "table_pin": pin}
 
-    if pin is None:
+    if policy is None:
         return result("unknown", "unverified_table_pin")
     primary_rows, fallback_rows = policy
     if not isinstance(host, str) or host not in primary_rows:

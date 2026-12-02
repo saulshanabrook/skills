@@ -333,13 +333,10 @@ def native_observations(path, host, session, now=None, *, deadline=None):
                 idle = codex_idle(path, session, rows, now, read_limit, deadline=deadline)
             elif host == "agy":
                 idle = agy_idle(path, session, latest, now)
-            elif (
-                host == "claude"
-                and pending_counts_clear
-                and completion
-                and (last_pending is None or stamp(completion["at"]) >= last_pending)
-            ):
-                idle = completion
+            elif host == "claude" and pending_counts_clear and completion:
+                completed_at = stamp(completion["at"])
+                if last_pending is None or (completed_at is not None and completed_at >= last_pending):
+                    idle = completion
             if idle and file_version(path) != initial:
                 idle = None
         except OSError, ValueError, sqlite3.Error:
@@ -347,7 +344,7 @@ def native_observations(path, host, session, now=None, *, deadline=None):
     if deadline is not None:
         if monotonic() >= deadline or not readable_tail or file_version(path) != initial:
             return {}
-        working = idle is None and completion is None and last_work is not None and latest <= now
+        working = idle is None and completion is None and last_work is not None and latest is not None and latest <= now
         return {"idle_completion": idle, "completion": idle, "working": working}
     return {
         "latest_record": latest.isoformat() if latest else None,
@@ -394,7 +391,7 @@ def runtime_and_usage(thread, now=None, *, include_native=True, bounded_native=F
         except OSError, ValueError, TypeError, KeyError:
             pass
         observations = None
-        if include_native or bounded_native and presence == "live" and monotonic() < deadline:
+        if include_native or deadline is not None and presence == "live" and monotonic() < deadline:
             try:
                 log = Path(registration["log"]).expanduser()
                 if log.is_absolute():

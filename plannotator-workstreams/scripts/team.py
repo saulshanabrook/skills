@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from http.client import HTTPConnection, HTTPException
 from itertools import chain
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 import workstream_model as model
@@ -376,7 +377,8 @@ def record_headers(body):
         if match := RECORD_HEADER.fullmatch(line):
             name, value = match.groups()
             refs = [part.strip().strip("`") for part in value.split(",")]
-            refs_for_header = headers.setdefault(name.lower(), [])
+            # RECORD_HEADER matches link markers, each of which stores a list of references.
+            refs_for_header = cast("list[str]", headers.setdefault(name.lower(), []))
             grammar = ANSWER_REFERENCE if name.lower() == "applies" else MESSAGE_OR_TOPIC
             if all(grammar.fullmatch(ref) or (name.lower() == "topic" and LOCAL_TOPIC.fullmatch(ref)) for ref in refs):
                 refs_for_header.extend(refs)

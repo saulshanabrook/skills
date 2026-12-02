@@ -14,9 +14,27 @@ workstream = "workspace:main"
 workstream-thread = "team:main"
 workstream-stop-hook = "handoff_hook:main"
 
+[dependency-groups]
+dev = ["coverage==7.18.0", "pytest==9.2.0", "pytest-xdist==3.8.0", "ruff==0.17.6", "ty==1.0.0"]
+
 [tool.setuptools]
 package-dir = {"" = "scripts"}
 py-modules = ["workspace", "team", "native_idle", "native_usage", "routing_compliance", "native_session", "session_live", "decision_browser", "workstream_model", "handoffs", "handoff_hook", "workstream_health", "workstream_audit", "startup_health"]
+
+[tool.uv]
+python-preference = "only-managed"
+
+[tool.pytest]
+testpaths = ["tests"]
+addopts = ["-n", "auto"]
+
+[tool.coverage.run]
+branch = true
+patch = ["subprocess"]
+source = ["scripts"]
+
+[tool.ty.src]
+include = ["scripts"]
 
 [tool.ruff]
 line-length = 120

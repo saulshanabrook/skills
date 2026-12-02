@@ -476,11 +476,12 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
         }
     selected_compactions = [(when, line) for when, line in compactions.values() if after is None or when > after]
     if host in ("codex", "claude") and compaction_history_valid and first is not None:
-        times, lines = (
-            zip(*selected_compactions, strict=True)
-            if selected_compactions
-            else ((first, last), (first_line, last_line))
-        )
+        if selected_compactions:
+            times, lines = zip(*selected_compactions, strict=True)
+        else:
+            # The bounds and their lines are recorded together for each dated row.
+            assert last is not None and first_line is not None and last_line is not None
+            times, lines = (first, last), (first_line, last_line)
         node["compactions"] = len(selected_compactions)
         node["compactions_source"] = {
             "node_id": node["id"],
