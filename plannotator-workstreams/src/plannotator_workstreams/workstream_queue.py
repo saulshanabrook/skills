@@ -10,9 +10,9 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal
 
-import team
-from handoffs import Owner, message_owner, native_owner, registered_by_session
-from workstream_model import COMPLETED_STAGES, QUEUE_WIP_CAP
+from . import team
+from .handoffs import Owner, message_owner, native_owner, registered_by_session
+from .workstream_model import COMPLETED_STAGES, QUEUE_WIP_CAP
 
 ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")

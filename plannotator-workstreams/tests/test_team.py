@@ -13,8 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import team
+from plannotator_workstreams import team
 
 
 class PostLintTest(unittest.TestCase):
@@ -369,6 +368,15 @@ class SharedThreadTest(unittest.TestCase):
         self.assertEqual(batch["token"], "burst19")
         self.assertIn("[truncated] 5 more addressed posts", batch["text"])
         self.assertIn("burst19", json.loads((member / "cursor.json").read_text())["seen"])
+
+    def test_start_runs_the_installed_watcher_module(self):
+        with patch.object(team.subprocess, "Popen") as spawn:
+            self.cli("start", "--host", "agy", "--session", self.ids["agy"])
+
+        spawn.assert_called_once()
+        command = spawn.call_args.args[0]
+        self.assertEqual(command[:6], [sys.executable, "-I", "-B", "-m", team.__name__, "serve"])
+        self.assertEqual(spawn.call_args.kwargs["pass_fds"], (int(command[-1]),))
 
     def test_idle_watcher_saves_cursor_for_unaddressed_posts(self):
         member = team.roster_dir(self.thread) / "codex" / self.ids["codex"]

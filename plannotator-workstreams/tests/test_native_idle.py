@@ -1,13 +1,11 @@
 import json
 import sqlite3
-import sys
 import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from workstream_health import native_observations
+from plannotator_workstreams.workstream_health import native_observations
 
 AT = "2026-11-30T12:00:00+00:00"
 LATER = "2026-11-30T12:05:00+00:00"

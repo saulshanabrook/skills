@@ -1,7 +1,6 @@
 import json
 import os
 import sqlite3
-import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -11,9 +10,8 @@ from time import monotonic
 from unittest.mock import patch
 from uuid import UUID
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import team
-from workstream_health import flow_and_outcomes, health_snapshot, native_observations
+from plannotator_workstreams import team
+from plannotator_workstreams.workstream_health import flow_and_outcomes, health_snapshot, native_observations
 
 THREAD = "msg_health"
 NOW = datetime(2026, 11, 30, 16, tzinfo=UTC)
@@ -191,7 +189,7 @@ class HealthReplayTest(unittest.TestCase):
                 for path in self.root.rglob("*")
             }
 
-        with patch("workstream_health.is_session_live", return_value=True) as presence:
+        with patch("plannotator_workstreams.workstream_health.is_session_live", return_value=True) as presence:
             before = disk_state()
             snapshot = health_snapshot(thread, NOW)
             self.assertEqual(disk_state(), before)
@@ -271,7 +269,7 @@ class HealthReplayTest(unittest.TestCase):
             }
         ]
         sessions.append(sessions[0] | {"session": str(UUID(int=2))})
-        with patch("workstream_health.runtime_and_usage", return_value=sessions):
+        with patch("plannotator_workstreams.workstream_health.runtime_and_usage", return_value=sessions):
             for state in ("open", "picked"):
                 ask["state"] = state
                 self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
@@ -307,7 +305,7 @@ class HealthReplayTest(unittest.TestCase):
             log.write_text("".join(json.dumps(row) + "\n" for row in rows))
             return native_observations(log, host, sid)
 
-        with patch("workstream_health.NATIVE_LOG_BYTES", 450):
+        with patch("plannotator_workstreams.workstream_health.NATIVE_LOG_BYTES", 450):
             obs = observe("codex", [header, {"padding": "x" * 800}, stop, metadata])
             self.assertTrue(obs["log_tail_only"])
             self.assertEqual(obs["completion"], {"kind": "task_complete", "at": "2026-11-30T12:00:00+00:00"})
@@ -362,7 +360,7 @@ class HealthReplayTest(unittest.TestCase):
 
         def replay(*rows):
             log.write_text("".join(json.dumps(row) + "\n" for row in rows))
-            with patch("workstream_health.is_session_live", return_value=True):
+            with patch("plannotator_workstreams.workstream_health.is_session_live", return_value=True):
                 return health_snapshot(thread, now)["coordination"]
 
         for value in (1, 2, "1", False, -1, None):
@@ -394,7 +392,7 @@ class HealthReplayTest(unittest.TestCase):
                 "evidence": {"dispatch_failure": {"returncode": 3}},
             }
         )
-        with patch("workstream_health.startup_findings", return_value=rows):
+        with patch("plannotator_workstreams.workstream_health.startup_findings", return_value=rows):
             snapshot = health_snapshot({"thread_id": THREAD, "messages": []}, NOW)
         self.assertEqual(json.loads(json.dumps(snapshot))["coordination"], rows)
 
@@ -444,7 +442,7 @@ class HealthReplayTest(unittest.TestCase):
             ],
         )
         register("agy", 3)
-        with patch("workstream_health.is_session_live", return_value=True):
+        with patch("plannotator_workstreams.workstream_health.is_session_live", return_value=True):
             snapshot = health_snapshot({"thread_id": THREAD, "messages": []}, NOW)
         sessions = {row["host"]: row["native"] for row in snapshot["sessions"]}
         self.assertEqual(sessions["claude"]["tokens"], {"input_tokens": 12, "output_tokens": 7})
@@ -500,8 +498,8 @@ class ActiveIdleTest(unittest.TestCase):
     def snapshot(self):
         thread = {"thread_id": THREAD, "messages": self.messages}
         with (
-            patch("workstream_health.runtime_and_usage", return_value=self.sessions),
-            patch("workstream_health.startup_findings", return_value=[]),
+            patch("plannotator_workstreams.workstream_health.runtime_and_usage", return_value=self.sessions),
+            patch("plannotator_workstreams.workstream_health.startup_findings", return_value=[]),
         ):
             return health_snapshot(thread, NOW)
 
@@ -662,8 +660,8 @@ class ActiveIdleTest(unittest.TestCase):
             "messages": [self.topic | {"author": {"kind": "agent", "host": "claude", "session": session}}],
         }
         with (
-            patch("workstream_health.is_session_live", return_value=True),
-            patch("workstream_health.startup_findings", return_value=[]),
+            patch("plannotator_workstreams.workstream_health.is_session_live", return_value=True),
+            patch("plannotator_workstreams.workstream_health.startup_findings", return_value=[]),
         ):
             for pending, expected in ((1, "unknown"), (0, "all_idle")):
                 log.write_text(json.dumps(boundary | {"pendingBackgroundAgentCount": pending}) + "\n")

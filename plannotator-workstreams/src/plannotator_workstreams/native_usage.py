@@ -8,11 +8,11 @@ from collections import Counter, deque
 from datetime import datetime
 from pathlib import Path
 
-import team
-from handoffs import message_owner, native_owner, registered_by_session
-from native_idle import codex_top_level, file_version, native_database, stamp
-from session_live import session_root
-from workstream_health import TOKEN_FIELDS
+from . import team
+from .handoffs import message_owner, native_owner, registered_by_session
+from .native_idle import codex_top_level, file_version, native_database, stamp
+from .session_live import session_root
+from .workstream_health import TOKEN_FIELDS
 
 NODE_LIMIT = 64
 READ_ERRORS = (OSError, ValueError, TypeError, KeyError, OverflowError, sqlite3.Error, RecursionError)

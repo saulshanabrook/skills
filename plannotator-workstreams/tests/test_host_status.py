@@ -1,11 +1,8 @@
-import sys
 import unittest
 from datetime import UTC, datetime
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from workspace import status_header
-from workstream_projection import AppendBoundary, CardSnapshot, project
+from plannotator_workstreams.workspace import status_header
+from plannotator_workstreams.workstream_projection import AppendBoundary, CardSnapshot, project
 
 
 class HostStatusTests(unittest.TestCase):

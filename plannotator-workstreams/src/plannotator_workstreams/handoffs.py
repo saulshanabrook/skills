@@ -6,8 +6,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import UUID
 
-import team
-from legacy_compat import LEGACY_NATIVE_HOSTS
+from . import team
+from .legacy_compat import LEGACY_NATIVE_HOSTS
 
 HANDOFF_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 MARKER = re.compile(

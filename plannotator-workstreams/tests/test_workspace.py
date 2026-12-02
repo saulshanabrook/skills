@@ -19,10 +19,8 @@ from uuid import UUID, uuid4
 from rich.cells import cell_len
 from textual.widgets import Static
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import native_session
-import workspace
-from decision_browser import DecisionBrowser
+from plannotator_workstreams import native_session, workspace
+from plannotator_workstreams.decision_browser import DecisionBrowser
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -673,8 +671,10 @@ class WorkspaceTest(unittest.TestCase):
         run.assert_called_once_with(
             [
                 sys.executable,
+                "-I",
                 "-B",
-                workspace.team.__file__,
+                "-m",
+                "plannotator_workstreams.team",
                 "stop",
                 self.thread,
                 "--host",
@@ -732,7 +732,19 @@ class WorkspaceTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             workspace.main()
         run.assert_called_once_with(
-            [sys.executable, "-B", workspace.team.__file__, "stop", self.thread, "--host", "agy", "--session", sid],
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                "-m",
+                "plannotator_workstreams.team",
+                "stop",
+                self.thread,
+                "--host",
+                "agy",
+                "--session",
+                sid,
+            ],
             check=True,
         )
         ((_, command),) = self.plan("resume", thread=self.title, project=None)
@@ -1176,7 +1188,7 @@ class WorkspaceTest(unittest.TestCase):
             fcntl.flock(stream, fcntl.LOCK_EX)
             with (
                 patch.dict(os.environ, TERM="dumb", TTY_COMPATIBLE="1", COLUMNS="80"),
-                patch("workstream_audit.datetime", wraps=datetime) as clock,
+                patch("plannotator_workstreams.workstream_audit.datetime", wraps=datetime) as clock,
                 patch.object(sqlite3, "connect", side_effect=AssertionError("native database opened")),
                 patch.object(
                     DecisionBrowser,

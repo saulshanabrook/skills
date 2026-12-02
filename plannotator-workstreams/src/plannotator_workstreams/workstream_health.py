@@ -9,13 +9,13 @@ from pathlib import Path
 from statistics import median
 from time import monotonic
 
-import team
-from handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
-from legacy_compat import LEGACY_ASK_HOSTS
-from native_idle import agy_idle, codex_idle, codex_top_level, file_version, log_records, stamp
-from session_live import is_session_live
-from startup_health import startup_findings
-from workstream_model import (
+from . import team
+from .handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
+from .legacy_compat import LEGACY_ASK_HOSTS
+from .native_idle import agy_idle, codex_idle, codex_top_level, file_version, log_records, stamp
+from .session_live import is_session_live
+from .startup_health import startup_findings
+from .workstream_model import (
     COMPLETED_STAGES,
     OPERATIONAL_CARDS,
     QUESTION_STATES,

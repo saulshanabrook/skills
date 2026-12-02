@@ -1,7 +1,6 @@
 import json
 import os
 import sqlite3
-import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -10,8 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import native_usage as usage
+from plannotator_workstreams import native_usage as usage
 
 NOW = datetime(2026, 12, 1, 15, tzinfo=UTC)
 AT = "2026-12-01T12:00:00Z"

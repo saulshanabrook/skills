@@ -1,15 +1,12 @@
-import sys
 import unittest
 from dataclasses import replace
-from pathlib import Path
 from unittest.mock import patch
 
 from textual.containers import VerticalScroll
 from textual.widgets import Markdown, OptionList, Static
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import workspace
-from decision_browser import (
+from plannotator_workstreams import workspace
+from plannotator_workstreams.decision_browser import (
     AimScreen,
     DecisionBrowser,
     DecisionSnapshot,
@@ -277,7 +274,10 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.pause()
-            with patch("decision_browser.sys.platform", "darwin"), patch("decision_browser.subprocess.run") as pbcopy:
+            with (
+                patch("plannotator_workstreams.decision_browser.sys.platform", "darwin"),
+                patch("plannotator_workstreams.decision_browser.subprocess.run") as pbcopy,
+            ):
                 await pilot.press("c")
                 clipboard = pbcopy.call_args.kwargs["input"]
                 self.assertIn("# Decision 0", clipboard)

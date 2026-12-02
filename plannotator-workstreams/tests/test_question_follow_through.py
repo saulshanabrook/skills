@@ -1,13 +1,9 @@
-import sys
 import unittest
 from datetime import UTC, datetime
-from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
-sys.path.insert(0, str(SCRIPTS))
-import team  # noqa: E402 - import the checked-out scripts
-from workspace import decision_detail_sections  # noqa: E402 - import the checked-out scripts
-from workstream_health import flow_and_outcomes  # noqa: E402 - import the checked-out scripts
+from plannotator_workstreams import team
+from plannotator_workstreams.workspace import decision_detail_sections
+from plannotator_workstreams.workstream_health import flow_and_outcomes
 
 
 class QuestionFollowThroughTest(unittest.TestCase):

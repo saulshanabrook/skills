@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 
-from session_live import session_root
+from .session_live import session_root
 
 
 def stamp(value):

@@ -1,15 +1,11 @@
 import json
-import subprocess
-import sys
 import unittest
 from copy import deepcopy
 from pathlib import Path
 from random import Random
 
-SKILL = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SKILL / "scripts"))
-import team  # noqa: E402 - import the checked-out scripts
-import workstream_model as model  # noqa: E402 - import the checked-out scripts
+from plannotator_workstreams import team
+from plannotator_workstreams import workstream_model as model
 
 
 class WorkstreamModelTest(unittest.TestCase):
@@ -188,22 +184,10 @@ class WorkstreamModelTest(unittest.TestCase):
         )
 
     def test_reference_matches_generated_rules(self):
-        path = SKILL / "references" / "collaboration.md"
-        text = path.read_text(encoding="utf-8")
+        text = model.REFERENCE.read_text(encoding="utf-8")
         self.assertEqual(text, model.synced_reference(text))
         edited = text.replace("A later decision supersedes this revision", "A stale rule", 1)
         self.assertEqual(model.synced_reference(edited), text)
-
-    def test_direct_hook_entry_point_imports_without_site_packages(self):
-        result = subprocess.run(
-            [sys.executable, "-E", "-S", str(SKILL / "scripts" / "team.py"), "--help"],
-            cwd=SKILL.parent,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.assertIn("subscriptions", result.stdout)
-        self.assertIn("wait", result.stdout)
 
     def test_late_evidence_stays_on_its_exact_revision_after_close_or_replacement(self):
         records = (
@@ -252,7 +236,7 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertTrue({"msg_oldreport", "msg_oldcheck", "msg_measured", "msg_late"} <= set(closed.related))
 
     def test_fixture_prefixes_with_seeded_native_question_updates(self):
-        fixture_path = SKILL / "tests" / "fixtures" / "topic-lifecycle.json"
+        fixture_path = Path(__file__).parent / "fixtures" / "topic-lifecycle.json"
         fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
         random = Random(42)
         observed = set()
@@ -457,7 +441,7 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertTrue(all(not entry.topic.pending_questions for entry in entries))
 
     def test_process_trace_reopens_a_shipped_topic_until_a_new_decision(self):
-        fixture = json.loads((SKILL / "tests" / "fixtures" / "topic-lifecycle.json").read_text())
+        fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
         messages = fixture["messages"][:7]
         target = "msg_capture/T1"
 

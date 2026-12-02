@@ -5,13 +5,13 @@ import json
 import re
 from datetime import UTC, datetime
 
-import team
-from handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
-from native_idle import stamp
-from native_usage import usage_snapshot
-from routing_compliance import LEAVES, classify_route, parse_delegation
-from workstream_health import health_question_records, health_snapshot, runtime_and_usage
-from workstream_model import QUESTION_STATES
+from . import team
+from .handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
+from .native_idle import stamp
+from .native_usage import usage_snapshot
+from .routing_compliance import LEAVES, classify_route, parse_delegation
+from .workstream_health import health_question_records, health_snapshot, runtime_and_usage
+from .workstream_model import QUESTION_STATES
 
 RECIPIENTS = {"all"}.union(*team.ADDRESS_ALIASES.values())
 

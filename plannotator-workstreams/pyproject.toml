@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=64"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
 
 [project]
 name = "plannotator-workstreams"
@@ -10,16 +10,15 @@ requires-python = "==3.15.*"
 dependencies = ["rich>=13.9", "textual>=8.2.8,<9"]
 
 [project.scripts]
-workstream = "workspace:main"
-workstream-thread = "team:main"
-workstream-stop-hook = "handoff_hook:main"
+workstream = "plannotator_workstreams.workspace:main"
+workstream-thread = "plannotator_workstreams.team:main"
+workstream-stop-hook = "plannotator_workstreams.handoff_hook:main"
 
 [dependency-groups]
 dev = ["coverage==7.18.0", "pytest==9.2.0", "pytest-xdist==3.8.0", "ruff==0.17.6", "ty==1.0.0"]
 
-[tool.setuptools]
-package-dir = {"" = "scripts"}
-py-modules = ["workspace", "team", "native_idle", "native_usage", "routing_compliance", "native_session", "session_live", "decision_browser", "workstream_model", "handoffs", "handoff_hook", "workstream_health", "workstream_audit", "startup_health", "legacy_compat", "workstream_projection", "workstream_queue", "question_archive"]
+[tool.uv.build-backend]
+source-include = [".python-version", "README.md", "SKILL.md", "assets/**", "hooks/**", "tests/**", "uv.lock"]
 
 [tool.uv]
 python-preference = "only-managed"
@@ -31,10 +30,10 @@ addopts = ["-n", "auto"]
 [tool.coverage.run]
 branch = true
 patch = ["subprocess"]
-source = ["scripts"]
+source = ["plannotator_workstreams"]
 
 [tool.ty.src]
-include = ["scripts"]
+include = ["src"]
 
 [tool.ruff]
 line-length = 120

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """List Plannotator workstreams, review decisions, or manage agent panes."""
 
 import argparse
@@ -18,22 +17,23 @@ from pathlib import Path
 from textwrap import shorten
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-import team
-import workstream_model as model
-from handoffs import native_owner, registered_by_session
-from native_idle import stamp
-from native_session import launch_directory
 from rich.cells import cell_len
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
-from session_live import is_session_live
-from startup_health import HELLO
-from workstream_audit import observe
-from workstream_health import age, health_question_records
-from workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, QueueSnapshot, with_coordination
-from workstream_projection import project as project_status
-from workstream_queue import registrations as queue_registrations
+
+from . import team
+from . import workstream_model as model
+from .handoffs import native_owner, registered_by_session
+from .native_idle import stamp
+from .native_session import launch_directory
+from .session_live import is_session_live
+from .startup_health import HELLO
+from .workstream_audit import observe
+from .workstream_health import age, health_question_records
+from .workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, QueueSnapshot, with_coordination
+from .workstream_projection import project as project_status
+from .workstream_queue import registrations as queue_registrations
 
 ITERM = """
 on run launchArgs
@@ -1214,8 +1214,9 @@ def match_decision_item(entries, item):
 
 
 def decision_snapshot(thread, projection):
-    from decision_browser import DecisionSnapshot, IndexSection
     from textual.content import Content
+
+    from .decision_browser import DecisionSnapshot, IndexSection
 
     entries = decision_rows(projection.entries)
     records = {entry.topic.key if entry.topic else entry.message_id: entry for entry in entries}
@@ -1369,7 +1370,7 @@ def decision_snapshot(thread, projection):
 
 def browse_workstreams(thread=None, project=None, item=None):
     try:
-        from decision_browser import DecisionBrowser
+        from .decision_browser import DecisionBrowser
     except ModuleNotFoundError as exc:
         if exc.name != "textual":
             raise
@@ -1556,7 +1557,19 @@ def main():
                 parser.error("--cwd applies only to start or resume")
             thread, _, members, _ = selected_members(args, (args.project or Path.cwd()).expanduser())
             for host, (sid, _) in members.items():
-                command = [sys.executable, "-B", team.__file__, "stop", thread, "--host", host, "--session", sid]
+                command = [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-m",
+                    "plannotator_workstreams.team",
+                    "stop",
+                    thread,
+                    "--host",
+                    host,
+                    "--session",
+                    sid,
+                ]
                 if args.dry_run:
                     print(shlex.join(command))
                 else:

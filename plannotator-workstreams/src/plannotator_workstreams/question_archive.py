@@ -5,9 +5,9 @@ import re
 from collections import Counter
 from pathlib import Path
 
-import team
-from native_idle import stamp
-from workstream_model import OPERATIONAL_CARDS
+from . import team
+from .native_idle import stamp
+from .workstream_model import OPERATIONAL_CARDS
 
 CARD_KEY = re.compile(r"[qa]-[A-Za-z0-9_-]{1,80}")
 QUESTION_START = re.compile(r" {0,3}:::[ \t]*question\b")

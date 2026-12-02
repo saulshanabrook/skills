@@ -1,15 +1,13 @@
 import json
 import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import team
-from handoffs import ChildReceipt, Owner, delegated_receipt, project_handoffs, session_handoffs
+from plannotator_workstreams import team
+from plannotator_workstreams.handoffs import ChildReceipt, Owner, delegated_receipt, project_handoffs, session_handoffs
 
 
 class HandoffTest(unittest.TestCase):
@@ -114,7 +112,7 @@ class HandoffTest(unittest.TestCase):
 
 class NativeStopTest(unittest.TestCase):
     def test_turn_end_for_each_host_projects_acknowledged_messages(self):
-        from handoff_hook import evaluate_stop
+        from plannotator_workstreams.handoff_hook import evaluate_stop
 
         for host in team.HOSTS:
             with (

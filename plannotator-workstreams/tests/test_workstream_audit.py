@@ -10,14 +10,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-SKILL = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SKILL / "scripts"))
-import team  # noqa: E402 - import the checked-out scripts
-import workspace  # noqa: E402 - import the checked-out scripts
-import workstream_audit as audit  # noqa: E402 - import the checked-out scripts
-import workstream_health as health  # noqa: E402 - import the checked-out scripts
-from question_archive import archived_questions  # noqa: E402
+from plannotator_workstreams import team, workspace
+from plannotator_workstreams import workstream_audit as audit
+from plannotator_workstreams import workstream_health as health
+from plannotator_workstreams.question_archive import archived_questions
 
+SKILL = Path(__file__).resolve().parents[1]
 ROOT = "53d1df66-19b0-4bb7-bb41-923d26fbaf83"
 CHILD = "acb60f78-91d6-4b55-ab63-ba94035a637f"
 LATER = "97bd2295-5323-4159-b8fa-84047025dc37"
@@ -532,7 +530,11 @@ class WorkstreamAuditTest(unittest.TestCase):
         self.assertIn("Planner-emitted tool calls: unknown", table)
 
     def test_documented_subcommands_exist(self):
-        docs = (SKILL / "SKILL.md", SKILL / "README.md", *sorted((SKILL / "references").glob("*.md")))
+        docs = (
+            SKILL / "SKILL.md",
+            SKILL / "README.md",
+            *sorted((SKILL / "src/plannotator_workstreams/references").glob("*.md")),
+        )
         for program, main in (("workstream", workspace.main), ("workstream-thread", team.main)):
             output = io.StringIO()
             with (

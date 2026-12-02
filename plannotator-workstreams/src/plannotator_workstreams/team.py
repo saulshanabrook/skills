@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Local macOS Plannotator thread subscriptions. Run with uv-managed Python 3.15."""
 
 import argparse
@@ -21,8 +20,8 @@ from pathlib import Path
 from typing import cast
 from uuid import UUID
 
-import workstream_model as model
-from legacy_compat import (
+from . import workstream_model as model
+from .legacy_compat import (
     COMMIT_URL,
     INLINE_DELIVERY,
     LEGACY_AGREEMENT_FIELDS,
@@ -32,7 +31,7 @@ from legacy_compat import (
     LEGACY_DELIVERY,
     LEGACY_NATIVE_HOSTS,
 )
-from routing_compliance import parse_delegation
+from .routing_compliance import parse_delegation
 
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
@@ -496,7 +495,7 @@ def delivery_fields(body, summary):
 
 def post_lint(body: str) -> list[str]:
     """Advise on explicit record syntax in a post after its host label is applied."""
-    from handoffs import MARKER as HANDOFF_MARKER
+    from .handoffs import MARKER as HANDOFF_MARKER
 
     if len(body) > POST_LINT_BODY_LIMIT or any(len(line) > POST_LINT_LINE_LIMIT for line in body.splitlines()):
         return []
@@ -1517,8 +1516,8 @@ def main():
         hint = f" (post reads its body from stdin: {post_usage})" if a.action == "post" else ""
         p.error(f"unrecognized arguments: {' '.join(extra)}{hint}")
     if a.action in ("usage", "audit"):
-        from question_archive import archived_questions
-        from workstream_audit import report, report_markdown, usage_coverage
+        from .question_archive import archived_questions
+        from .workstream_audit import report, report_markdown, usage_coverage
 
         allowed = {"action", "thread", "project", "after", "until", "topic", "journal", "json", "ready"}
         if (
@@ -1655,8 +1654,8 @@ def main():
         raise
     member = task / host / session
     if a.action in ("pull", "release"):
-        from handoffs import Owner
-        from workstream_queue import transition_command
+        from .handoffs import Owner
+        from .workstream_queue import transition_command
 
         allowed = {"action", "thread", "host", "session", "item", "expect", "key", "json", "project"}
         if any(value is not None and value is not False for key, value in vars(a).items() if key not in allowed):
@@ -1668,7 +1667,7 @@ def main():
         if code:
             p.exit(code)
     elif a.action in ("handoff-dispatch", "handoff-complete"):
-        from handoffs import delegated_receipt
+        from .handoffs import delegated_receipt
 
         delegated_receipt(member, a.action.removeprefix("handoff-"), a.handoff, a.child, a.summary)
     elif a.action == "join":
@@ -1780,7 +1779,10 @@ def main():
                 proc = subprocess.Popen(
                     [
                         sys.executable,
-                        __file__,
+                        "-I",
+                        "-B",
+                        "-m",
+                        "plannotator_workstreams.team",
                         "serve",
                         a.thread,
                         "--host",

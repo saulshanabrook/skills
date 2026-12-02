@@ -10,10 +10,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import team
-from startup_health import HELLO, startup_findings
-from team import roster_dir
+from plannotator_workstreams import team
+from plannotator_workstreams.startup_health import HELLO, startup_findings
+from plannotator_workstreams.team import roster_dir
 
 STARTED = datetime(2026, 11, 30, 16, tzinfo=UTC)
 NOW = STARTED + timedelta(seconds=53)
@@ -131,7 +130,7 @@ class StartupHealthTest(unittest.TestCase):
         with (
             patch.object(sys, "argv", argv),
             patch.object(sys, "stdin", io.StringIO(f"To: all\n**Claude:** {HELLO}")),
-            patch("team.subprocess.run", return_value=Mock(stdout=receipt)) as send,
+            patch("plannotator_workstreams.team.subprocess.run", return_value=Mock(stdout=receipt)) as send,
             contextlib.redirect_stdout(io.StringIO()),
         ):
             team.main()

@@ -4,8 +4,7 @@ import json
 import sys
 from datetime import UTC, datetime
 
-import handoffs
-import team
+from . import handoffs, team
 
 
 def evaluate_stop(host, event):

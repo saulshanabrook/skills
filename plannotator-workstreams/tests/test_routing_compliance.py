@@ -1,10 +1,7 @@
-import sys
 import unittest
 from pathlib import Path
 
-SKILL = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SKILL / "scripts"))
-from routing_compliance import (  # noqa: E402 - import the checked-out scripts
+from plannotator_workstreams.routing_compliance import (
     DOC_CHECK_PIN,
     FALLBACK,
     FALLBACK_2026_11_30,
@@ -16,6 +13,8 @@ from routing_compliance import (  # noqa: E402 - import the checked-out scripts
     classify_route,
     parse_delegation,
 )
+
+SKILL = Path(__file__).resolve().parents[1]
 
 
 class RoutingComplianceTest(unittest.TestCase):
@@ -80,7 +79,7 @@ class RoutingComplianceTest(unittest.TestCase):
         self.assertIsNone(parse_delegation("    Delegation: leaf=Deep tier=pro; reason=Indented code."))
 
     def test_dated_policy_matches_snapshot(self):
-        source = (SKILL / "references/model-routing.md").read_text()
+        source = (SKILL / "src/plannotator_workstreams/references/model-routing.md").read_text()
         for i, leaf in enumerate(LEAVES):
             codex, claude = (PRIMARY[host][i] for host in ("codex", "claude"))
             tier = PRIMARY["agy"][i]

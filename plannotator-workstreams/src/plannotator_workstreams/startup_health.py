@@ -5,8 +5,8 @@ import os
 import re
 from datetime import UTC, datetime
 
-import team
-from handoffs import native_owner
+from . import team
+from .handoffs import native_owner
 
 HELLO = "Hello: registered and subscribed"
 HELLO_LABEL = re.compile(team.HOST_LABEL.pattern, re.IGNORECASE)

@@ -2,14 +2,16 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
-sys.path.insert(0, str(SCRIPTS))
-
-from handoffs import Owner  # noqa: E402
-from workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, QueueSnapshot, project  # noqa: E402
-from workstream_queue import REQUEST, read_back, replay_queue  # noqa: E402
+from plannotator_workstreams.handoffs import Owner
+from plannotator_workstreams.workstream_projection import (
+    AppendBoundary,
+    CardSnapshot,
+    OwnerSnapshot,
+    QueueSnapshot,
+    project,
+)
+from plannotator_workstreams.workstream_queue import REQUEST, read_back, replay_queue
 
 THREAD = "msg_root"
 CODEX = Owner("codex", "00000000-0000-0000-0000-000000000001")
@@ -279,7 +281,9 @@ def test_cli_process_races_retry_fencing_and_readback(tmp_path):
         return subprocess.Popen(
             [
                 sys.executable,
-                str(SCRIPTS / "team.py"),
+                "-B",
+                "-m",
+                "plannotator_workstreams.team",
                 action,
                 THREAD,
                 "--item",

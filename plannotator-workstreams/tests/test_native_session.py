@@ -1,14 +1,12 @@
 import json
 import sqlite3
-import sys
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from native_session import launch_directory
+from plannotator_workstreams.native_session import launch_directory
 
 
 class NativeSessionTest(unittest.TestCase):

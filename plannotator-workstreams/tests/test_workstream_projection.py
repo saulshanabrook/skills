@@ -1,13 +1,9 @@
-import sys
 import unittest
 from copy import deepcopy
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-
-from handoffs import Owner
-from workspace import decision_rows, match_decision_item
-from workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, project
+from plannotator_workstreams.handoffs import Owner
+from plannotator_workstreams.workspace import decision_rows, match_decision_item
+from plannotator_workstreams.workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, project
 
 CODEX = "00000000-0000-0000-0000-000000000001"
 CLAUDE = "00000000-0000-0000-0000-000000000002"

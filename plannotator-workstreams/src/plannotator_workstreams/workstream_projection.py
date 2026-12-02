@@ -4,12 +4,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
-import team
-from handoffs import Owner, message_owner, native_owner, project_handoffs
-from native_idle import stamp
-from workstream_health import health_question_records
-from workstream_model import question_reply_id
-from workstream_queue import replay_queue
+from . import team
+from .handoffs import Owner, message_owner, native_owner, project_handoffs
+from .native_idle import stamp
+from .workstream_health import health_question_records
+from .workstream_model import question_reply_id
+from .workstream_queue import replay_queue
 
 
 @dataclass(frozen=True)

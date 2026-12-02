@@ -15,7 +15,8 @@ from textual.content import Content
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
-from workstream_model import TEXTUAL_STAGE_STYLES
+
+from .workstream_model import TEXTUAL_STAGE_STYLES
 
 
 @dataclass(frozen=True)

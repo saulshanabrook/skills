@@ -4,7 +4,7 @@ import argparse
 from dataclasses import dataclass
 from pathlib import Path
 
-from legacy_compat import LEGACY_AGREEMENT_FIELDS, LEGACY_CHECK_MARKERS, LEGACY_CLOSURES
+from .legacy_compat import LEGACY_AGREEMENT_FIELDS, LEGACY_CHECK_MARKERS, LEGACY_CLOSURES
 
 AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
@@ -230,7 +230,7 @@ STORAGE_DIAGRAM = (
 
 BEGIN = "<!-- workstream-model:begin -->"
 END = "<!-- workstream-model:end -->"
-REFERENCE = Path(__file__).resolve().parents[1] / "references" / "collaboration.md"
+REFERENCE = Path(__file__).resolve().parent / "references" / "collaboration.md"
 
 
 def question_reply_id(question):
@@ -441,6 +441,10 @@ if __name__ == "__main__":
         if args.write:
             REFERENCE.write_text(updated, encoding="utf-8")
         elif original != updated:
-            parser.exit(1, "Lifecycle reference drifted; run scripts/workstream_model.py --write\n")
+            parser.exit(
+                1,
+                "Lifecycle reference drifted. Run uv run python -B -m plannotator_workstreams.workstream_model"
+                " --write\n",
+            )
     else:
         print(render_reference())

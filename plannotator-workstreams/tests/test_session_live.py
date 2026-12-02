@@ -2,15 +2,13 @@ import fcntl
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from session_live import is_session_live
+from plannotator_workstreams.session_live import is_session_live
 
 
 class SessionLiveTest(unittest.TestCase):
@@ -75,7 +73,7 @@ class SessionLiveTest(unittest.TestCase):
         marker.write_text(json.dumps(contents), encoding="utf-8")
         command = ["/bin/ps", "-ww", "-p", "123", "-o", "lstart=", "-o", "comm="]
         with patch(
-            "session_live.subprocess.run",
+            "plannotator_workstreams.session_live.subprocess.run",
             return_value=subprocess.CompletedProcess(
                 command, 0, stdout=f"{start}    /Custom Root/bin/claude\n", stderr=""
             ),
