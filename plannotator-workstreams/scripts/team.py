@@ -79,19 +79,33 @@ def journal_for(project, *, data_dir=None):
     raise ProjectJournalMissing(f"No Inbox project journal for {project}. Create the thread or use --project DIR.")
 
 
-def journal_messages(journal, thread=None, *, through=None):
+def journal_messages(journal, thread=None, *, through=None, strict=False):
     """Read complete message appends, optionally bounded by the project cursor."""
+    prior = 0
     with journal.open("rb") as stream:
         for line in stream:
             if not line.endswith(b"\n"):
+                if strict:
+                    raise ValueError("Incomplete Inbox journal append")
                 break
             event = json.loads(line)
             if through is not None and event["seq"] > through:
                 break
+            if strict:
+                seq = event["seq"]
+                if type(seq) is not int or seq <= prior:
+                    raise ValueError("Inbox journal cursors are out of append order")
+                prior = seq
             if event["kind"] == "message":
                 record = event["record"]
+                if strict and (
+                    not THREAD_ID.fullmatch(record["id"]) or ("id" in event and event["id"] != record["id"])
+                ):
+                    raise ValueError("Invalid native message identity")
                 if thread is None or record["thread_id"] == thread:
                     yield event["seq"], record
+            if through is not None and event["seq"] == through:
+                break
 
 
 def project_history(journal, thread=None, *, until=None):
@@ -1455,6 +1469,8 @@ def main():
             "join",
             "subscriptions",
             "post",
+            "pull",
+            "release",
             "threads",
             "history",
             "decisions",
@@ -1483,6 +1499,8 @@ def main():
     p.add_argument("--mark-read", action="store_true", help="Save the last printed catch-up cursor")
     p.add_argument("--all", action="store_true", help="History across all project threads")
     p.add_argument("--key", help="Stable retry key for one logical post")
+    p.add_argument("--item", help="Explicit queue item for pull or release")
+    p.add_argument("--expect", help="Expected queue predecessor message ID")
     p.add_argument("--host", choices=HOSTS)
     p.add_argument("--session")
     p.add_argument("--project", type=Path, default=Path.cwd())
@@ -1499,6 +1517,7 @@ def main():
         hint = f" (post reads its body from stdin: {post_usage})" if a.action == "post" else ""
         p.error(f"unrecognized arguments: {' '.join(extra)}{hint}")
     if a.action in ("usage", "audit"):
+        from question_archive import archived_questions
         from workstream_audit import report, report_markdown, usage_coverage
 
         allowed = {"action", "thread", "project", "after", "until", "topic", "journal", "json", "ready"}
@@ -1519,6 +1538,14 @@ def main():
             if a.thread not in rows:
                 raise ValueError("Thread was not found in the selected journal")
             thread = {"thread_id": a.thread, "messages": [post for _, post in rows.values()]}
+            cards = None
+            if a.journal is not None and (a.until is None or a.until in rows):
+                cards = archived_questions(
+                    journal.expanduser(),
+                    a.thread,
+                    rows[a.until][0] if a.until else None,
+                    expected_posts=thread["messages"],
+                )
             data = report(
                 thread,
                 after=a.after,
@@ -1526,6 +1553,7 @@ def main():
                 topic=a.topic,
                 audit=a.action == "audit",
                 offline=a.journal is not None,
+                archived_cards=cards,
             )
             if a.json:
                 print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
@@ -1569,6 +1597,8 @@ def main():
         return
     if a.mark_read and a.action != "catch-up":
         p.error("--mark-read applies only to catch-up")
+    if a.action not in ("pull", "release") and (a.item or a.expect):
+        p.error("--item and --expect apply only to pull or release")
     if a.thread and a.all:
         p.error("Choose one thread or --all")
     if a.action in ("threads", "history", "catch-up"):
@@ -1617,9 +1647,27 @@ def main():
     host = a.host
     if not host:
         raise ValueError("Set --host to codex, claude, or agy")
-    session = str(UUID(a.session or os.environ.get(HOSTS[host]) or ""))
+    try:
+        session = str(UUID(a.session or os.environ.get(HOSTS[host]) or ""))
+    except ValueError:
+        if a.action in ("pull", "release"):
+            p.error("Use the native session for the selected host")
+        raise
     member = task / host / session
-    if a.action in ("handoff-dispatch", "handoff-complete"):
+    if a.action in ("pull", "release"):
+        from handoffs import Owner
+        from workstream_queue import transition_command
+
+        allowed = {"action", "thread", "host", "session", "item", "expect", "key", "json", "project"}
+        if any(value is not None and value is not False for key, value in vars(a).items() if key not in allowed):
+            p.error("Use pull or release THREAD_ID --host HOST --item ITEM --expect MSG_ID --key KEY [--json]")
+        try:
+            code = transition_command(a, member, Owner(host, session))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            p.exit(1, f"{exc}\n")
+        if code:
+            p.exit(code)
+    elif a.action in ("handoff-dispatch", "handoff-complete"):
         from handoffs import delegated_receipt
 
         delegated_receipt(member, a.action.removeprefix("handoff-"), a.handoff, a.child, a.summary)

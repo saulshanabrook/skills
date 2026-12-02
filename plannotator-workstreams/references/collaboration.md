@@ -47,7 +47,7 @@ Keep shared decisions in Inbox. Put deliverables in the repo and private non-rep
 
 Apply the [routing conditions](../SKILL.md#route-the-request) to each distinct need in a mixed request. Read the issue and delivered decisions together. They bound the requested public surface. Fix blockers within it. Route a new public option, interface or other material expansion for separate approval. Use `FIX` when an existing contract settles a documentation correction. Hold edits on `EXPLORE` items; independent `FIX` items can proceed. Before opening a round, check its topic for a visible Driver. If none is visible, the capturing host posts the Driver, names itself acting intake owner and starts the round. If another host opens the round, it offers synthesis to an active agy and continues without waiting. Once agy accepts in the thread, it owns synthesis; otherwise the named acting owner completes it. Join the owner identified by the Driver or its accepted handoff. If openings cross, keep the earliest Driver in Inbox order, link the duplicate to that topic and have its author contribute there. Close any duplicate capture without starting another round. [SoFA facilitation guide](https://www.sociocracyforall.org/facilitation/) · [Kunz and Rittel on IBIS](https://escholarship.org/uc/item/5cj786v8)
 
-Anyone may reclassify a topic (`Topic: msg_<capture>/Tn` plus a restated `Tn: Title — Need → CLASS` line; latest class wins, and the person's word settles it). Working posts and every design, policy, or work-shaping `:::question` attach to a topic (`Topic: msg_<capture>/Tn`, a same-message single tracked `Tn:` capture, or a same-message local `Topic: Tn` slot ref; for mixed-topic question posts, put `Topic:` first in each applicable card's context). Linked questions roll up into their topic row (`Waiting` while open/picked) and render under **Your input** in the topic reader; operational `:::action` cards and unlinked one-off `:::question` cards stay in Plannotator Inbox and do not appear as rows in `workstream status`. Give each distinct deliverable its own short `Tn:` capture, including a separate benchmark round. Keep routine updates on the same topic. To reconsider a decision, post `Topic:` and `reopened:` on its original topic. If a replacement is adopted, link that later decision with `Resolves:` and `Supersedes:`. Mention queued topics in prose without advancing their rows. Independent `FIX`/`ANSWER` items run in parallel; serialize `EXPLORE` rounds that share a decision, write set, or reviewer. The Inbox capture post is the queue—put only agreed multi-step work on `steps` (compacting old `done` rows before 12). When an active `EXPLORE` closes or moves to `waiting` on the person, the acting intake owner pulls the next unblocked queued item (if paused, the closing peer pulls in Inbox). (`review-after:` 3 multi-item posts.)
+Anyone may reclassify a topic (`Topic: msg_<capture>/Tn` plus a restated `Tn: Title — Need → CLASS` line; latest class wins, and the person's word settles it). Working posts and every design, policy, or work-shaping `:::question` attach to a topic (`Topic: msg_<capture>/Tn`, a same-message single tracked `Tn:` capture, or a same-message local `Topic: Tn` slot ref; for mixed-topic question posts, put `Topic:` first in each applicable card's context). Linked questions roll up into their topic row (`Waiting` while open/picked) and render under **Your input** in the topic reader; operational `:::action` cards and unlinked one-off `:::question` cards stay in Plannotator Inbox and do not appear as rows in `workstream status`. Give each distinct deliverable its own short `Tn:` capture, including a separate benchmark round. Keep routine updates on the same topic. To reconsider a decision, post `Topic:` and `reopened:` on its original topic. If a replacement is adopted, link that later decision with `Resolves:` and `Supersedes:`. Mention queued topics in prose without advancing their rows. Independent `FIX`/`ANSWER` items run in parallel; serialize `EXPLORE` rounds that share a decision, write set, or reviewer. Offer eligible captured work explicitly with `Offers:`. Put agreed multi-step work on `steps` (compacting old `done` rows before 12). When an active `EXPLORE` closes or moves to `waiting` on the person, the acting intake owner can pull the next available offer. (`review-after:` 3 multi-item posts.)
 
 **One time-boxed round**
 
@@ -243,6 +243,43 @@ no explicit link can attach to the sole tracked topic captured in its own messag
 | `closed` | Closed | No |
 | `superseded` | Superseded | No |
 | Other | Unknown (native state) | No |
+
+### Explicit queue
+
+| First body line | Effect |
+| --- | --- |
+| `Offers: ITEM SCOPE — Result` | Offers work under a direct topic or exact active decision. |
+| `Claims: ITEM PREDECESSOR KEY` | Claims a currently available offer at the named predecessor. |
+| `Releases: ITEM PREDECESSOR KEY` | The exact claim owner returns the item to the queue. |
+| `Cancels: ITEM PREDECESSOR — Reason` | The exact offer author retires the item at that predecessor. |
+
+Post the offer from the registered native session that authored the original topic capture or
+applicable decision. A direct EXPLORE or CONSENT topic queues under decide. A direct FIX or an
+active decision revision requiring delivery queues under build. An explicit offer applies only to
+its named scope. Queue admission requires an offer. Standing domain authority still applies.
+
+Use `workstream status THREAD --view queued` to read the item and its current predecessor. Run
+`workstream-thread pull THREAD --host HOST --item ITEM --expect PREDECESSOR --key KEY --json`
+from that host's registered native session. The journal's first appends determine winners across
+items and hosts. Each host can hold 2 claims per thread across its sessions. Begin edits
+only after the command verifies an accepted, current claim against the journal. On conflict it
+reports the competing claim when one exists. After an unknown result retry the same key and fields.
+
+Use `release` with the claim's source as `--expect` and a new key. A release frees the slot
+and becomes the next predecessor. An inactive scope removes an unclaimed item from the queue.
+When a held claim's scope becomes inactive, the board lists it under Owed with a release action.
+It holds its slot until an exact owner release or authorized cancellation. A claim retry can
+authorize editing only while the scope remains active. Final delivery uses the linked lifecycle
+report. Edits can update display text on lifecycle
+records. Queue transitions and the records that authorized them use their first appends.
+The read-only thread board uses the same replay.
+
+### Saved question evidence
+
+`workstream-thread audit THREAD --journal messages.jsonl` reads the sibling `questions.jsonl`
+from the same project. A saved `PREFIX-messages.jsonl` uses `PREFIX-questions.jsonl`.
+`--until MSG_ID` stops both streams at that message's first append. The interval's `question_count`
+counts verified open and picked cards. Missing or incomplete evidence yields a null count.
 
 <!-- workstream-model:end -->
 

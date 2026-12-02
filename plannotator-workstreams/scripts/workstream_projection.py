@@ -9,6 +9,7 @@ from handoffs import Owner, message_owner, native_owner, project_handoffs
 from native_idle import stamp
 from workstream_health import health_question_records
 from workstream_model import question_reply_id
+from workstream_queue import replay_queue
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,15 @@ class OwnerSnapshot:
 
 
 @dataclass(frozen=True)
+class QueueSnapshot:
+    """Immutable journal evidence for the exact rendered boundary."""
+
+    through: AppendBoundary
+    appends: Sequence[dict]
+    owners: Mapping[str, Owner]
+
+
+@dataclass(frozen=True)
 class AnswerCard:
     id: str
     title: str
@@ -47,7 +57,7 @@ class AnswerCard:
 @dataclass(frozen=True)
 class LaneRow:
     id: str
-    kind: Literal["question", "handoff", "topic", "decision", "answer", "rejected_record", "coordination"]
+    kind: Literal["question", "handoff", "topic", "decision", "answer", "rejected_record", "coordination", "offer"]
     title: str
     state: str
     source_ids: tuple[str, ...]
@@ -61,6 +71,8 @@ class LaneRow:
     next_action: str | None = None
     host: str | None = None
     attempt: str | None = None
+    predecessor: str | None = None
+    item: str | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +98,13 @@ class Projection:
     @property
     def lanes(self) -> dict[str, Lane]:
         return {"you": self.you, "doing": self.doing, "queued": self.queued, "done": self.done, "owed": self.owed}
+
+    @property
+    def queue_counts(self) -> dict[str, int | None]:
+        return {
+            state: sum(row.state == state for row in self.queued.rows) if self.queued.complete else None
+            for state in ("decide", "build")
+        }
 
 
 def with_coordination(projection: Projection, findings: Sequence[dict]) -> Projection:
@@ -177,6 +196,8 @@ def project(
     until: int | None,
     *,
     owners: OwnerSnapshot | None = None,
+    queue_snapshot: QueueSnapshot | None = None,
+    queue_verified: bool = True,
 ) -> Projection:
     """Replay the first `until` message appends, or the whole input if None.
 
@@ -303,12 +324,61 @@ def project(
                 next_action=f"Name the promised result on the Handoff: {handoff_id} accept line.",
             )
         )
+    queued = []
+    queue_verified = queue_verified and (queue_snapshot is None or queue_snapshot.through == through)
+    if queue_verified:
+        queue = replay_queue(
+            appends if queue_snapshot is None else queue_snapshot.appends,
+            (registered or {}) if queue_snapshot is None else queue_snapshot.owners,
+        )
+        for offer in (*queue.available, *(item for item in queue.offers.values() if item.owner)):
+            topic = offer.scope if "/" in offer.scope else None
+            awaiting_release = offer in queue.awaiting_release
+            row = LaneRow(
+                f"{offer.source}/{offer.item}",
+                "offer",
+                offer.title if offer.source in by_id else f"Queue item {offer.item}",
+                "release_required" if awaiting_release else "claimed" if offer.owner else offer.lane,
+                tuple(dict.fromkeys((offer.scope.partition("/")[0], offer.source, offer.predecessor))),
+                "Claim scope is no longer active"
+                if awaiting_release
+                else "Accepted queue claim"
+                if offer.owner
+                else "Explicit offer",
+                topic=topic,
+                ordinal=topic_ordinals.get(topic),
+                owner=offer.owner,
+                next_action="Release the claim with its current predecessor." if awaiting_release else None,
+                predecessor=offer.predecessor,
+                item=offer.item,
+            )
+            if awaiting_release:
+                owed.append(row)
+            elif offer.owner:
+                doing += (row,)
+            else:
+                queued.append(row)
+        for result, owner in queue.rejected:
+            if result.source and result.reason:
+                owed.append(
+                    LaneRow(
+                        f"{result.source}/queue",
+                        "rejected_record",
+                        f"Queue transition for {result.item}" if result.item else "Queue transition",
+                        "rejected",
+                        (result.source,),
+                        result.reason,
+                        owner=owner,
+                        next_action="Inspect the cited append before submitting a corrected transition.",
+                        predecessor=result.predecessor,
+                    )
+                )
     return Projection(
         through,
         entries,
         you=Lane(tuple(you.values()), card_coverage),
-        doing=Lane(doing),
-        queued=Lane(),  # The current journal grammar has no explicit queue offers.
+        doing=Lane(doing, queue_verified),
+        queued=Lane(tuple(queued), queue_verified),
         done=Lane(tuple(done)),
-        owed=Lane(tuple(owed), card_coverage),
+        owed=Lane(tuple(owed), card_coverage and queue_verified),
     )

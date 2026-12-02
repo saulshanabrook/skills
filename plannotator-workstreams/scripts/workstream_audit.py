@@ -11,6 +11,7 @@ from native_idle import stamp
 from native_usage import usage_snapshot
 from routing_compliance import LEAVES, classify_route, parse_delegation
 from workstream_health import health_question_records, health_snapshot, runtime_and_usage
+from workstream_model import QUESTION_STATES
 
 RECIPIENTS = {"all"}.union(*team.ADDRESS_ALIASES.values())
 
@@ -181,7 +182,7 @@ def delegation_records(messages, owners, nodes):
     }
 
 
-def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=False, offline=False):
+def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=False, offline=False, archived_cards=None):
     """Project exact Inbox bounds and separately scoped native observations."""
     as_of = as_of or datetime.now(UTC)
     if topic is not None and (after is not None or until is not None):
@@ -206,10 +207,17 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
             raise ValueError("Saved journal has no dated message to bound native evidence")
         upper = max(stamps)
     usage = usage_snapshot(prefix, as_of=as_of, after=lower, until=upper)
-    projection, _ = health_question_records(prefix)
     if historical:
-        # The latest versions of Inbox cards may contain answers from after the cutoff.
-        projection = projection | {"messages": [post | {"questions": []} for post in projection["messages"]]}
+        # Mutable cards on a message cannot prove any historical state.
+        projection = prefix | {
+            "messages": [
+                post | {"questions": (archived_cards or {}).get(post["id"], [])} for post in prefix["messages"]
+            ]
+        }
+    else:
+        projection = prefix
+    projection, unknown_cards = health_question_records(projection)
+    questions_known = historical and archived_cards is not None and not unknown_cards
     entries = team.decision_entries(projection)
     topics = [entry for entry in entries if entry.topic is not None]
     if topic is not None:
@@ -236,8 +244,18 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
         "native_attribution": "session evidence; topic selects Inbox records"
         if topic
         else "timestamp window; task attribution not assumed",
-        "question_state": "unknown (mutable cards)" if historical else "current",
+        "question_state": "current" if not historical else "verified" if questions_known else "unknown (mutable cards)",
     }
+    if historical:
+        interval["question_count"] = (
+            sum(
+                QUESTION_STATES[card["state"]][2]
+                for post in projection["messages"]
+                for card in (post.get("questions") or ())
+            )
+            if questions_known
+            else None
+        )
     roots = [node for node in usage["nodes"] if node["parent_id"] is None]
     owners = registered_by_session(native_owner(node["host"], node["session"]) for node in roots)
     delegation = delegation_records(selected, owners, usage["nodes"])
@@ -326,6 +344,13 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
         "usage": usage,
         "observation": None if historical else observe(prefix, as_of),
     }
+    if questions_known:
+        evidence["questions"] = [
+            {"source": post["id"], "key": card["key"], "state": card["state"]}
+            for post in projection["messages"]
+            if post["id"] in selected_ids
+            for card in (post.get("questions") or ())
+        ]
     # Keep the observation clock in the output. Fingerprint the selected evidence
     # rather than a newly sampled clock, preserving explicitly requested bounds.
     payload = {key: value for key, value in evidence.items() if key not in ("as_of", "usage", "observation")}
@@ -352,6 +377,10 @@ def usage_coverage(usage):
 def report_markdown(report):
     usage = report.get("usage", report)
     lines = [f"Observed `{usage['as_of']}` · `{usage['scope']}` · {usage_coverage(usage)}."]
+    interval = report.get("interval", report.get("inbox_interval", {}))
+    if interval.get("question_state") in ("verified", "unknown (mutable cards)"):
+        count = interval.get("question_count")
+        lines.append(f"Questions waiting on the person · {count if count is not None else 'unknown'}")
     if "timeline" in report:
         links = report["delegation"]
         matched = sum(item["native_id"] is not None for item in links["records"])

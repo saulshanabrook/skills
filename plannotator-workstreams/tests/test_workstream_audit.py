@@ -16,6 +16,7 @@ import team  # noqa: E402 - import the checked-out scripts
 import workspace  # noqa: E402 - import the checked-out scripts
 import workstream_audit as audit  # noqa: E402 - import the checked-out scripts
 import workstream_health as health  # noqa: E402 - import the checked-out scripts
+from question_archive import archived_questions  # noqa: E402
 
 ROOT = "53d1df66-19b0-4bb7-bb41-923d26fbaf83"
 CHILD = "acb60f78-91d6-4b55-ab63-ba94035a637f"
@@ -183,6 +184,132 @@ class WorkstreamAuditTest(unittest.TestCase):
                     if action == "audit":
                         self.assertEqual(payload["timeline"][-1]["id"], cutoff)
                         self.assertIsNone(payload["observation"])
+                        self.assertEqual(payload["interval"]["question_state"], "unknown (mutable cards)")
+                        self.assertIsNone(payload["interval"]["question_count"])
+
+    def test_cli_saved_questions_use_the_same_append_bound_and_keep_content_private(self):
+        question = "msg_ask/q-question"
+        messages = [
+            (1, post(THREAD, 1, "private opening", person=True)),
+            (2, post("msg_ask", 2, ":::question\nPRIVATE_PROMPT\n:::")),
+            (6, post("msg_answer", 3, "PRIVATE_REPLY", person=True, reply_to="msg_ask")),
+            (7, post("msg_later", 4, "private replacement")),
+        ]
+        opening = {
+            "id": question,
+            "message_id": "msg_ask",
+            "project_id": "project",
+            "key": "q-question",
+            "kind": "single",
+            "position": 0,
+            "prompt": "PRIVATE_PROMPT",
+            "revision": 0,
+            "sent_revision": 0,
+        }
+        picking = opening | {
+            "revision": 1,
+            "picked_at": "2026-12-01T02:30:00Z",
+            "answer": {"text": "PRIVATE_PICK"},
+        }
+        sending = picking | {"sent_revision": 1, "sent_reply_id": "msg_answer", "stopped": "PRIVATE_REASON"}
+        superseded = sending | {"superseded_by": {"message_id": "msg_later", "key": None}}
+        cards = [(3, opening), (4, picking), (5, sending), (8, superseded)]
+
+        def append_stream(path, entries, kind):
+            path.write_text(
+                "".join(
+                    json.dumps(
+                        {"seq": seq, "kind": kind, "id": record["id"], "record": record | {"project_id": "project"}}
+                    )
+                    + "\n"
+                    for seq, record in entries
+                )
+            )
+
+        with tempfile.TemporaryDirectory() as path:
+            journal = Path(path) / "saved-messages.jsonl"
+            sidecar = Path(path) / "saved-questions.jsonl"
+            append_stream(journal, messages, "message")
+            append_stream(sidecar, cards, "question")
+            for bound, expected in (
+                (2, None),
+                (3, "open"),
+                (4, "picked"),
+                (5, None),
+                (6, "sent"),
+                (None, "superseded"),
+            ):
+                with self.subTest(bound=bound):
+                    snapshot = archived_questions(journal, THREAD, bound)
+                    if expected is None:
+                        self.assertIsNone(snapshot)
+                    else:
+                        self.assertEqual(snapshot["msg_ask"][0]["state"], expected)
+
+            for cutoff, expected, state in (
+                ("msg_ask", None, None),
+                ("msg_answer", 0, "sent"),
+                (None, 0, "superseded"),
+            ):
+                with self.subTest(cutoff=cutoff):
+                    out = io.StringIO()
+                    args = ["workstream-thread", "audit", THREAD, "--journal", str(journal), "--json"]
+                    if cutoff:
+                        args += ["--until", cutoff]
+                    with (
+                        patch.object(sys, "argv", args),
+                        patch.object(audit, "usage_snapshot", return_value=self.usage),
+                        redirect_stdout(out),
+                    ):
+                        team.main()
+                    result = json.loads(out.getvalue())
+                    self.assertEqual(result["interval"]["question_count"], expected)
+                    self.assertNotIn("PRIVATE_", out.getvalue())
+                    if state:
+                        self.assertEqual(
+                            result["questions"], [{"source": "msg_ask", "key": "q-question", "state": state}]
+                        )
+                    else:
+                        self.assertNotIn("questions", result)
+
+    def test_saved_question_coverage_rejects_bad_witnesses_and_ambiguous_prose(self):
+        root = post(THREAD, 1, "private opening", person=True) | {"project_id": "project"}
+        ask = post("msg_ask", 2, ":::question\nPRIVATE\n:::") | {"project_id": "project"}
+        person = post("msg_answer", 3, "Maybe", person=True, reply_to="msg_ask") | {"project_id": "project"}
+        opening = {
+            "id": "msg_ask/q-ask",
+            "message_id": "msg_ask",
+            "project_id": "project",
+            "key": "q-ask",
+            "kind": "single",
+            "position": 0,
+            "revision": 0,
+            "sent_revision": 0,
+            "prompt": "PRIVATE",
+        }
+
+        def event(seq, kind, record):
+            return json.dumps({"seq": seq, "kind": kind, "id": record["id"], "record": record}) + "\n"
+
+        with tempfile.TemporaryDirectory() as path:
+            journal = Path(path) / "messages.jsonl"
+            sidecar = Path(path) / "questions.jsonl"
+            journal.write_text(event(1, "message", root) + event(2, "message", ask) + event(5, "message", person))
+            for label, source in (
+                ("missing card", ""),
+                ("foreign project", event(3, "question", opening | {"project_id": "other"})),
+                ("overlapping cursor", event(2, "question", opening)),
+                ("ambiguous prose", event(3, "question", opening)),
+                ("partial append", event(3, "question", opening) + '{"seq":4'),
+                (
+                    "duplicate active position",
+                    event(3, "question", opening)
+                    + event(4, "question", opening | {"id": "msg_ask/q-copy", "key": "q-copy"}),
+                ),
+            ):
+                with self.subTest(label=label):
+                    sidecar.write_text(source)
+                    self.assertIsNone(archived_questions(journal, THREAD, 5))
 
     def test_observation_never_opens_native_transcripts_or_databases(self):
         with tempfile.TemporaryDirectory() as directory:

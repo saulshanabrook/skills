@@ -31,8 +31,9 @@ from session_live import is_session_live
 from startup_health import HELLO
 from workstream_audit import observe
 from workstream_health import age, health_question_records
-from workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, with_coordination
+from workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, QueueSnapshot, with_coordination
 from workstream_projection import project as project_status
+from workstream_queue import registrations as queue_registrations
 
 ITERM = """
 on run launchArgs
@@ -655,7 +656,8 @@ def lane_heading(name, lane):
 
 def status_header(projection, observation):
     labels = {name: lane_heading(name, lane) for name, lane in projection.lanes.items()}
-    lines = [f"{labels['you']} · {labels['doing']} · {labels['queued']} (0 decide, 0 build) · {labels['done']}"]
+    buckets = ", ".join(f"{'?' if count is None else count} {name}" for name, count in projection.queue_counts.items())
+    lines = [f"{labels['you']} · {labels['doing']} · {labels['queued']} ({buckets}) · {labels['done']}"]
     secondary = []
     if projection.owed.count != 0:
         secondary.append(labels["owed"])
@@ -711,11 +713,8 @@ def status_appends(record, data_dir):
             root = Path(record["project"]["root"]).resolve()
             journal = team.journal_for(root, data_dir=data_dir)
             visible = {post["id"]: post for post in messages}
-            appends = [
-                post
-                for _, post in team.journal_messages(journal, record["thread_id"], through=cursor)
-                if post["id"] in visible
-            ]
+            raw = [post for _, post in team.journal_messages(journal, record["thread_id"], through=cursor, strict=True)]
+            appends = [post for post in raw if post["id"] in visible]
             current = {post["id"]: post for post in appends}
             if tuple(current) == tuple(visible) and all(
                 current[mid].get("body") == post.get("body")
@@ -724,18 +723,30 @@ def status_appends(record, data_dir):
                 for mid, post in visible.items()
             ):
                 last_append = {post["id"]: index for index, post in enumerate(appends)}
-                return [
-                    visible[post["id"]] if index == last_append[post["id"]] else post
-                    for index, post in enumerate(appends)
-                ], cursor
-    return messages, None
+                return (
+                    [
+                        visible[post["id"]] if index == last_append[post["id"]] else post
+                        for index, post in enumerate(appends)
+                    ],
+                    cursor,
+                    raw,
+                    queue_registrations(record["thread_id"], journal),
+                )
+    return messages, None, None, None
 
 
 def status_projection(record, data_dir, registered):
-    messages, cursor = status_appends(record, data_dir)
+    messages, cursor, raw, queue_owners = status_appends(record, data_dir)
     through = AppendBoundary(len(messages), messages[-1]["id"] if messages else None)
     cards = CardSnapshot(through, {post["id"]: post["questions"] for post in record["messages"] if "questions" in post})
-    return project_status(messages, cards, through.count, owners=OwnerSnapshot(through, registered)), cursor
+    return project_status(
+        messages,
+        cards,
+        through.count,
+        owners=OwnerSnapshot(through, registered),
+        queue_snapshot=QueueSnapshot(through, raw, queue_owners) if cursor is not None else None,
+        queue_verified=cursor is not None,
+    ), cursor
 
 
 def status_json(thread, projection, entries, observation, selected=None, *, journal_cursor=None, view=None):
@@ -748,6 +759,7 @@ def status_json(thread, projection, entries, observation, selected=None, *, jour
             "through": asdict(projection.through),
             "journal_cursor": journal_cursor,
             "counts": {name: lane.count for name, lane in lanes.items()},
+            "queue_counts": projection.queue_counts,
         },
     }
     if view:
@@ -801,6 +813,10 @@ def render_status_view(lane):
             fields.append(row.next_action)
         if row.source_ids:
             fields.append("Sources " + ", ".join(row.source_ids))
+        if row.item:
+            fields.append(f"Item {row.item}")
+        if row.predecessor:
+            fields.append(f"Predecessor {row.predecessor}")
         if row.attempt:
             fields.append(f"Attempt {row.attempt}")
         print(row.id + "\t" + " · ".join(fields))
@@ -1231,6 +1247,10 @@ def decision_snapshot(thread, projection):
                 fields.append(row.next_action)
             if row.attempt:
                 fields.append(f"Attempt · `{row.attempt}`")
+            if row.item:
+                fields.append(f"Item · `{row.item}`")
+            if row.predecessor:
+                fields.append(f"Predecessor · `{row.predecessor}`")
             discussion = []
             for source_id in row.source_ids:
                 if (source := messages.get(source_id)) and source.get("body"):
@@ -1316,7 +1336,7 @@ def decision_snapshot(thread, projection):
                     (f"{'':>{row_width}}  {when}  ", "dim"),
                     (f"{state:<{state_width}}  ", "ansi_bright_yellow"),
                     " " * empty_columns,
-                    (index_summary(row.title), "bold"),
+                    (index_summary(f"{row.item} · {row.title}" if row.item else row.title), "bold"),
                 )
             keys.append(key)
         sections.append(IndexSection(lane_heading(name, lane), tuple(dict.fromkeys(keys)), history=name == "done"))

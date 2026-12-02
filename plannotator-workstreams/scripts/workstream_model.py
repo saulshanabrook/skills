@@ -10,6 +10,7 @@ AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
 TRACKED_CLASSES = frozenset(("EXPLORE", "CONSENT", "FIX"))
 OPERATIONAL_CARDS = frozenset(("action", "run", "secret"))
+QUEUE_WIP_CAP = 2
 DECISION = "decision"
 REOPEN = "reopened"
 CLOSURES = ("closed", *LEGACY_CLOSURES)
@@ -378,6 +379,43 @@ def render_reference():
                 for state, (label, detail, waiting) in QUESTION_STATES.items()
             ),
             f"| Other | {UNKNOWN_QUESTION_STATE[0]} (native state) | No |",
+            "",
+            "### Explicit queue",
+            "",
+            "| First body line | Effect |",
+            "| --- | --- |",
+            "| `Offers: ITEM SCOPE — Result` | Offers work under a direct topic or exact active decision. |",
+            "| `Claims: ITEM PREDECESSOR KEY` | Claims a currently available offer at the named predecessor. |",
+            "| `Releases: ITEM PREDECESSOR KEY` | The exact claim owner returns the item to the queue. |",
+            "| `Cancels: ITEM PREDECESSOR — Reason` | The exact offer author retires the item at that predecessor. |",
+            "",
+            "Post the offer from the registered native session that authored the original topic capture or",
+            "applicable decision. A direct EXPLORE or CONSENT topic queues under decide. A direct FIX or an",
+            "active decision revision requiring delivery queues under build. An explicit offer applies only to",
+            "its named scope. Queue admission requires an offer. Standing domain authority still applies.",
+            "",
+            "Use `workstream status THREAD --view queued` to read the item and its current predecessor. Run",
+            "`workstream-thread pull THREAD --host HOST --item ITEM --expect PREDECESSOR --key KEY --json`",
+            "from that host's registered native session. The journal's first appends determine winners across",
+            f"items and hosts. Each host can hold {QUEUE_WIP_CAP} claims per thread across its sessions. Begin edits",
+            "only after the command verifies an accepted, current claim against the journal. On conflict it",
+            "reports the competing claim when one exists. After an unknown result retry the same key and fields.",
+            "",
+            "Use `release` with the claim's source as `--expect` and a new key. A release frees the slot",
+            "and becomes the next predecessor. An inactive scope removes an unclaimed item from the queue.",
+            "When a held claim's scope becomes inactive, the board lists it under Owed with a release action.",
+            "It holds its slot until an exact owner release or authorized cancellation. A claim retry can",
+            "authorize editing only while the scope remains active. Final delivery uses the linked lifecycle",
+            "report. Edits can update display text on lifecycle",
+            "records. Queue transitions and the records that authorized them use their first appends.",
+            "The read-only thread board uses the same replay.",
+            "",
+            "### Saved question evidence",
+            "",
+            "`workstream-thread audit THREAD --journal messages.jsonl` reads the sibling `questions.jsonl`",
+            "from the same project. A saved `PREFIX-messages.jsonl` uses `PREFIX-questions.jsonl`.",
+            "`--until MSG_ID` stops both streams at that message's first append. The interval's `question_count`",
+            "counts verified open and picked cards. Missing or incomplete evidence yields a null count.",
         )
     )
     return "\n".join(lines)

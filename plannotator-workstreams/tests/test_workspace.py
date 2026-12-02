@@ -869,7 +869,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(payload["version"], 2)
         self.assertNotIn("open", payload)
         self.assertEqual(payload["projection"]["through"], {"count": 1, "source": "msg_fix"})
-        self.assertEqual(payload["projection"]["counts"], dict.fromkeys(("you", "doing", "queued", "done", "owed"), 0))
+        self.assertEqual(payload["projection"]["counts"], dict(you=0, doing=None, queued=None, done=0, owed=None))
         self.assertTrue(all(not rows for rows in payload["projection"]["rows"].values()))
         self.assertEqual(
             [(row["row"], row["id"], row["stage"]) for row in payload["rows"]], [(1, "msg_fix/T1", "Captured")]
@@ -888,10 +888,22 @@ class WorkspaceTest(unittest.TestCase):
             ("msg_question", "One more question"),
         ]
         messages = [
-            {"id": mid, "body": body, "author": author, "created_at": "2026-11-28T01:00:00Z"} for mid, body in records
+            {"id": mid, "thread_id": self.thread, "body": body, "author": author, "created_at": "2026-11-28T01:00:00Z"}
+            for mid, body in records
         ]
         messages[-1]["questions"] = [{"key": "q-open", "prompt": "Works?", "state": "open"}]
-        record = {"thread_id": self.thread, "messages": messages}
+        self.journal.write_text(
+            "".join(
+                json.dumps({"kind": "message", "seq": seq, "record": post}) + "\n"
+                for seq, post in enumerate(messages, 1)
+            )
+        )
+        record = {
+            "thread_id": self.thread,
+            "messages": messages,
+            "project": {"root": str(self.root)},
+            "_inbox_cursor": len(messages),
+        }
         self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
         self.patch(workspace.team, "read_window_decisions", return_value=record)
         paused = {"type": "paused_owner", "host": "codex", "session": sid, "source": "msg_accept", "handoff": "review"}
@@ -945,6 +957,51 @@ class WorkspaceTest(unittest.TestCase):
                     self.assertIn("Attempt launch", plain)
                     self.assertIn("Name the promised result", plain)
                     self.assertIn("Unparsed topic capture", plain)
+
+    def test_status_reports_unverified_queue_when_an_edited_claim_loses_its_journal(self):
+        sid = self.register("codex")
+        capture = {
+            "id": self.thread,
+            "thread_id": self.thread,
+            "created_at": "2026-11-28T01:00:00Z",
+            "author": {"kind": "agent", "session": sid},
+            "body": "T1: Choice — Decide policy → CONSENT\nT2: Fix — Repair → FIX",
+        }
+        offer = capture | {"id": "msg_offer", "body": f"Offers: build {self.thread}/T2 — Hidden title"}
+        decide = capture | {"id": "msg_decide", "body": f"Offers: review {self.thread}/T1 — Review choice"}
+        claim = capture | {
+            "id": "msg_claim",
+            "body": "Claims: build msg_offer first",
+            "idempotency_key": f"team/{sid}/first",
+        }
+        edited = claim | {"body": "Edited to ordinary discussion"}
+        records = [capture, offer, decide, claim, edited]
+        self.journal.write_text(
+            "".join(
+                json.dumps({"kind": "message", "seq": seq, "record": post}) + "\n"
+                for seq, post in enumerate(records, 1)
+            )
+        )
+        thread = {
+            "thread_id": self.thread,
+            "_inbox_cursor": len(records),
+            "project": {"root": str(self.root)},
+            "messages": [capture, decide, edited],
+        }
+        verified, cursor = workspace.status_projection(thread, self.root, {})
+        self.assertEqual(cursor, len(records))
+        self.assertEqual(verified.queue_counts, {"decide": 1, "build": 0})
+        self.assertEqual(verified.doing.count, 1)
+        self.assertEqual(verified.doing.rows[0].title, "Queue item build")
+        self.assertEqual(verified.doing.rows[0].source_ids, (self.thread, "msg_offer", "msg_claim"))
+
+        self.journal.unlink()
+        thread["messages"] = [capture, edited]
+        unverified, cursor = workspace.status_projection(thread, self.root, {})
+        self.assertIsNone(cursor)
+        self.assertEqual(unverified.queue_counts, {"decide": None, "build": None})
+        self.assertIsNone(unverified.doing.count)
+        self.assertEqual(unverified.doing.rows, ())
 
     def test_status_uses_cursor_bounded_capture_ordinals_in_json_and_plain(self):
         capture = {
@@ -1105,7 +1162,8 @@ class WorkspaceTest(unittest.TestCase):
         self.patch(sys, "argv", ["workspace", "status", self.thread])
         observed = datetime(2026, 11, 28, 1, 10, tzinfo=UTC)
         host_line = "codex · live · working · Inbox quiet 10m"
-        count_line = "Needs you 1 · Doing 0 · Queued 0 (0 decide, 0 build) · Done 0"
+        count_line = "Needs you 1 · Doing ? · Queued ? (? decide, ? build) · Done 0"
+        owed_line = "Owed by agents ?"
 
         async def read_browser(app):
             async with app.run_test(size=(80, 24)) as pilot:
@@ -1137,7 +1195,7 @@ class WorkspaceTest(unittest.TestCase):
                         ):
                             workspace.main()
                         if interactive:
-                            self.assertEqual(browser_output, [f"{count_line}\n{host_line}"])
+                            self.assertEqual(browser_output, [f"{count_line}\n{owed_line}\n{host_line}"])
                         else:
                             lines = out.getvalue().splitlines()
                             self.assertTrue(lines[0].startswith("Status for 長い題名"))
@@ -1146,7 +1204,8 @@ class WorkspaceTest(unittest.TestCase):
                             self.assertTrue(lines[1].endswith("…"))
                             self.assertGreater(cell_len(lines[1]), 70)
                             self.assertEqual(lines[2], count_line)
-                            self.assertIn("working", lines[3])
+                            self.assertEqual(lines[3], owed_line)
+                            self.assertIn("working", lines[4])
                             self.assertTrue(all(cell_len(line) <= 80 for line in lines))
 
     def test_status_orders_by_latest_activity_and_keeps_three_independent_columns(self):
