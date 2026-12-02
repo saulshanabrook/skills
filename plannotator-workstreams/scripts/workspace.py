@@ -328,10 +328,12 @@ def launch_plan(args, *, launch=False):
             command.extend(["--config", 'model_reasoning_effort="medium"'])
             if args.no_codex_memory:
                 command.extend(["--disable", "memories"])
+        elif host == "claude":
+            command.extend(
+                ["--dangerously-skip-permissions", "--effort", "medium", "--name", title, "--model", "sonnet"]
+            )
         else:
-            command.extend(["--dangerously-skip-permissions", "--effort", "medium"])
-            if host == "claude":
-                command.extend(["--name", title, "--model", "sonnet"])
+            command.extend(["--dangerously-skip-permissions", "--model", "gemini-4-neon-high"])
         if sid:
             if host != "codex":
                 command.append("--resume" if host == "claude" else "--conversation")

@@ -366,8 +366,8 @@ class WorkspaceTest(unittest.TestCase):
                         "&&",
                         "/bin/agy",
                         "--dangerously-skip-permissions",
-                        "--effort",
-                        "medium",
+                        "--model",
+                        "gemini-4-neon-high",
                         "--conversation",
                         agy_id,
                     ],
@@ -396,9 +396,12 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertIn('model_reasoning_effort="medium"', args)
             else:
                 self.assertIn("--dangerously-skip-permissions", args)
-                self.assertEqual(args[args.index("--effort") + 1], "medium")
             if host == "claude":
+                self.assertEqual(args[args.index("--effort") + 1], "medium")
                 self.assertEqual(args[args.index("--model") + 1], "sonnet")
+            elif host == "agy":
+                self.assertEqual(args[args.index("--model") + 1], "gemini-4-neon-high")
+                self.assertNotIn("--effort", args)
             self.assertIn(f"join Inbox thread {self.thread} in {shlex.quote(str(alias))}", args[-1])
             self.assertIn("'Hello: registered and subscribed' before triaging work", args[-1])
         self.assertIn("--prompt-interactive", shlex.split(plan[2][1]))
@@ -442,10 +445,12 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertIn("Register this session, subscribe", args[-1])
                 if sid == codex_id:
                     self.assertEqual(args[args.index("--config") + 1], 'model_reasoning_effort="medium"')
-                else:
+                elif sid == claude_id:
                     self.assertEqual(args[args.index("--effort") + 1], "medium")
-                if sid == claude_id:
                     self.assertEqual(args[args.index("--model") + 1], "sonnet")
+                else:
+                    self.assertEqual(args[args.index("--model") + 1], "gemini-4-neon-high")
+                    self.assertNotIn("--effort", args)
             workspace.is_session_live.return_value = True
             with contextlib.redirect_stderr(io.StringIO()) as messages:
                 self.assertEqual(self.plan("start", session=[f"claude={claude_id}"]), [])
