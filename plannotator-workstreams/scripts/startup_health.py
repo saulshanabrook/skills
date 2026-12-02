@@ -1,13 +1,12 @@
 """Project startup observations from local launch attempts and Inbox messages."""
 
-from datetime import datetime, timezone
 import json
 import os
 import re
+from datetime import UTC, datetime
 
 import team
 from handoffs import native_owner
-
 
 HELLO = "Hello: registered and subscribed"
 HELLO_LABEL = re.compile(team.HOST_LABEL.pattern, re.IGNORECASE)
@@ -34,7 +33,7 @@ def _latest_attempts(roster, now):
                 continue
             if not isinstance(attempt["project"], str) or not isinstance(attempt["hosts"], dict):
                 continue
-        except (OSError, TypeError, KeyError, ValueError):
+        except OSError, TypeError, KeyError, ValueError:
             continue
         for host, expected in attempt["hosts"].items():
             if (
@@ -73,7 +72,7 @@ def startup_findings(thread, now):
                 with path.open(encoding="utf-8") as stream:
                     registration = json.load(stream)
                     # A join atomically replaces this file. Use the inode we read.
-                    registered_at = datetime.fromtimestamp(os.fstat(stream.fileno()).st_mtime, timezone.utc)
+                    registered_at = datetime.fromtimestamp(os.fstat(stream.fileno()).st_mtime, UTC)
                 if (
                     started <= registered_at <= now
                     and registration["thread"] == thread_id
@@ -82,7 +81,7 @@ def startup_findings(thread, now):
                     and registration["project"] == attempt["project"]
                 ):
                     registrations[session] = path
-            except (OSError, TypeError, KeyError, ValueError):
+            except OSError, TypeError, KeyError, ValueError:
                 continue
         for message in thread["messages"] if registrations else ():
             author = message.get("author") or {}

@@ -2,32 +2,31 @@
 """List Plannotator workstreams, review decisions, or manage agent panes."""
 
 import argparse
-from base64 import b64encode
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+from base64 import b64encode
+from contextlib import suppress
+from datetime import UTC, datetime
+from pathlib import Path
 from textwrap import shorten
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+import team
+import workstream_model as model
+from native_idle import stamp
+from native_session import launch_directory
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
-
-import team
-import workstream_model as model
-from native_session import launch_directory
 from session_live import is_session_live
-from native_idle import stamp
+from startup_health import HELLO
 from workstream_audit import observe
 from workstream_health import COMPLETED_STAGES, age, health_question_records
-from startup_health import HELLO
-
 
 ITERM = """
 on run launchArgs
@@ -74,7 +73,7 @@ def primary_git_worktree(directory):
             stderr=subprocess.DEVNULL,
             text=True,
         )
-    except (OSError, subprocess.CalledProcessError):
+    except OSError, subprocess.CalledProcessError:
         return None
     main = output.split("\0\0", 1)[0].split("\0")
     if main[0].startswith("worktree ") and "bare" not in main:
@@ -470,7 +469,7 @@ def launch_panes(args, thread, project, panes, planned):
     path = receipts / f"{attempt}.json"
     receipt = {
         "attempt_id": attempt,
-        "started_at": datetime.now(timezone.utc).isoformat(),
+        "started_at": datetime.now(UTC).isoformat(),
         "project": str(project.resolve()),
         "hosts": hosts,
     }
@@ -483,11 +482,9 @@ def launch_panes(args, thread, project, panes, planned):
         receipt["dispatch_failure"] = (
             {"returncode": exc.returncode} if isinstance(exc, subprocess.CalledProcessError) else {"errno": exc.errno}
         )
-        try:
+        # The initial receipt remains available. Preserve the dispatch error.
+        with suppress(OSError):
             team.save(path, receipt)
-        except OSError:
-            # The initial receipt remains available. Preserve the dispatch error.
-            pass
         raise
 
 
@@ -520,7 +517,7 @@ def registered_workstreams(project=None, *, include_resolved=True):
                     timestamp = datetime.fromisoformat(message["created_at"].replace("Z", "+00:00"))
                     if timestamp.tzinfo is None:
                         continue
-                except (AttributeError, KeyError, ValueError):
+                except AttributeError, KeyError, ValueError:
                     continue
                 thread_id = message["thread_id"]
                 last_posts[thread_id] = max(timestamp, last_posts.get(thread_id, timestamp))
@@ -535,7 +532,7 @@ def registered_workstreams(project=None, *, include_resolved=True):
 
 def workstream_list_rows(project=None, *, include_resolved=False):
     rows = sorted(registered_workstreams(project, include_resolved=include_resolved), key=lambda row: row[:4])
-    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    oldest = datetime.min.replace(tzinfo=UTC)
     rows.sort(key=lambda row: row[4] or oldest, reverse=True)
     return [
         (updated.astimezone().strftime("%Y-%m-%d %H:%M") if updated else "—", title, root, hosts, thread)
@@ -564,9 +561,9 @@ def list_workstreams(project, *, include_resolved=False):
         Console(highlight=False).print(table)
         return
     table = [("UPDATED (LOCAL)", "WORKSTREAM", "INBOX PROJECT", "JOINED HOSTS", "THREAD ID"), *display_rows]
-    widths = [max(map(len, column)) for column in zip(*table)]
+    widths = [max(map(len, column)) for column in zip(*table, strict=False)]
     for row in table:
-        print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
+        print("  ".join(value.ljust(width) for value, width in zip(row, widths, strict=False)).rstrip())
 
 
 STATUS_COLUMNS = (("Decision", 10), ("Impl", 17), ("Measure", 7))
@@ -872,7 +869,7 @@ def reading_markdown(body, *, linked_ids=(), quoted=False, decision_fields=False
                     continue
                 code = [span.span() for span in INLINE_CODE.finditer(line)]
                 line = CITATION_GROUP.sub(
-                    lambda match: (
+                    lambda match, code=code: (
                         ""
                         if all(mid in linked_ids for mid in MESSAGE_REFERENCE.findall(match[1]))
                         and not any(start <= match.start() < end for start, end in code)
@@ -1164,6 +1161,7 @@ def decision_snapshot(thread, entries):
             for (column, _), (label, _) in zip(
                 STATUS_COLUMNS,
                 status_cells(entry),
+                strict=False,
             )
         )
         return (
@@ -1183,7 +1181,7 @@ def decision_snapshot(thread, entries):
         address = entry.topic.key if entry.topic else entry.message_id
         cells = [
             (f"{label:<{width}}  ", "dim" if style == "dim" else f"ansi_bright_{style}")
-            for (label, style), (_, width) in zip(status_cells(entry), STATUS_COLUMNS)
+            for (label, style), (_, width) in zip(status_cells(entry), STATUS_COLUMNS, strict=False)
         ]
         rows[(address, "")] = Content.assemble(
             (f"{row:>{row_width}}  {timestamp:%m-%d %H:%M}  ", "dim"),

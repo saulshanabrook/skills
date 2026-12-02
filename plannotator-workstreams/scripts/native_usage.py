@@ -1,17 +1,17 @@
 """Privacy-limited projection of registered native session trees and their metering."""
 
-from collections import Counter, deque
-from datetime import datetime
 import json
 import math
-from pathlib import Path
 import re
 import sqlite3
+from collections import Counter, deque
+from datetime import datetime
+from pathlib import Path
 
+import team
 from handoffs import message_owner, native_owner, registered_by_session
 from native_idle import codex_top_level, file_version, native_database, stamp
 from session_live import session_root
-import team
 from workstream_health import TOKEN_FIELDS
 
 NODE_LIMIT = 64
@@ -149,7 +149,7 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                 r = json.loads(line)
                 if not isinstance(r, dict) or not line.endswith(b"\n"):
                     raise ValueError()
-            except (ValueError, RecursionError):
+            except ValueError, RecursionError:
                 bad = True
                 continue
             kind = r.get("type")
@@ -206,14 +206,13 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                 last_line = index + 1
 
             if host == "claude":
-                if completions is not None and when is not None:
-                    if completion := claude_completion(r):
-                        child, count = completion
-                        source = {"node_id": node["id"], "line": index + 1, "at": when.isoformat()}
-                        if child not in completions:
-                            completions[child] = count, source
-                        elif completions[child][0] != count:
-                            completions[child] = None, None
+                if completions is not None and when is not None and (completion := claude_completion(r)):
+                    child, count = completion
+                    source = {"node_id": node["id"], "line": index + 1, "at": when.isoformat()}
+                    if child not in completions:
+                        completions[child] = count, source
+                    elif completions[child][0] != count:
+                        completions[child] = None, None
                 if kind == "cost-state" and not parent and not historical:
                     cost = r.get("totalCostUSD")
                     node["cost_scope"] = "tree"

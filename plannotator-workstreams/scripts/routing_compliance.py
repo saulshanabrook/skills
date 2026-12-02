@@ -1,8 +1,7 @@
 """Compare an identified child's settings to an explicitly pinned dispatch policy."""
 
-from dataclasses import dataclass
 import re
-
+from dataclasses import dataclass
 
 # Snapshot of references/model-routing.md. Its normative rows, fallbacks and
 # host review dates are checked together in test_routing_compliance.

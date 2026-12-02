@@ -3,8 +3,8 @@
 import fcntl
 import json
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from uuid import UUID
 
 
@@ -39,7 +39,7 @@ def claude_session_live(directory, session):
             continue
         try:
             record = json.loads(marker.read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError, ValueError:
             continue
         if (
             not isinstance(record, dict)

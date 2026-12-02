@@ -1,18 +1,17 @@
 import json
-from datetime import datetime, timezone
-from pathlib import Path
 import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from workstream_health import native_observations
 
-
 AT = "2026-11-30T12:00:00+00:00"
 LATER = "2026-11-30T12:05:00+00:00"
-NOW = datetime(2026, 11, 30, 13, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 30, 13, tzinfo=UTC)
 
 
 class NativeIdleTests(unittest.TestCase):
@@ -63,7 +62,8 @@ class NativeIdleTests(unittest.TestCase):
             "UPDATE conversation_summaries SET killed=1 WHERE conversation_id='grandchild'",
             "UPDATE conversation_summaries SET last_modified_time=NULL WHERE conversation_id='root'",
             "UPDATE conversation_summaries SET last_modified_time='2999-01-01T00:00:00Z' WHERE conversation_id='child'",
-            "UPDATE conversation_summaries SET last_user_input_time='2026-11-30T12:01:00Z' WHERE conversation_id='root'",
+            "UPDATE conversation_summaries SET last_user_input_time='2026-11-30T12:01:00Z' "
+            "WHERE conversation_id='root'",
             "UPDATE conversation_summaries SET parent_conversation_id='other' WHERE conversation_id='child'",
             "DELETE FROM conversation_summaries WHERE conversation_id='child'",
             "INSERT INTO conversation_parents VALUES ('root','grandchild')",

@@ -1,9 +1,9 @@
 """Cursor-neutral metadata reports for Workstreams."""
 
-from datetime import datetime, timezone
 import hashlib
 import json
 import re
+from datetime import UTC, datetime
 
 import team
 from handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
@@ -11,7 +11,6 @@ from native_idle import stamp
 from native_usage import usage_snapshot
 from routing_compliance import LEAVES, classify_route, parse_delegation
 from workstream_health import health_question_records, health_snapshot, runtime_and_usage
-
 
 RECIPIENTS = {"all"}.union(*team.ADDRESS_ALIASES.values())
 
@@ -38,7 +37,7 @@ def inbox_interval(thread, after, until):
 
 def observe(thread, now=None, *, inspect_native=False):
     """Live evidence. Default reads no native transcript or child tree."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     sessions = runtime_and_usage(thread, now, include_native=inspect_native)
     snapshot = health_snapshot(thread, now=now, sessions=sessions)
     activity = snapshot["activity"]
@@ -173,7 +172,7 @@ def delegation_records(messages, owners, nodes):
 
 def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=False, offline=False):
     """Project exact Inbox bounds and separately scoped native observations."""
-    as_of = as_of or datetime.now(timezone.utc)
+    as_of = as_of or datetime.now(UTC)
     if topic is not None and (after is not None or until is not None):
         raise ValueError("Use --topic or message bounds")
     for post in thread["messages"]:
@@ -352,7 +351,8 @@ def report_markdown(report):
     lines.extend(
         (
             "",
-            "| Host | Native node | Observed model / effort | Span (s) | Native token counters | Other native metrics |",
+            "| Host | Native node | Observed model / effort | Span (s) | "
+            "Native token counters | Other native metrics |",
             "| --- | --- | --- | ---: | --- | --- |",
         )
     )

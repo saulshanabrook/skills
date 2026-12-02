@@ -3,7 +3,6 @@
 import argparse
 from pathlib import Path
 
-
 AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
 TRACKED_CLASSES = frozenset(("EXPLORE", "CONSENT", "FIX"))
@@ -120,12 +119,14 @@ PROCESS_DIAGRAM = """flowchart TD
     decided -->|"closed: / dropped: + Resolves:"| closed["Closed"]
     classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a"""
 
-STORAGE_DIAGRAM = """flowchart TD
+STORAGE_DIAGRAM = (
+    """flowchart TD
     subgraph native["1 · Stored by Plannotator Inbox"]
         inbox["Thread and ordered messages<br/>Native questions, answers and steps"]
     end
     subgraph projection["2 · Derived by Workstreams"]
-        topics["Topics → current decision and prior revisions<br/>Implementation and measurements → decision or direct fix"]
+        topics["Topics → current decision and prior revisions<br/>"""
+    """Implementation and measurements → decision or direct fix"]
         routing["Recipient routing<br/>To: and native replies or tags"]
     end
     subgraph local["3 · Stored locally by Workstreams"]
@@ -139,6 +140,7 @@ STORAGE_DIAGRAM = """flowchart TD
     style native fill:#fff,stroke:#94a3b8,color:#0f172a
     style projection fill:#fff,stroke:#94a3b8,color:#0f172a
     style local fill:#fff,stroke:#94a3b8,color:#0f172a"""
+)
 
 
 BEGIN = "<!-- workstream-model:begin -->"
@@ -220,14 +222,19 @@ def render_reference():
             f"| `{REOPEN}: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. "
             "The previous decision and delivery reports remain readable until a new decision or closure. |",
             f"| {' / '.join(f'`{marker}: Reason`' for marker in CLOSURES)} | Closes topics named in `Resolves:`. |",
-            f"| `{SHIPPED}: Summary` | Attests completion for all targets named in the report's `Implements:` header. |",
-            "| `Working if: Criterion` / `Review date: Date or condition` | Records an outcome criterion or review term on a decision. |",
+            f"| `{SHIPPED}: Summary` | Attests completion for all targets named in the report's "
+            "`Implements:` header. |",
+            "| `Working if: Criterion` / `Review date: Date or condition` | "
+            "Records an outcome criterion or review term on a decision. |",
             "| `Consent: Evidence` / `Live: Evidence` | Records evidence of consent or that a decision is in effect. |",
             "| `Implementation: none` | Records that no deliverable is expected. |",
-            "| `Topic: msg_decision` + `Withdrawn: Reason` | Withdraws that exact decision revision and retains its implementation and measurements. |",
-            "| `Ref: Reference` / `Reach: local` | Names a delivery reference and its reported destination independently. "
+            "| `Topic: msg_decision` + `Withdrawn: Reason` | "
+            "Withdraws that exact decision revision and retains its implementation and measurements. |",
+            "| `Ref: Reference` / `Reach: local` | "
+            "Names a delivery reference and its reported destination independently. "
             "Allowed reach: " + ", ".join(DELIVERY_REACHES) + ". |",
-            "| `Topic: msg_decision` + `Measured: working — Evidence` | Records a measurement of the outcome on that revision "
+            "| `Topic: msg_decision` + `Measured: working — Evidence` | "
+            "Records a measurement of the outcome on that revision "
             "or a direct FIX topic. Outcomes: " + ", ".join(CHECK_OUTCOMES) + ". |",
             "| `Partial: Summary` | Records a delivered slice of the linked work with optional `Ref:` and `Reach:`. "
             "Only a `Shipped:` attestation completes its target. |",

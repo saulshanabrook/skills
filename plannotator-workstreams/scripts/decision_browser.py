@@ -1,8 +1,8 @@
 """Interactive, read-only browser for Workstreams and their decisions."""
 
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 from rich.markup import escape
 from textual import on, work
@@ -12,9 +12,8 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, Static
-
-from workstream_model import TEXTUAL_STAGE_STYLES
 from textual.widgets.option_list import Option
+from workstream_model import TEXTUAL_STAGE_STYLES
 
 # The workstream summary lines follow the decision rows, reader callbacks, notice, columns, and aim.
 SUMMARY_LINES_INDEX = 7
@@ -31,7 +30,7 @@ class DecisionIndex(OptionList):
         old_keys = list(previous)
         new_keys = list(rows)
         prefix = 0
-        for old, new in zip(old_keys, new_keys):
+        for old, new in zip(old_keys, new_keys, strict=False):
             if old != new:
                 break
             if previous[old] != rows[new]:
@@ -149,7 +148,7 @@ class WorkstreamsScreen(Screen):
     def fetch_workstreams(self):
         try:
             streams = self.app.load_workstreams()
-        except (OSError, KeyError, TypeError, ValueError):
+        except OSError, KeyError, TypeError, ValueError:
             streams = None
         self.app.call_from_thread(self.show_workstreams, streams)
 
@@ -217,14 +216,13 @@ class ReaderScreen(Screen):
         return list(self.app.rows).index(self.key) if self.key in self.app.rows else None
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="reader-toolbar"):
-            with Vertical(id="reader-toolbar-content"):
-                yield Static(self.app.thread_title, classes="thread-title", markup=False)
-                with Horizontal(id="reader-actions"):
-                    yield Button("Back to status", id="index", compact=True)
-                    yield Button("Previous", id="previous", compact=True)
-                    yield Button("Next", id="next", compact=True)
-                yield Static("", id="reader-status", classes="live-status", markup=False)
+        with Vertical(id="reader-toolbar"), Vertical(id="reader-toolbar-content"):
+            yield Static(self.app.thread_title, classes="thread-title", markup=False)
+            with Horizontal(id="reader-actions"):
+                yield Button("Back to status", id="index", compact=True)
+                yield Button("Previous", id="previous", compact=True)
+                yield Button("Next", id="next", compact=True)
+            yield Static("", id="reader-status", classes="live-status", markup=False)
         with VerticalScroll(id="reader-scroll"):
             yield Vertical(id="reader-card")
         yield Footer()
@@ -442,7 +440,7 @@ class DecisionBrowser(App):
     def fetch_snapshot(self, index_screen, load_snapshot):
         try:
             snapshot = load_snapshot()
-        except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        except OSError, AttributeError, KeyError, TypeError, ValueError:
             snapshot = None
         self.call_from_thread(self.apply_snapshot, snapshot, index_screen)
 
@@ -516,7 +514,7 @@ class DecisionBrowser(App):
                     check=True,
                     timeout=2,
                 )
-            except (OSError, subprocess.SubprocessError):
+            except OSError, subprocess.SubprocessError:
                 self.notify("Could not copy to the clipboard.", severity="error")
             else:
                 self.notify("Copied to clipboard.")

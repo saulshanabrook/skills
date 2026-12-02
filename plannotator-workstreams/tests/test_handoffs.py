@@ -1,9 +1,9 @@
-import sys
 import json
 import os
-from pathlib import Path
+import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -135,7 +135,7 @@ class NativeStopTest(unittest.TestCase):
                 )
                 seq = 1
 
-                def post(body, owner=session, author_host=host):
+                def post(body, owner=session, author_host=host, thread=thread, journal=journal):
                     nonlocal seq
                     seq += 1
                     record = {

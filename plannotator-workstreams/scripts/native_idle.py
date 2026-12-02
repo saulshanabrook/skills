@@ -1,10 +1,10 @@
 """Read-only native evidence for a registered session and its descendants."""
 
-from contextlib import closing, contextmanager
-from datetime import datetime, timezone
 import json
-from pathlib import Path
 import sqlite3
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
 
 from session_live import session_root
 
@@ -14,8 +14,8 @@ def stamp(value):
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
             if parsed.tzinfo is not None:
-                return parsed.astimezone(timezone.utc)
-        except (ValueError, OverflowError):
+                return parsed.astimezone(UTC)
+        except ValueError, OverflowError:
             pass
     return None
 
@@ -49,7 +49,7 @@ def log_records(path, host, limit):
             if not isinstance(row, dict):
                 raise ValueError("invalid record")
             rows.append(row)
-        except (ValueError, RecursionError):
+        except ValueError, RecursionError:
             readable = False
     return rows, bool(offset), readable
 

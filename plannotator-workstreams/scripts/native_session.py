@@ -1,9 +1,9 @@
 """Read the launch directory for an exact registered native session."""
 
-from contextlib import closing
 import json
-from pathlib import Path
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 
@@ -69,7 +69,7 @@ def launch_directory(registration):
             cwd = _transcript_directory(log, host, session)
         else:
             return None
-    except (OSError, ValueError, sqlite3.Error):
+    except OSError, ValueError, sqlite3.Error:
         return None
     if isinstance(cwd, str) and Path(cwd).is_absolute():
         return Path(cwd)

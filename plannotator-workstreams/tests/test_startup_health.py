@@ -1,22 +1,21 @@
 import contextlib
-from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from startup_health import HELLO, startup_findings
 import team
+from startup_health import HELLO, startup_findings
 from team import roster_dir
 
-
-STARTED = datetime(2026, 11, 30, 16, tzinfo=timezone.utc)
+STARTED = datetime(2026, 11, 30, 16, tzinfo=UTC)
 NOW = STARTED + timedelta(seconds=53)
 
 

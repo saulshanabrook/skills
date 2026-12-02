@@ -1,17 +1,17 @@
-from datetime import datetime, timezone
-from pathlib import Path
 import sys
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from workspace import status_header
 from team import DecisionEntries
+from workspace import status_header
 
 
 class HostStatusTests(unittest.TestCase):
     def test_live_paused_offline_and_native_idle_have_distinct_labels(self):
         observation = {
-            "as_of": datetime(2026, 11, 30, 7, 30, 0, 123456, tzinfo=timezone.utc).isoformat(),
+            "as_of": datetime(2026, 11, 30, 7, 30, 0, 123456, tzinfo=UTC).isoformat(),
             "state": "active",
             "findings": [],
             "sessions": [

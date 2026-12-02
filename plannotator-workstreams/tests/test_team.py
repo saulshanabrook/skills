@@ -2,7 +2,6 @@ import contextlib
 import io
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
@@ -10,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -125,7 +125,7 @@ class PostLintTest(unittest.TestCase):
             with self.subTest(records=records):
                 actual = team.post_lint(records)
                 self.assertEqual(len(actual), len(missing))
-                for diagnostic, field in zip(actual, missing):
+                for diagnostic, field in zip(actual, missing, strict=False):
                     self.assertTrue(diagnostic.startswith(warnings[field]), diagnostic)
 
     def test_post_lint_bounds_near_limit_patterns(self):
@@ -402,9 +402,11 @@ class SharedThreadTest(unittest.TestCase):
             with patch.object(subprocess, "run", return_value=result) as run:
                 self.assertEqual(team.deliver(host, self.ids[host], {"text": "event"}), expected)
                 self.assertIn(self.ids[host], run.call_args.args[0])
-        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "{}", "")):
-            with self.assertRaises(RuntimeError):
-                team.deliver("agy", self.ids["agy"], {"text": "event"})
+        with (
+            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "{}", "")),
+            self.assertRaises(RuntimeError),
+        ):
+            team.deliver("agy", self.ids["agy"], {"text": "event"})
 
     def test_history_and_personal_bookmarks(self):
         self.post("msg_second", thread="msg_second")
@@ -445,7 +447,8 @@ class SharedThreadTest(unittest.TestCase):
                 "id": "msg_first",
                 "created_at": "2026-11-28T01:00:00Z",
                 "author": author,
-                "body": "To: codex\n**agy:**\n\n`decision:` Use a ledger\n\nNeed: Preserve decisions.\n\nPieces: Two options.",
+                "body": "To: codex\n**agy:**\n\n`decision:` Use a ledger\n\n"
+                "Need: Preserve decisions.\n\nPieces: Two options.",
             },
             {
                 "id": "msg_cards",

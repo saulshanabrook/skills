@@ -2,18 +2,18 @@ import argparse
 import asyncio
 import builtins
 import contextlib
-from datetime import datetime, timezone
 import fcntl
 import io
 import json
 import os
-from pathlib import Path
 import shlex
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -21,9 +21,9 @@ from rich.cells import cell_len
 from textual.widgets import Static
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from decision_browser import DecisionBrowser
 import native_session
 import workspace
+from decision_browser import DecisionBrowser
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -122,14 +122,14 @@ class WorkspaceTest(unittest.TestCase):
         with (
             patch.object(sys.stdin, "isatty", return_value=True),
             patch.object(sys.stdout, "isatty", return_value=True),
+            patch("builtins.input", return_value="") as ask,
         ):
-            with patch("builtins.input", return_value="") as ask:
-                self.plan("start", dry_run=True)
-                self.assertFalse(setting.exists())
-                ask.assert_not_called()
-                self.plan("start")
-                self.plan("start")
-                ask.assert_called_once()
+            self.plan("start", dry_run=True)
+            self.assertFalse(setting.exists())
+            ask.assert_not_called()
+            self.plan("start")
+            self.plan("start")
+            ask.assert_called_once()
         self.assertEqual(json.loads(setting.read_text()), "ask")
 
     def test_noninteractive_launch_does_not_opt_in_or_create_settings(self):
@@ -233,7 +233,7 @@ class WorkspaceTest(unittest.TestCase):
             outcomes.append(receipt["dispatch_failure"])
             self.assertEqual(receipt["attempt_id"], path.stem)
             self.assertEqual(UUID(path.stem).version, 4)
-            self.assertEqual(datetime.fromisoformat(receipt["started_at"]).tzinfo, timezone.utc)
+            self.assertEqual(datetime.fromisoformat(receipt["started_at"]).tzinfo, UTC)
             self.assertEqual(receipt["project"], str(self.root))
             self.assertEqual(
                 receipt["hosts"],
@@ -389,7 +389,7 @@ class WorkspaceTest(unittest.TestCase):
         alias = self.root / "project alias"
         alias.symlink_to(self.root)
         plan = self.plan("start", host=["codex", "claude", "agy"], project=alias)
-        for host, (_, cmd) in zip(workspace.team.HOSTS, plan):
+        for host, (_, cmd) in zip(workspace.team.HOSTS, plan, strict=False):
             args = shlex.split(cmd)[4:]
             self.assertEqual(args[0], f"/bin/{host}")
             if host == "codex":
@@ -432,7 +432,7 @@ class WorkspaceTest(unittest.TestCase):
             selections = [f"codex={codex_id}", f"claude={claude_id}", f"agy={agy_id}"]
             plan = self.plan("start", session=selections)
             for (_, cmd), sid, flag in zip(
-                plan, [codex_id, claude_id, agy_id], ["resume", "--resume", "--conversation"]
+                plan, [codex_id, claude_id, agy_id], ["resume", "--resume", "--conversation"], strict=False
             ):
                 args = shlex.split(cmd)
                 self.assertEqual(args[2], str(project))
@@ -503,9 +503,11 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_start_rejects_unknown_native_session_even_with_directory_override(self):
         sid = str(uuid4())
-        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.root)):
-            with self.assertRaisesRegex(ValueError, f"Cannot find a unique native claude session {sid}"):
-                self.plan("start", session=[f"claude={sid}"], cwd=[f"claude={self.root}"])
+        with (
+            patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.root)),
+            self.assertRaisesRegex(ValueError, f"Cannot find a unique native claude session {sid}"),
+        ):
+            self.plan("start", session=[f"claude={sid}"], cwd=[f"claude={self.root}"])
 
     def test_ambiguous_title_requires_id(self):
         self.add_thread("msg_second", self.title)
@@ -520,15 +522,17 @@ class WorkspaceTest(unittest.TestCase):
         response = json.dumps({"thread_id": "msg_new", "new_thread": True, "project": {"root": str(canonical)}})
         run = self.patch(workspace.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, response, ""))
         title = "New plan"
-        with patch.dict(
-            os.environ,
-            CODEX_THREAD_ID="outer-codex",
-            CLAUDE_CODE_SESSION_ID="outer-claude",
-            ANTIGRAVITY_CONVERSATION_ID="outer-agy",
-            PLANNOTATOR_DATA_DIR=str(self.root),
+        with (
+            patch.dict(
+                os.environ,
+                CODEX_THREAD_ID="outer-codex",
+                CLAUDE_CODE_SESSION_ID="outer-claude",
+                ANTIGRAVITY_CONVERSATION_ID="outer-agy",
+                PLANNOTATOR_DATA_DIR=str(self.root),
+            ),
+            contextlib.redirect_stdout(io.StringIO()) as output,
         ):
-            with contextlib.redirect_stdout(io.StringIO()) as output:
-                panes = self.plan("start", thread=title)
+            panes = self.plan("start", thread=title)
         self.assertEqual(len(panes), 3)
         self.assertTrue(
             all(
@@ -960,7 +964,7 @@ class WorkspaceTest(unittest.TestCase):
         self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
         self.patch(workspace.team, "read_window_decisions", return_value=record)
         self.patch(sys, "argv", ["workspace", "status", self.thread])
-        observed = datetime(2026, 11, 28, 1, 10, tzinfo=timezone.utc)
+        observed = datetime(2026, 11, 28, 1, 10, tzinfo=UTC)
         host_line = "codex · live · unknown (native turn unchecked) · Inbox quiet 10m"
         count_line = "Workstream · waiting · 1 open topic · 1 open card"
 
@@ -1071,9 +1075,11 @@ class WorkspaceTest(unittest.TestCase):
                     "msg_feedback",
                     "msg_approach1",
                     person,
-                    "# Feedback on your messages\n\nThe following feedback is on the text of your messages in this thread, "
+                    "# Feedback on your messages\n\nThe following feedback is on the text of your messages "
+                    "in this thread, "
                     "one section per message.\n\n## Feedback on your message from 8:00 PM (msg_approach1)\n\n"
-                    "I've reviewed this message and have 1 piece of feedback:\n\n### 1. Feedback on: First approach\n"
+                    "I've reviewed this message and have 1 piece of feedback:\n\n"
+                    "### 1. Feedback on: First approach\n"
                     "> Keep the source available.",
                 ),
                 post(

@@ -1,9 +1,8 @@
 """Native turn-end adapters for explicit Workstreams handoffs."""
 
 import json
-from pathlib import Path
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import handoffs
 import team
@@ -40,7 +39,7 @@ def evaluate_stop(host, event):
             try:
                 with (member / "delivery.log").open("a", encoding="utf-8") as log:
                     print(
-                        f"{datetime.now(timezone.utc).isoformat()} handoff check unavailable: {type(exc).__name__}",
+                        f"{datetime.now(UTC).isoformat()} handoff check unavailable: {type(exc).__name__}",
                         file=log,
                     )
             except OSError:
@@ -66,7 +65,7 @@ def main():
         sys.exit("Usage: workstream-stop-hook {codex,claude,agy}")
     try:
         event = json.load(sys.stdin)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         event = None
     print(json.dumps(evaluate_stop(sys.argv[1], event) if isinstance(event, dict) else {}))
 

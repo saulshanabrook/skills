@@ -1,13 +1,13 @@
-from datetime import datetime, timezone
-from pathlib import Path
 import sys
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-import team
-from workspace import decision_detail_sections, render_decision_overview
-from workstream_health import flow_and_outcomes
+import team  # noqa: E402 - import the checked-out scripts
+from workspace import decision_detail_sections, render_decision_overview  # noqa: E402 - import the checked-out scripts
+from workstream_health import flow_and_outcomes  # noqa: E402 - import the checked-out scripts
 
 
 class QuestionFollowThroughTest(unittest.TestCase):
@@ -96,7 +96,7 @@ class QuestionFollowThroughTest(unittest.TestCase):
         )
         entries = team.decision_entries(thread)
         self.assertEqual([card.question_key for card in entries[0].topic.pending_questions], ["q-limit"])
-        now = datetime(2026, 12, 1, 18, 15, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 1, 18, 15, tzinfo=UTC)
         _, findings = flow_and_outcomes(thread, entries, now)
         self.assertEqual(findings, [{"type": "apply_answer", "source": "msg_person", "topic": "msg_capture/T1"}])
 

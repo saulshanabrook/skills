@@ -1,15 +1,15 @@
 import json
-from copy import deepcopy
-from pathlib import Path
-from random import Random
 import subprocess
 import sys
 import unittest
+from copy import deepcopy
+from pathlib import Path
+from random import Random
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
-import team
-import workstream_model as model
+import team  # noqa: E402 - import the checked-out scripts
+import workstream_model as model  # noqa: E402 - import the checked-out scripts
 
 
 class WorkstreamModelTest(unittest.TestCase):

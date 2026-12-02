@@ -1,19 +1,18 @@
 import json
 import os
-from datetime import datetime, timezone
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from workstream_health import health_snapshot, native_observations
 
-
 THREAD = "msg_health"
-NOW = datetime(2026, 11, 30, 16, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 30, 16, tzinfo=UTC)
 
 
 def record(mid, hour, body, **extra):
@@ -298,7 +297,7 @@ class HealthReplayTest(unittest.TestCase):
         pending = boundary | {"pendingBackgroundAgentCount": 1}
         metadata = boundary | {"subtype": "informational", "timestamp": "2026-11-30T23:07:43.199Z"}
         later = boundary | {"timestamp": "2026-11-30T23:13:36.529Z"}
-        now = datetime(2026, 11, 30, 23, 14, tzinfo=timezone.utc)
+        now = datetime(2026, 11, 30, 23, 14, tzinfo=UTC)
 
         def replay(*rows):
             log.write_text("".join(json.dumps(row) + "\n" for row in rows))

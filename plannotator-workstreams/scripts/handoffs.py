@@ -1,14 +1,12 @@
 """Project explicit Inbox handoffs from accepted messages and child receipts."""
 
-from dataclasses import dataclass, replace
 import json
-from pathlib import Path
 import re
-from typing import Optional
+from dataclasses import dataclass, replace
+from pathlib import Path
 from uuid import UUID
 
 import team
-
 
 HANDOFF_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 MARKER = re.compile(
@@ -40,10 +38,10 @@ class Handoff:
     state: str = "open"
     dependency: str = ""
     waited_since: str = ""
-    transfer_to: Optional[Owner] = None
+    transfer_to: Owner | None = None
     # Inbox event that most recently assigned or reopened this obligation.
-    obligation_source: Optional[str] = None
-    acceptance_source: Optional[str] = None
+    obligation_source: str | None = None
+    acceptance_source: str | None = None
 
 
 def native_owner(host, session):

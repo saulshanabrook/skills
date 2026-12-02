@@ -1,27 +1,26 @@
-from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timedelta, timezone
 import io
 import json
-from pathlib import Path
 import re
 import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
-import team
-import workspace
-import workstream_audit as audit
-import workstream_health as health
-
+import team  # noqa: E402 - import the checked-out scripts
+import workspace  # noqa: E402 - import the checked-out scripts
+import workstream_audit as audit  # noqa: E402 - import the checked-out scripts
+import workstream_health as health  # noqa: E402 - import the checked-out scripts
 
 ROOT = "53d1df66-19b0-4bb7-bb41-923d26fbaf83"
 CHILD = "acb60f78-91d6-4b55-ab63-ba94035a637f"
 LATER = "97bd2295-5323-4159-b8fa-84047025dc37"
-OBSERVED = datetime(2026, 12, 1, 5, tzinfo=timezone.utc)
+OBSERVED = datetime(2026, 12, 1, 5, tzinfo=UTC)
 THREAD = "msg_thread"
 
 

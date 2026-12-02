@@ -3,14 +3,10 @@
 
 import argparse
 import contextlib
-from dataclasses import dataclass, field, replace
 import fcntl
 import hashlib
-from http.client import HTTPConnection, HTTPException
-from itertools import chain
 import json
 import os
-from pathlib import Path
 import re
 import select
 import sqlite3
@@ -18,11 +14,14 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Optional
+from dataclasses import dataclass, field, replace
+from http.client import HTTPConnection, HTTPException
+from itertools import chain
+from pathlib import Path
 from uuid import UUID
 
-from routing_compliance import parse_delegation
 import workstream_model as model
+from routing_compliance import parse_delegation
 
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
@@ -336,12 +335,12 @@ class DecisionEntry:
     outcome: str = ""
     question_key: str = ""
     replaced_by: str = ""
-    question: Optional[dict] = None
+    question: dict | None = None
     deliveries: tuple = ()
-    topic: Optional[Topic] = None
+    topic: Topic | None = None
     stage_detail: str = ""
     activity: str = ""
-    agreement: Optional[Agreement] = None
+    agreement: Agreement | None = None
     checks: tuple = ()
 
     @property
@@ -1330,7 +1329,7 @@ def main():
                 )
             else:
                 print(report_markdown(data))
-        except (KeyError, TypeError, AttributeError):
+        except KeyError, TypeError, AttributeError:
             p.exit(1, "Invalid Inbox journal record\n")
         except (OSError, ValueError) as exc:
             p.exit(1, f"{exc}\n")

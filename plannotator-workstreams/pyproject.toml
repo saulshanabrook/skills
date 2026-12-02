@@ -17,3 +17,9 @@ workstream-stop-hook = "handoff_hook:main"
 [tool.setuptools]
 package-dir = {"" = "scripts"}
 py-modules = ["workspace", "team", "native_idle", "native_usage", "routing_compliance", "native_session", "session_live", "decision_browser", "workstream_model", "handoffs", "handoff_hook", "workstream_health", "workstream_audit", "startup_health"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

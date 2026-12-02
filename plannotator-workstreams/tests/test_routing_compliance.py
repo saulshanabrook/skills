@@ -1,10 +1,10 @@
-from pathlib import Path
 import sys
 import unittest
+from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
-from routing_compliance import classify_route, parse_delegation, FALLBACK, PRIMARY, TABLE_PIN, LEAVES
+from routing_compliance import FALLBACK, LEAVES, PRIMARY, TABLE_PIN, classify_route, parse_delegation  # noqa: E402 - import the checked-out scripts
 
 
 class RoutingComplianceTest(unittest.TestCase):

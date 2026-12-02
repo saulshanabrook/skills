@@ -1,18 +1,18 @@
 """Read-only flow, follow-through and native session observations."""
 
-from collections import Counter, defaultdict
-from datetime import date, datetime, timezone
 import json
-from pathlib import Path
 import re
 import sqlite3
+from collections import Counter, defaultdict
+from datetime import UTC, date, datetime
+from pathlib import Path
 from statistics import median
 
+import team
 from handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
 from native_idle import agy_idle, codex_idle, codex_top_level, file_version, log_records, stamp
-from startup_health import startup_findings
-import team
 from session_live import is_session_live
+from startup_health import startup_findings
 from workstream_model import (
     COMPLETED_STAGES,
     OPERATIONAL_CARDS,
@@ -20,7 +20,6 @@ from workstream_model import (
     UNKNOWN_QUESTION_STATE,
     question_reply_id,
 )
-
 
 # A refresh reads a bounded tail rather than replaying arbitrary-size native logs.
 NATIVE_LOG_BYTES = 2 * 1024 * 1024
@@ -306,18 +305,22 @@ def native_observations(path, host, session, now=None):
     complete = host == "codex" or not tail_only
     idle = None
     if readable_tail:
-        now = now or datetime.now(timezone.utc)
+        now = now or datetime.now(UTC)
         try:
             if host == "codex":
                 idle = codex_idle(path, session, rows, now, NATIVE_LOG_BYTES)
             elif host == "agy":
                 idle = agy_idle(path, session, latest, now)
-            elif host == "claude" and pending_counts_clear and completion:
-                if last_pending is None or stamp(completion["at"]) >= last_pending:
-                    idle = completion
+            elif (
+                host == "claude"
+                and pending_counts_clear
+                and completion
+                and (last_pending is None or stamp(completion["at"]) >= last_pending)
+            ):
+                idle = completion
             if idle and file_version(path) != initial:
                 idle = None
-        except (OSError, ValueError, sqlite3.Error):
+        except OSError, ValueError, sqlite3.Error:
             idle = None
     return {
         "latest_record": latest.isoformat() if latest else None,
@@ -345,11 +348,11 @@ def runtime_and_usage(thread, now=None, *, include_native=True):
                 or native_owner(host, session) is None
             ):
                 continue
-        except (OSError, ValueError, TypeError, KeyError):
+        except OSError, ValueError, TypeError, KeyError:
             continue
         try:
             presence = "live" if is_session_live(registration) else "offline"
-        except (OSError, ValueError, TypeError, KeyError):
+        except OSError, ValueError, TypeError, KeyError:
             presence = "unknown"
         cursor_bytes = None
         batch_pending = None
@@ -360,7 +363,7 @@ def runtime_and_usage(thread, now=None, *, include_native=True):
             if type(offset) is int and 0 <= offset <= journal.st_size and journal.st_ino == cursor.get("inode"):
                 cursor_bytes = journal.st_size - offset
                 batch_pending = bool(cursor.get("pending"))
-        except (OSError, ValueError, TypeError, KeyError):
+        except OSError, ValueError, TypeError, KeyError:
             pass
         observations = None
         if include_native:
@@ -368,7 +371,7 @@ def runtime_and_usage(thread, now=None, *, include_native=True):
                 log = Path(registration["log"]).expanduser()
                 if log.is_absolute():
                     observations = native_observations(log, host, session, now)
-            except (OSError, ValueError, TypeError, KeyError):
+            except OSError, ValueError, TypeError, KeyError:
                 pass
         pending_children = []
         for receipt in (path.parent / "handoffs").glob("*.json"):
@@ -378,7 +381,7 @@ def runtime_and_usage(thread, now=None, *, include_native=True):
                     raise ValueError("Invalid delegated child ID")
                 if not receipt.with_name(f"{receipt.stem}.{child}.done").is_file():
                     pending_children.append(receipt.stem)
-            except (OSError, TypeError, ValueError, KeyError):
+            except OSError, TypeError, ValueError, KeyError:
                 pending_children = None
                 break
         sessions.append(
@@ -651,7 +654,7 @@ def launch_members(roster, now):
                 if host not in expected or started >= expected[host][0]:
                     expected[host] = started, attempt, member
                 known = True
-    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+    except OSError, ValueError, TypeError, AttributeError, KeyError:
         known = False
     return expected, known
 
@@ -679,7 +682,7 @@ def idle_coverage(thread, activity, sessions, handoffs, now):
     messages = thread["messages"]
     start = next(i for i, post in enumerate(messages) if post["id"] == activity["source"])
     hosts = []
-    undated = datetime.max.replace(tzinfo=timezone.utc)
+    undated = datetime.max.replace(tzinfo=UTC)
     for host in sorted(members.keys() | expected.keys()):
         inputs = [messages[start]]
         assigned = {h.obligation_source for h in handoffs.values() if h.state == "open" and h.owner.host == host}
@@ -778,7 +781,7 @@ def health_question_records(thread):
                         for value in (card.get("context"), card.get("sent_reply_id"), reply)
                     ):
                         raise ValueError("Invalid question reference")
-                except (AttributeError, KeyError, TypeError, ValueError):
+                except AttributeError, KeyError, TypeError, ValueError:
                     unknown.append(post["id"])
                     continue
                 valid.append(card)
@@ -787,7 +790,7 @@ def health_question_records(thread):
 
 
 def health_snapshot(thread, now=None, *, sessions=None):
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     thread, unknown_questions = health_question_records(thread)
     entries = team.decision_entries(thread)
     flow, governance = flow_and_outcomes(thread, entries, now)
