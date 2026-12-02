@@ -162,7 +162,8 @@ class WorkstreamsScreen(Screen):
         self.streams = {(root, thread): title for updated, title, root, hosts, thread in streams}
         self.rows = {
             (root, thread): Content.assemble(
-                (title, "bold"), (f"\n{updated} · {Path(root).name or root} · {hosts}", "dim"),
+                (title, "bold"),
+                (f"\n{updated} · {Path(root).name or root} · {hosts}", "dim"),
             )
             for updated, title, root, hosts, thread in streams
         }
@@ -249,8 +250,13 @@ class ReaderScreen(Screen):
         if not self.is_current or self.detail is None:
             return
         index = self.index
-        if (not self.app.refresh_status and index is not None and not self.selections
-                and self._mouse_down_offset is None and self.detail != self.app.read_detail(index)):
+        if (
+            not self.app.refresh_status
+            and index is not None
+            and not self.selections
+            and self._mouse_down_offset is None
+            and self.detail != self.app.read_detail(index)
+        ):
             await self.show_decision(preserve_position=True)
         else:
             self.update_status()
@@ -294,8 +300,7 @@ class ReaderScreen(Screen):
                 source.query_one("CollapsibleTitle").focus(scroll_visible=False)
         if not preserve_position:
             reader.focus()
-        self.call_after_refresh(reader.scroll_to, y=scroll if preserve_position else 0,
-                                animate=False, immediate=True)
+        self.call_after_refresh(reader.scroll_to, y=scroll if preserve_position else 0, animate=False, immediate=True)
         self.update_status()
 
     @on(Button.Pressed, "#index")
@@ -443,8 +448,11 @@ class DecisionBrowser(App):
 
     def apply_snapshot(self, snapshot, target=None):
         index_screen = self.index_screen
-        if (index_screen is None or not index_screen.query("#index-columns")
-                or (target is not None and target is not index_screen)):
+        if (
+            index_screen is None
+            or not index_screen.query("#index-columns")
+            or (target is not None and target is not index_screen)
+        ):
             return
         previous_status = self.refresh_status
         changed = snapshot is not None and snapshot is not self.snapshot
@@ -456,8 +464,9 @@ class DecisionBrowser(App):
         else:
             self.refresh_status = "" if snapshot[1] else "No tracked topics or recorded decisions"
         reader = self.screen
-        if isinstance(reader, ReaderScreen) and (decision_changed or previous_status != self.refresh_status
-                                                 or reader.refresh_pending):
+        if isinstance(reader, ReaderScreen) and (
+            decision_changed or previous_status != self.refresh_status or reader.refresh_pending
+        ):
             # Serialize refresh with navigation on the reader's message queue.
             reader.call_later(reader.refresh_decision)
         if not changed and previous_status == self.refresh_status:
@@ -501,7 +510,11 @@ class DecisionBrowser(App):
             # iTerm2 can block clipboard writes sent over the terminal (OSC 52).
             try:
                 subprocess.run(
-                    ["/usr/bin/pbcopy"], input=text, encoding="utf-8", check=True, timeout=2,
+                    ["/usr/bin/pbcopy"],
+                    input=text,
+                    encoding="utf-8",
+                    check=True,
+                    timeout=2,
                 )
             except (OSError, subprocess.SubprocessError):
                 self.notify("Could not copy to the clipboard.", severity="error")

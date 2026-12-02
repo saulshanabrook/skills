@@ -11,8 +11,12 @@ import team
 
 def evaluate_stop(host, event):
     if host == "agy":
-        if (event.get("terminationReason") != "NO_TOOL_CALL" or event.get("fullyIdle") is False
-                or event.get("continuationActive") is True or event.get("executionNum", 0) != 0):
+        if (
+            event.get("terminationReason") != "NO_TOOL_CALL"
+            or event.get("fullyIdle") is False
+            or event.get("continuationActive") is True
+            or event.get("executionNum", 0) != 0
+        ):
             return {}
         session = event.get("conversationId")
         decision = "continue"
@@ -35,20 +39,25 @@ def evaluate_stop(host, event):
         except (OSError, KeyError, TypeError, ValueError) as exc:
             try:
                 with (member / "delivery.log").open("a", encoding="utf-8") as log:
-                    print(f"{datetime.now(timezone.utc).isoformat()} handoff check unavailable: {type(exc).__name__}",
-                          file=log)
+                    print(
+                        f"{datetime.now(timezone.utc).isoformat()} handoff check unavailable: {type(exc).__name__}",
+                        file=log,
+                    )
             except OSError:
                 pass
             continue
         if enabled.is_file():
-            pending.extend(f"{thread}/{key}" for key, item in sorted(entries.items())
-                           if item.owner == owner and item.state == "open")
+            pending.extend(
+                f"{thread}/{key}"
+                for key, item in sorted(entries.items())
+                if item.owner == owner and item.state == "open"
+            )
     if not pending:
         return {}
     return {
         "decision": decision,
         "reason": "An Inbox handoff is still open (" + ", ".join(pending[:5]) + "). "
-                  "Post the result, record a named wait, or complete an accepted transfer using its Handoff marker.",
+        "Post the result, record a named wait, or complete an accepted transfer using its Handoff marker.",
     }
 
 

@@ -1,4 +1,5 @@
 """Privacy-limited projection of registered native session trees and their metering."""
+
 from collections import Counter, deque
 from datetime import datetime
 import json
@@ -17,10 +18,14 @@ NODE_LIMIT = 64
 READ_ERRORS = (OSError, ValueError, TypeError, KeyError, OverflowError, sqlite3.Error, RecursionError)
 # Only publish recognized model-name shapes. Native metadata may contain arbitrary text.
 MODELS = {
-    "codex": re.compile(r"(?:gpt-[0-9]o?(?:\.[0-9]{1,2})?(?:-(?:astra|sol|terra|luna|codex|mini|nano|pro))?"
-                        r"|gpt-daybreak-blue-latest|o[134](?:-(?:mini|pro))?)"),
+    "codex": re.compile(
+        r"(?:gpt-[0-9]o?(?:\.[0-9]{1,2})?(?:-(?:astra|sol|terra|luna|codex|mini|nano|pro))?"
+        r"|gpt-daybreak-blue-latest|o[134](?:-(?:mini|pro))?)"
+    ),
     "claude": re.compile(r"claude-(?:opus|sonnet|haiku|fable)-[0-9](?:-[0-9]{1,2})?(?:-[0-9]{8})?"),
-    "agy": re.compile(r"gemini-[0-9](?:\.[0-9])?-(?:flash(?:-lite)?|pro|neon-(?:high|medium)|hydrogen-tiered-(?:high|xhigh))"),
+    "agy": re.compile(
+        r"gemini-[0-9](?:\.[0-9])?-(?:flash(?:-lite)?|pro|neon-(?:high|medium)|hydrogen-tiered-(?:high|xhigh))"
+    ),
 }
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 CLAUDE_ALIASES = {"haiku", "sonnet", "opus", "fable", "inherit"}
@@ -37,23 +42,41 @@ def new_node(host, session, root, parent):
     node_id = f"{host}:{session}"
     if host == "claude" and parent:
         node_id = f"{root}:{session}"
-    return {"id": node_id, "host": host, "session": session, "root_id": root, "parent_id": parent,
-            "source": {"agy": "planner_response", "claude": "assistant_message",
-                       "codex": "thread_token_usage"}[host],
-            "tokens": None, "token_scope": "node", "cost_usd": None, "cost_scope": None, "cost_current": None,
-            "coverage": "unknown", "reasons": [], "settings": {},
-            "requested_settings": {"model": None, "effort": None}, "errors": None,
-            "tool_calls": None, "meter_bounds": None, "observed_span_seconds": None,
-            "source_lines": None, "metered_records": None,
-            "subagent_tokens": None, "subagent_tokens_source": None,
-            "planner_tool_calls": None, "planner_tool_calls_source": None}
+    return {
+        "id": node_id,
+        "host": host,
+        "session": session,
+        "root_id": root,
+        "parent_id": parent,
+        "source": {"agy": "planner_response", "claude": "assistant_message", "codex": "thread_token_usage"}[host],
+        "tokens": None,
+        "token_scope": "node",
+        "cost_usd": None,
+        "cost_scope": None,
+        "cost_current": None,
+        "coverage": "unknown",
+        "reasons": [],
+        "settings": {},
+        "requested_settings": {"model": None, "effort": None},
+        "errors": None,
+        "tool_calls": None,
+        "meter_bounds": None,
+        "observed_span_seconds": None,
+        "source_lines": None,
+        "metered_records": None,
+        "subagent_tokens": None,
+        "subagent_tokens_source": None,
+        "planner_tool_calls": None,
+        "planner_tool_calls_source": None,
+    }
 
 
 def observe_claude_request(models, efforts, model, effort):
     """Collect distinct explicit requests, preserving invalid values as ambiguity."""
     if model is not None:
-        models.add(model if isinstance(model, str) and
-                   (model in CLAUDE_ALIASES or MODELS["claude"].fullmatch(model)) else None)
+        models.add(
+            model if isinstance(model, str) and (model in CLAUDE_ALIASES or MODELS["claude"].fullmatch(model)) else None
+        )
     if effort is not None:
         efforts.add(effort if effort in EFFORTS else None)
 
@@ -62,9 +85,14 @@ def claude_completion(record):
     """Recognize the harness's delivered root notification and numeric trailer."""
     origin = record.get("origin")
     message = record.get("message")
-    if (record.get("type") != "user" or not isinstance(origin, dict)
-            or origin.get("kind") != "task-notification" or origin.get("producer") != "session-task"
-            or not isinstance(message, dict) or message.get("role") != "user"):
+    if (
+        record.get("type") != "user"
+        or not isinstance(origin, dict)
+        or origin.get("kind") != "task-notification"
+        or origin.get("producer") != "session-task"
+        or not isinstance(message, dict)
+        or message.get("role") != "user"
+    ):
         return None
     content = message.get("content")
     if not isinstance(content, str) or not (task := CLAUDE_COMPLETION.match(content)):
@@ -73,7 +101,7 @@ def claude_completion(record):
     if trailer is None:
         return task[1], None
     # Status is recorded before the result, whose text may imitate metadata.
-    head = content[task.end():].split("<result>", 1)[0]
+    head = content[task.end() :].split("<result>", 1)[0]
     return task[1], int(trailer[1]) if re.search(r"<status>completed</status>", head) else None
 
 
@@ -137,9 +165,12 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                     sub = source.get("subagent") if isinstance(source, dict) else None
                     spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
                     expected = parent.removeprefix("codex:")
-                    if (not isinstance(spawn, dict) or spawn.get("parent_thread_id") != expected or
-                            p.get("parent_thread_id", expected) != expected or
-                            p.get("thread_source", "subagent") != "subagent"):
+                    if (
+                        not isinstance(spawn, dict)
+                        or spawn.get("parent_thread_id") != expected
+                        or p.get("parent_thread_id", expected) != expected
+                        or p.get("thread_source", "subagent") != "subagent"
+                    ):
                         raise ValueError()
                 elif not codex_top_level(r, sid) or p.get("parent_thread_id") is not None:
                     raise ValueError()
@@ -187,13 +218,27 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                     cost = r.get("totalCostUSD")
                     node["cost_scope"] = "tree"
                     node["cost_current"] = True
-                    node["cost_usd"] = (cost if type(cost) in (float, int) and math.isfinite(cost)
-                                        and cost >= 0 and r.get("hasUnknownModelCost") is False else None)
+                    node["cost_usd"] = (
+                        cost
+                        if type(cost) in (float, int)
+                        and math.isfinite(cost)
+                        and cost >= 0
+                        and r.get("hasUnknownModelCost") is False
+                        else None
+                    )
                 message = r.get("message")
-                if selected and kind == "user" and isinstance(message, dict) and isinstance(message.get("content"), list):
+                if (
+                    selected
+                    and kind == "user"
+                    and isinstance(message, dict)
+                    and isinstance(message.get("content"), list)
+                ):
                     for item in message["content"]:
-                        if (isinstance(item, dict) and item.get("type") == "tool_result"
-                                and item.get("is_error") is True):
+                        if (
+                            isinstance(item, dict)
+                            and item.get("type") == "tool_result"
+                            and item.get("is_error") is True
+                        ):
                             tool = item.get("tool_use_id")
                             if isinstance(tool, str) and tool:
                                 claude_error_ids.add(tool)
@@ -217,12 +262,21 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                     observe_settings(m.get("model"), r.get("effort") or r.get("perTurnEffort"))
                     content = m.get("content")
                     if isinstance(content, list):
-                        tool_calls.update(item["id"] for item in content if isinstance(item, dict)
-                                          and item.get("type") == "tool_use" and isinstance(item.get("id"), str)
-                                          and item["id"])
+                        tool_calls.update(
+                            item["id"]
+                            for item in content
+                            if isinstance(item, dict)
+                            and item.get("type") == "tool_use"
+                            and isinstance(item.get("id"), str)
+                            and item["id"]
+                        )
                     for source in (r, m):
-                        observe_claude_request(requested_models, requested_efforts, source.get("requestedModel"),
-                                               source.get("requestedEffort"))
+                        observe_claude_request(
+                            requested_models,
+                            requested_efforts,
+                            source.get("requestedModel"),
+                            source.get("requestedEffort"),
+                        )
                 key, usage = m.get("id"), m.get("usage")
                 if not isinstance(key, str) or not key:
                     bad = True
@@ -241,9 +295,15 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                         earlier_planner_steps.add(key)
                     elif "tool_calls" in r:
                         calls = r["tool_calls"]
-                        count = (len(calls) if isinstance(calls, list) and all(
-                            isinstance(call, dict) and isinstance(call.get("name"), str) and call["name"]
-                            for call in calls) else None)
+                        count = (
+                            len(calls)
+                            if isinstance(calls, list)
+                            and all(
+                                isinstance(call, dict) and isinstance(call.get("name"), str) and call["name"]
+                                for call in calls
+                            )
+                            else None
+                        )
                         planner_calls[key] = count, when, index + 1
                 if selected:
                     observe_settings(r.get("model"))
@@ -263,14 +323,23 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                         if not isinstance(turn, str) or not turn:
                             terminal_history_valid = False
                     elif event in ("task_complete", "turn_aborted"):
-                        if (isinstance(turn, str) and turn and active_turn in (None, turn)
-                                and (root_turn is None or p.get("root_turn_id", root_turn) == root_turn)):
+                        if (
+                            isinstance(turn, str)
+                            and turn
+                            and active_turn in (None, turn)
+                            and (root_turn is None or p.get("root_turn_id", root_turn) == root_turn)
+                        ):
                             terminal_at = when
                         active_turn = root_turn = None
                     elif turn is not None and active_turn not in (None, turn):
                         terminal_history_valid = False
-                if (selected and kind == "response_item" and p.get("type") in ("function_call", "custom_tool_call")
-                        and isinstance(p.get("call_id"), str) and p["call_id"]):
+                if (
+                    selected
+                    and kind == "response_item"
+                    and p.get("type") in ("function_call", "custom_tool_call")
+                    and isinstance(p.get("call_id"), str)
+                    and p["call_id"]
+                ):
                     tool_calls.add(p["call_id"])
                 if selected and kind == "turn_context":
                     observe_settings(p.get("model"), p.get("effort"))
@@ -310,17 +379,29 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                     bad = True
                     meter_reasons.add("undated_counter")
                 if previous_counter_at is not None and when is not None:
-                    if (when < previous_counter_at or
-                            any(fields[k] < previous_counters[k] for k in fields.keys() & previous_counters.keys())):
+                    if when < previous_counter_at or any(
+                        fields[k] < previous_counters[k] for k in fields.keys() & previous_counters.keys()
+                    ):
                         bad = True
                         meter_reasons.add("counter_discontinuity")
-                    elif (when == previous_counter_at and when in (after, cutoff) and
-                          any(previous_counters.get(k) != v for k, v in fields.items())):
+                    elif (
+                        when == previous_counter_at
+                        and when in (after, cutoff)
+                        and any(previous_counters.get(k) != v for k, v in fields.items())
+                    ):
                         bad = True
                         meter_reasons.add("ambiguous_counter_boundary")
-                if (parent and after is not None and header_at is not None and after < header_at <= cutoff
-                        and previous_counter_at is None and when is not None and when >= header_at
-                        and fields and all(value == 0 for value in fields.values())):
+                if (
+                    parent
+                    and after is not None
+                    and header_at is not None
+                    and after < header_at <= cutoff
+                    and previous_counter_at is None
+                    and when is not None
+                    and when >= header_at
+                    and fields
+                    and all(value == 0 for value in fields.values())
+                ):
                     birth_baseline = when, fields
                 previous_counter_at = when
                 previous_counters.update(fields)
@@ -332,8 +413,12 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
             else:
                 samples.setdefault(key, {}).update(fields)
     final_version = file_version(path)
-    if (final_version[:2] != version[:2] or final_version[2] < version[2]
-            or final_version[2] == version[2] and final_version != version):
+    if (
+        final_version[:2] != version[:2]
+        or final_version[2] < version[2]
+        or final_version[2] == version[2]
+        and final_version != version
+    ):
         raise ValueError()
     if historical and not seen_at_cutoff:
         return None
@@ -345,24 +430,39 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
             node["settings"][field] = next(iter(values))
     if tool_calls:
         node["tool_calls"] = len(tool_calls)
-    if (planner_calls and not bad and earlier_planner_steps.isdisjoint(planner_calls)
-            and all(count is not None for count, _, _ in planner_calls.values())):
+    if (
+        planner_calls
+        and not bad
+        and earlier_planner_steps.isdisjoint(planner_calls)
+        and all(count is not None for count, _, _ in planner_calls.values())
+    ):
         node["planner_tool_calls"] = sum(count for count, _, _ in planner_calls.values())
         times = [when for _, when, _ in planner_calls.values()]
         lines = [line for _, _, line in planner_calls.values()]
         node["planner_tool_calls_source"] = {
-            "node_id": node["id"], "lines": [min(lines), max(lines)],
-            "from": min(times).isoformat(), "through": max(times).isoformat(),
+            "node_id": node["id"],
+            "lines": [min(lines), max(lines)],
+            "from": min(times).isoformat(),
+            "through": max(times).isoformat(),
         }
     inactive_fields = set()
     # A dated, previously metered child with no selected activity can have a
     # known zero request sum. A cumulative counter needs a terminal event as well.
     if parent and after is not None and first is None and not bad:
-        if (host == "codex" and terminal_history_valid and terminal_at is not None
-                and terminal_at <= after and baseline is not None and baseline[0] <= terminal_at):
+        if (
+            host == "codex"
+            and terminal_history_valid
+            and terminal_at is not None
+            and terminal_at <= after
+            and baseline is not None
+            and baseline[0] <= terminal_at
+        ):
             inactive_fields = baseline[1].keys()
-        elif (host != "codex" and previous_samples and all(
-                {"input_tokens", "output_tokens"} <= fields.keys() for fields in previous_samples.values())):
+        elif (
+            host != "codex"
+            and previous_samples
+            and all({"input_tokens", "output_tokens"} <= fields.keys() for fields in previous_samples.values())
+        ):
             inactive_fields = set.intersection(*(set(s) for s in previous_samples.values()))
     if host == "codex" and after is not None and not inactive_fields:
         baseline = baseline or birth_baseline
@@ -398,8 +498,9 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
             node["metered_records"] = len(samples)
             node["coverage"] = "complete"
     elif inactive_fields and not bad:
-        node.update(tokens={k: 0 for k in TOKEN_FIELDS[host] if k in inactive_fields},
-                    metered_records=0, coverage="complete")
+        node.update(
+            tokens={k: 0 for k in TOKEN_FIELDS[host] if k in inactive_fields}, metered_records=0, coverage="complete"
+        )
     else:
         node["reasons"].append("no_verified_counters")
     return samples.keys() | previous_samples.keys(), requested_models, requested_efforts
@@ -414,8 +515,15 @@ def project_root(host, sid, log, cutoff, after, historical, claude_requests, inb
 
     def observe(node, path):
         try:
-            return read_node(node, path, sid, cutoff, after, historical,
-                             completions=completions if host == "claude" and node is root else None)
+            return read_node(
+                node,
+                path,
+                sid,
+                cutoff,
+                after,
+                historical,
+                completions=completions if host == "claude" and node is root else None,
+            )
         except READ_ERRORS:
             node.update(new_node(host, node["session"], rid, node["parent_id"]))
             node["reasons"].append("unreadable_native_log")
@@ -438,8 +546,10 @@ def project_root(host, sid, log, cutoff, after, historical, claude_requests, inb
                     if "overlapping_request_ids" not in candidate["reasons"]:
                         candidate["reasons"].append("overlapping_request_ids")
 
-    if host == "agy" and (log.parent.parts[-4:] != ("brain", sid, ".system_generated", "logs") or
-                          log.name not in ("transcript.jsonl", "transcript_full.jsonl")):
+    if host == "agy" and (
+        log.parent.parts[-4:] != ("brain", sid, ".system_generated", "logs")
+        or log.name not in ("transcript.jsonl", "transcript_full.jsonl")
+    ):
         raise ValueError()
     evidence = observe(root, log)
     if evidence is None:
@@ -489,15 +599,19 @@ def project_root(host, sid, log, cutoff, after, historical, claude_requests, inb
                 while pending:
                     parent = pending.popleft()
                     if host == "agy":
-                        children = db.execute("""
+                        children = db.execute(
+                            """
                             SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id=?
                             UNION SELECT conversation_id FROM conversation_parents WHERE parent_id=? ORDER BY 1""",
-                                              (parent["session"], parent["session"]))
+                            (parent["session"], parent["session"]),
+                        )
                     else:
-                        children = db.execute("""
+                        children = db.execute(
+                            """
                             SELECT e.child_thread_id, t.rollout_path FROM thread_spawn_edges e
                             LEFT JOIN threads t ON t.id=e.child_thread_id WHERE e.parent_thread_id=? ORDER BY 1""",
-                                              (parent["session"],))
+                            (parent["session"],),
+                        )
                     for record in children:
                         child = record[0]
                         if native_owner(host, child) is None or child in seen:
@@ -505,10 +619,16 @@ def project_root(host, sid, log, cutoff, after, historical, claude_requests, inb
                                 reasons.add("unverified_child_identity")
                             continue
                         if host == "agy":
-                            parents = {row[0] for row in db.execute("""
+                            parents = {
+                                row[0]
+                                for row in db.execute(
+                                    """
                                 SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id=?
                                 UNION SELECT parent_id FROM conversation_parents WHERE conversation_id=?""",
-                                (child, child)) if row[0]}
+                                    (child, child),
+                                )
+                                if row[0]
+                            }
                             if parents != {parent["session"]}:
                                 if not historical:
                                     reasons.add("unverified_child_identity")
@@ -557,13 +677,13 @@ def usage_snapshot(thread, *, as_of, after=None, until=None):
     witnesses = set()
     if historical:
         registered_owners = registered_by_session(
-            native_owner(entry.parent.parent.name, entry.parent.name) for entry in registrations
+            native_owner(entry.parent.parent.name, entry.parent.name)
+            for entry in registrations
             if entry.parent.parent.name in TOKEN_FIELDS
         )
         for post in thread.get("messages", []):
             when = stamp(post.get("created_at"))
-            if (when is not None and when <= cutoff
-                    and (owner := message_owner(post, registered_owners))):
+            if when is not None and when <= cutoff and (owner := message_owner(post, registered_owners)):
                 witnesses.add((owner.host, owner.session))
     for entry in registrations:
         host, sid = entry.parent.parent.name, entry.parent.name
@@ -574,13 +694,18 @@ def usage_snapshot(thread, *, as_of, after=None, until=None):
                 reasons.add("invalid_registration")
                 continue
             registration = json.loads(entry.read_text(encoding="utf-8"))
-            if (registration["host"], registration["session"], registration["thread"]) != (host, sid, thread["thread_id"]):
+            if (registration["host"], registration["session"], registration["thread"]) != (
+                host,
+                sid,
+                thread["thread_id"],
+            ):
                 raise ValueError()
             path = Path(registration["log"]).expanduser()
             if not path.is_absolute():
                 raise ValueError()
-            tree, gaps = project_root(host, sid, path, cutoff, after, historical, claude_requests,
-                                      (host, sid) in witnesses)
+            tree, gaps = project_root(
+                host, sid, path, cutoff, after, historical, claude_requests, (host, sid) in witnesses
+            )
             nodes.extend(tree)
             reasons.update(gaps)
             if gaps:
@@ -597,8 +722,13 @@ def usage_snapshot(thread, *, as_of, after=None, until=None):
     # Usage from request records is a sum of observed records. Codex provides
     # cumulative counters, and interval differences cover their actual endpoints.
     for row in nodes:
-        row["meter_scope"] = ("observed_request_sum" if row["host"] != "codex" else
-                              "observed_counter_delta" if after is not None else "observed_lifetime_counter")
+        row["meter_scope"] = (
+            "observed_request_sum"
+            if row["host"] != "codex"
+            else "observed_counter_delta"
+            if after is not None
+            else "observed_lifetime_counter"
+        )
     groups = {}
     for row in nodes:
         groups.setdefault(row["host"], []).append(row)
@@ -612,20 +742,46 @@ def usage_snapshot(thread, *, as_of, after=None, until=None):
         common = set(TOKEN_FIELDS[host])
         for row in rows:
             common.intersection_update(row["tokens"] or {})
-        totals[host] = ({k: sum(row["tokens"][k] for row in rows) for k in sorted(common)}
-                        if common and host not in incomplete_hosts else None)
+        totals[host] = (
+            {k: sum(row["tokens"][k] for row in rows) for k in sorted(common)}
+            if common and host not in incomplete_hosts
+            else None
+        )
     costs = [row["cost_usd"] for row in nodes if row["parent_id"] is None]
     known_cost = [x for x in costs if x is not None]
     complete = bool(nodes) and not reasons and all(row["coverage"] == "complete" for row in nodes)
-    return {"version": 1, "thread_id": thread["thread_id"], "as_of": as_of.isoformat(),
-            "observed_through": cutoff.isoformat(),
-            "inventory_scope": "dated_evidence_from_current_inventory" if historical else "current_inventory",
-            "interval": {"after": after.isoformat() if after is not None else None, "until": cutoff.isoformat(),
-                         "bounds": "(after, until]"}, "node_limit_per_root": NODE_LIMIT,
-            "nodes": nodes, "coverage": "complete" if complete else "incomplete" if nodes or reasons else "unknown",
-            "reasons": sorted(reasons), "scope": ("native_session_window" if after is not None else
-                     "native_session_through_cutoff" if historical else "native_session_lifetime"),
-            "totals": {"tokens": totals, "cost_usd": sum(costs) if costs and len(known_cost) == len(costs)
-                       and not reasons and all(row["cost_current"] for row in nodes if not row["parent_id"]) else None,
-                       "reported_cost_usd": sum(known_cost) if known_cost and not duplicate_ids else None,
-                       "nodes": len(nodes), "nodes_with_tokens": sum(row["tokens"] is not None for row in nodes)}}
+    return {
+        "version": 1,
+        "thread_id": thread["thread_id"],
+        "as_of": as_of.isoformat(),
+        "observed_through": cutoff.isoformat(),
+        "inventory_scope": "dated_evidence_from_current_inventory" if historical else "current_inventory",
+        "interval": {
+            "after": after.isoformat() if after is not None else None,
+            "until": cutoff.isoformat(),
+            "bounds": "(after, until]",
+        },
+        "node_limit_per_root": NODE_LIMIT,
+        "nodes": nodes,
+        "coverage": "complete" if complete else "incomplete" if nodes or reasons else "unknown",
+        "reasons": sorted(reasons),
+        "scope": (
+            "native_session_window"
+            if after is not None
+            else "native_session_through_cutoff"
+            if historical
+            else "native_session_lifetime"
+        ),
+        "totals": {
+            "tokens": totals,
+            "cost_usd": sum(costs)
+            if costs
+            and len(known_cost) == len(costs)
+            and not reasons
+            and all(row["cost_current"] for row in nodes if not row["parent_id"])
+            else None,
+            "reported_cost_usd": sum(known_cost) if known_cost and not duplicate_ids else None,
+            "nodes": len(nodes),
+            "nodes_with_tokens": sum(row["tokens"] is not None for row in nodes),
+        },
+    }

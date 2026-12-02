@@ -184,8 +184,9 @@ class SharedThreadTest(unittest.TestCase):
 
     def post(self, mid, host=None, thread=None, *, body=None, **routing):
         author = {"kind": "person"} if host is None else {"kind": "agent", "name": host, "session": self.ids[host]}
-        record = dict(id=mid, thread_id=thread or self.thread, body=mid if body is None else body, author=author,
-                      **routing)
+        record = dict(
+            id=mid, thread_id=thread or self.thread, body=mid if body is None else body, author=author, **routing
+        )
         self.seq += 1
         with self.journal.open("a") as f:
             f.write(json.dumps({"seq": self.seq, "kind": "message", "record": record}) + "\n")
@@ -240,9 +241,11 @@ class SharedThreadTest(unittest.TestCase):
         self.post("person", body="To: nobody\nPlease read this.")
         rows = team.project_history(self.journal, self.thread)
         posts = [record for _, record in list(rows.values())[1:]]
-        for host, expected in {"codex": ["several", "person"],
-                               "claude": ["several", "short-alias", "broadcast", "person"],
-                               "agy": ["short-alias", "long-alias", "broadcast", "person"]}.items():
+        for host, expected in {
+            "codex": ["several", "person"],
+            "claude": ["several", "short-alias", "broadcast", "person"],
+            "agy": ["short-alias", "long-alias", "broadcast", "person"],
+        }.items():
             with self.subTest(host=host):
                 body, token = team.notices(posts, self.ids[host], host)
                 self.assertEqual([part.split()[0] for part in body.split("\n\n")], expected)
@@ -265,14 +268,17 @@ class SharedThreadTest(unittest.TestCase):
         self.assertEqual(team.wait_batch(member)["token"], "broadcast")
         with patch.object(team, "journal_for", return_value=self.journal):
             output = self.cli("catch-up", "--host", "codex", "--session", session, "--json")
-        self.assertEqual([json.loads(line)["message"]["id"] for line in output.splitlines()],
-                         [self.thread, *(f"muted-{n}" for n in range(17)), "actionable", "muted-after", "broadcast"])
+        self.assertEqual(
+            [json.loads(line)["message"]["id"] for line in output.splitlines()],
+            [self.thread, *(f"muted-{n}" for n in range(17)), "actionable", "muted-after", "broadcast"],
+        )
 
     def test_notice_marks_truncated_previews_and_attachments(self):
-        record = {"id": "long", "author": {"kind": "person"}, "body": "x" * 901,
-                  "attachments": [{"name": "report.md"}]}
+        record = {"id": "long", "author": {"kind": "person"}, "body": "x" * 901, "attachments": [{"name": "report.md"}]}
         body, token = team.notices([record], self.ids["codex"], "codex")
-        self.assertEqual(body, "long from person (person) to all subscribers: " + "x" * 900 + "\n[truncated]\n[attachments]")
+        self.assertEqual(
+            body, "long from person (person) to all subscribers: " + "x" * 900 + "\n[truncated]\n[attachments]"
+        )
         self.assertEqual(token, "long")
 
     def test_native_replies_and_waking_tags_use_one_route_per_session(self):
@@ -297,8 +303,9 @@ class SharedThreadTest(unittest.TestCase):
 
     def test_person_reply_can_wake_its_author_and_additional_tags(self):
         self.post("prior", "agy", body="An Antigravity post.")
-        self.post("multi", reply_to="prior",
-                  tags=[{"session": self.ids["claude"], "label": "Claude Code", "wakes": False}])
+        self.post(
+            "multi", reply_to="prior", tags=[{"session": self.ids["claude"], "label": "Claude Code", "wakes": False}]
+        )
         self.post("broadcast")
         for host in team.HOSTS:
             member = team.roster_dir(self.thread) / host / self.ids[host]
@@ -310,11 +317,9 @@ class SharedThreadTest(unittest.TestCase):
 
     def test_reply_to_launcher_opener_wakes_subscribers_or_tagged_hosts(self):
         opener = "75b26f10-b586-5cb5-86af-b4980f28b913"
-        record = {"author": {"kind": "agent", "session": opener},
-                  "idempotency_key": f"workstream-start/{opener}"}
+        record = {"author": {"kind": "agent", "session": opener}, "idempotency_key": f"workstream-start/{opener}"}
         history = {"msg_opener": (1, record)}
-        reply = {"id": "msg_task", "author": {"kind": "person"}, "body": "Do the task.",
-                 "reply_to": "msg_opener"}
+        reply = {"id": "msg_task", "author": {"kind": "person"}, "body": "Do the task.", "reply_to": "msg_opener"}
         for session in (opener, None):
             record["author"]["session"] = session
             for host in team.HOSTS:
@@ -407,12 +412,17 @@ class SharedThreadTest(unittest.TestCase):
         self.post("late")  # metadata update
         root = team.roster_dir(self.thread) / "codex" / self.ids["codex"]
         cursor_before = (root / "cursor.json").read_bytes()
+
         def read(*args):
-            with patch.object(sys, "argv", ["team", *args]), patch.object(team, "journal_for", return_value=self.journal):
+            with (
+                patch.object(sys, "argv", ["team", *args]),
+                patch.object(team, "journal_for", return_value=self.journal),
+            ):
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
                     team.main()
                 return [json.loads(line) for line in output.getvalue().splitlines()]
+
         threads = read("threads")
         self.assertEqual([r["posts"] for r in threads], [2, 1])
         rows = read("history", "--all", "--after", "msg_second", "--json")
@@ -431,32 +441,74 @@ class SharedThreadTest(unittest.TestCase):
     def test_decisions_uses_native_question_states_and_keeps_rationale_in_thread_order(self):
         author = {"kind": "agent", "name": "Antigravity"}
         messages = [
-            {"id": "msg_first", "created_at": "2026-11-28T01:00:00Z", "author": author,
-             "body": "To: codex\n**agy:**\n\n`decision:` Use a ledger\n\nNeed: Preserve decisions.\n\nPieces: Two options."},
-            {"id": "msg_cards", "created_at": "2026-11-28T02:00:00Z", "author": author, "questions": [
-                {"key": "q-answered", "prompt": "Use one option?", "state": "sent", "sent_reply_id": "msg_reply",
-                 "answer": {"selected": ["Option A"], "note": "For this workstream only."}},
-                {"key": "q-text", "prompt": "What should we do?", "state": "sent",
-                 "answer": {"other": "Pilot it for three intakes."}},
-                {"key": "q-open", "prompt": "Still open?", "state": "open"},
-                {"key": "q-picked", "prompt": "Still pending?", "state": "picked",
-                 "answer": {"selected": ["Private unsent pick"]}},
-                {"key": "q-old", "prompt": "Replaced question?", "state": "superseded",
-                 "answer": {"selected": ["Stale unsent pick"]}},
-            ]},
-            {"id": "msg_new", "created_at": "2026-11-28T03:00:00Z", "author": author,
-             "body": "**agy:** decision: Use the Inbox\nSupersedes: `msg_first`\n\nWhy: One source."},
-            {"id": "msg_loose", "created_at": "2026-11-28T04:00:00Z", "author": author,
-             "body": "An ordinary update.\ndecision: Quoted example."},
+            {
+                "id": "msg_first",
+                "created_at": "2026-11-28T01:00:00Z",
+                "author": author,
+                "body": "To: codex\n**agy:**\n\n`decision:` Use a ledger\n\nNeed: Preserve decisions.\n\nPieces: Two options.",
+            },
+            {
+                "id": "msg_cards",
+                "created_at": "2026-11-28T02:00:00Z",
+                "author": author,
+                "questions": [
+                    {
+                        "key": "q-answered",
+                        "prompt": "Use one option?",
+                        "state": "sent",
+                        "sent_reply_id": "msg_reply",
+                        "answer": {"selected": ["Option A"], "note": "For this workstream only."},
+                    },
+                    {
+                        "key": "q-text",
+                        "prompt": "What should we do?",
+                        "state": "sent",
+                        "answer": {"other": "Pilot it for three intakes."},
+                    },
+                    {"key": "q-open", "prompt": "Still open?", "state": "open"},
+                    {
+                        "key": "q-picked",
+                        "prompt": "Still pending?",
+                        "state": "picked",
+                        "answer": {"selected": ["Private unsent pick"]},
+                    },
+                    {
+                        "key": "q-old",
+                        "prompt": "Replaced question?",
+                        "state": "superseded",
+                        "answer": {"selected": ["Stale unsent pick"]},
+                    },
+                ],
+            },
+            {
+                "id": "msg_new",
+                "created_at": "2026-11-28T03:00:00Z",
+                "author": author,
+                "body": "**agy:** decision: Use the Inbox\nSupersedes: `msg_first`\n\nWhy: One source.",
+            },
+            {
+                "id": "msg_loose",
+                "created_at": "2026-11-28T04:00:00Z",
+                "author": author,
+                "body": "An ordinary update.\ndecision: Quoted example.",
+            },
         ]
         thread = {"thread_id": self.thread, "subject": "Decision audit", "messages": messages}
         with patch.object(subprocess, "check_output", return_value=json.dumps({"thread": thread})) as read:
             output = self.cli("decisions", "--project", str(self.root))
         self.assertEqual(read.call_args.args[0], ["plannotator", "inbox", "call", "read_thread", "-"])
-        self.assertEqual(json.loads(read.call_args.kwargs["input"]),
-                         {"thread_id": self.thread, "project_path": str(self.root), "format": "full"})
-        for text in ("# Decisions for Decision audit", "Superseded by `msg_new`", "Need: Preserve decisions.",
-                     "Pieces: Two options.", "Why: One source.", "free text may be missing"):
+        self.assertEqual(
+            json.loads(read.call_args.kwargs["input"]),
+            {"thread_id": self.thread, "project_path": str(self.root), "format": "full"},
+        )
+        for text in (
+            "# Decisions for Decision audit",
+            "Superseded by `msg_new`",
+            "Need: Preserve decisions.",
+            "Pieces: Two options.",
+            "Why: One source.",
+            "free text may be missing",
+        ):
             self.assertIn(text, output)
         for text in ("Option A", "Use one option?", "Private unsent pick", "Stale unsent pick", "Quoted example"):
             self.assertNotIn(text, output)
@@ -481,18 +533,19 @@ class SharedThreadTest(unittest.TestCase):
 
     def test_decision_delivery_can_link_multiple_decisions_without_implying_completion(self):
         def post(message_id, body):
-            return {"id": message_id, "created_at": "2026-01-01T12:00:00Z",
-                    "author": {"kind": "agent"}, "body": body}
+            return {"id": message_id, "created_at": "2026-01-01T12:00:00Z", "author": {"kind": "agent"}, "body": body}
 
-        thread = {"messages": [
-            post("msg_early", "Implements: msg_a\nShipped: Not linked yet"),
-            post("msg_a", "decision: First"),
-            post("msg_b", "decision: Second"),
-            post("msg_c", "decision: Third"),
-            post("msg_partial", "Implements: msg_a, msg_b, msg_a\n\nPublished the docs only."),
-            post("msg_full", "To: agy\nImplements: msg_b, `msg_c`\n\nShipped: Reader and documentation."),
-            post("msg_new", "decision: Replace first\nSupersedes: msg_a"),
-        ]}
+        thread = {
+            "messages": [
+                post("msg_early", "Implements: msg_a\nShipped: Not linked yet"),
+                post("msg_a", "decision: First"),
+                post("msg_b", "decision: Second"),
+                post("msg_c", "decision: Third"),
+                post("msg_partial", "Implements: msg_a, msg_b, msg_a\n\nPublished the docs only."),
+                post("msg_full", "To: agy\nImplements: msg_b, `msg_c`\n\nShipped: Reader and documentation."),
+                post("msg_new", "decision: Replace first\nSupersedes: msg_a"),
+            ]
+        }
         first, second, third, new = team.decision_entries(thread)
         self.assertEqual(first.status, "Superseded")
         self.assertEqual(second.status, "Shipped")
@@ -505,32 +558,41 @@ class SharedThreadTest(unittest.TestCase):
 
     def test_delivery_warning_requires_an_unfenced_agent_report_on_a_known_topic(self):
         def post(mid, body, kind="agent"):
-            return {"id": mid, "created_at": "2026-01-01T12:00:00Z",
-                    "author": {"kind": kind}, "body": body}
+            return {"id": mid, "created_at": "2026-01-01T12:00:00Z", "author": {"kind": kind}, "body": body}
 
-        thread = {"messages": [
-            post("msg_topic", "T1: Example — Need → EXPLORE"),
-            post("msg_old", "Resolves: msg_topic/T1\ndecision: Old choice"),
-            post("msg_new", "Resolves: msg_topic/T1\nSupersedes: msg_old\ndecision: New choice"
-                 "\nWorking if: Verified\n\nShipped: Combined but unlinked"),
-            post("msg_partial", "Topic: msg_new\nImplements: msg_missing\n\nPartial: Invalid target"),
-            post("msg_quote", "Topic: msg_new\n\n> Shipped: Quoted\n\n    Partial: Indented"),
-            post("msg_fence", "Topic: msg_new\n\n```md\nShipped: Fenced\n```"),
-            post("msg_person", "Topic: msg_new\nShipped: Person feedback", "person"),
-            post("msg_late", "Topic: msg_topic/T1\nImplements: msg_old\nShipped: Old choice"),
-        ]}
+        thread = {
+            "messages": [
+                post("msg_topic", "T1: Example — Need → EXPLORE"),
+                post("msg_old", "Resolves: msg_topic/T1\ndecision: Old choice"),
+                post(
+                    "msg_new",
+                    "Resolves: msg_topic/T1\nSupersedes: msg_old\ndecision: New choice"
+                    "\nWorking if: Verified\n\nShipped: Combined but unlinked",
+                ),
+                post("msg_partial", "Topic: msg_new\nImplements: msg_missing\n\nPartial: Invalid target"),
+                post("msg_quote", "Topic: msg_new\n\n> Shipped: Quoted\n\n    Partial: Indented"),
+                post("msg_fence", "Topic: msg_new\n\n```md\nShipped: Fenced\n```"),
+                post("msg_person", "Topic: msg_new\nShipped: Person feedback", "person"),
+                post("msg_late", "Topic: msg_topic/T1\nImplements: msg_old\nShipped: Old choice"),
+            ]
+        }
         entries = team.decision_entries(thread)
-        self.assertEqual(entries.record_warnings, (
-            ("msg_new", "Unlinked delivery report; add Implements"),
-            ("msg_partial", "Unlinked delivery report; add Implements"),
-        ))
-        current, = entries
+        self.assertEqual(
+            entries.record_warnings,
+            (
+                ("msg_new", "Unlinked delivery report; add Implements"),
+                ("msg_partial", "Unlinked delivery report; add Implements"),
+            ),
+        )
+        (current,) = entries
         self.assertEqual(current.topic.revision, "msg_new")
         self.assertFalse(current.deliveries)
         thread["messages"] += [
             post("msg_reported", "Implements: msg_new\n\nNo attestation\nSources: msg_partial"),
-            post("msg_fixed", "Implements: msg_new\nShipped: New choice\n"
-                 "Ref: 123abcd\nReach: main\n\nSources: msg_partial"),
+            post(
+                "msg_fixed",
+                "Implements: msg_new\nShipped: New choice\nRef: 123abcd\nReach: main\n\nSources: msg_partial",
+            ),
         ]
         corrected = team.decision_entries(thread)
         self.assertEqual(corrected.record_warnings, ())
@@ -541,7 +603,7 @@ class SharedThreadTest(unittest.TestCase):
 
         def entries_through(mid):
             end = next(i for i, message in enumerate(fixture["messages"]) if message["id"] == mid)
-            return team.decision_entries({**fixture, "messages": fixture["messages"][:end + 1]})
+            return team.decision_entries({**fixture, "messages": fixture["messages"][: end + 1]})
 
         (first,) = entries_through("msg_tangent")
         self.assertEqual((first.topic.key, first.status), ("msg_capture/T1", "Captured"))
@@ -578,59 +640,98 @@ class SharedThreadTest(unittest.TestCase):
 
     def test_questions_link_only_to_explicit_or_unambiguous_same_message_topics(self):
         def post(mid, body, questions=(), hour=1):
-            return {"id": mid, "created_at": f"2026-01-01T{hour:02}:00:00Z",
-                    "author": {"kind": "agent"}, "body": body, "questions": questions}
+            return {
+                "id": mid,
+                "created_at": f"2026-01-01T{hour:02}:00:00Z",
+                "author": {"kind": "agent"},
+                "body": body,
+                "questions": questions,
+            }
 
         def card(key, **fields):
             return {"key": key, "state": "open", "prompt": key, **fields}
 
-        thread = {"messages": [
-            post("msg_implicit", "T1: Pick an approach — Need a choice → EXPLORE\nT2: FYI — Keep notes → NOTE",
-                 [card("q-implicit"), card("a-operational"), card("q-run", kind="run"),
-                  card("q-secret", kind="secret"), card("q-action", kind="action"),
-                  card("q-invalid", context="Topic: wrong")]),
-            post("msg_local", "Topic: T1\nT1: Review A — Need A → CONSENT\nT2: Review B — Need B → EXPLORE",
-                 [card("q-local"), {**card("q-override", context="Topic: T2"), "state": "skipped"}]),
-            post("msg_ambiguous", "T1: Review C — Need C → EXPLORE\nT2: Review D — Need D → EXPLORE",
-                 [card("q-ambiguous")]),
-            dict(post("msg_reply", "Follow-up", [card("q-reply", context="Topic: T1")]), reply_to="msg_local"),
-            post("msg_closed", "Resolves: msg_local/T1\ndecision: Choose A", hour=2),
-            post("msg_ship", "Implements: msg_closed\nShipped: A is ready", hour=3),
-        ]}
+        thread = {
+            "messages": [
+                post(
+                    "msg_implicit",
+                    "T1: Pick an approach — Need a choice → EXPLORE\nT2: FYI — Keep notes → NOTE",
+                    [
+                        card("q-implicit"),
+                        card("a-operational"),
+                        card("q-run", kind="run"),
+                        card("q-secret", kind="secret"),
+                        card("q-action", kind="action"),
+                        card("q-invalid", context="Topic: wrong"),
+                    ],
+                ),
+                post(
+                    "msg_local",
+                    "Topic: T1\nT1: Review A — Need A → CONSENT\nT2: Review B — Need B → EXPLORE",
+                    [card("q-local"), {**card("q-override", context="Topic: T2"), "state": "skipped"}],
+                ),
+                post(
+                    "msg_ambiguous",
+                    "T1: Review C — Need C → EXPLORE\nT2: Review D — Need D → EXPLORE",
+                    [card("q-ambiguous")],
+                ),
+                dict(post("msg_reply", "Follow-up", [card("q-reply", context="Topic: T1")]), reply_to="msg_local"),
+                post("msg_closed", "Resolves: msg_local/T1\ndecision: Choose A", hour=2),
+                post("msg_ship", "Implements: msg_closed\nShipped: A is ready", hour=3),
+            ]
+        }
         entries = team.decision_entries(thread)
         implicit, local, other, *ambiguous = entries
         self.assertEqual([card.question_key for card in implicit.topic.questions], ["q-implicit"])
         self.assertEqual([card.question_key for card in local.topic.questions], ["q-local"])
         self.assertEqual((local.stage, local.activity), ("Shipped", "2026-01-01T03:00:00Z"))
-        self.assertEqual([(card.question_key, card.stage) for card in other.topic.questions],
-                         [("q-override", "Skipped")])
+        self.assertEqual(
+            [(card.question_key, card.stage) for card in other.topic.questions], [("q-override", "Skipped")]
+        )
         self.assertEqual(other.stage, "Exploring")
         self.assertTrue(all(entry.stage == "Captured" for entry in ambiguous))
-        self.assertEqual([card.question_key for card in entries.unlinked_questions],
-                         ["q-invalid", "q-ambiguous", "q-reply"])
+        self.assertEqual(
+            [card.question_key for card in entries.unlinked_questions], ["q-invalid", "q-ambiguous", "q-reply"]
+        )
 
     def test_decisions_reports_no_records_for_freeform_only_threads(self):
-        thread = {"thread_id": self.thread, "messages": [
-            {"id": self.thread, "created_at": "2026-11-28T00:00:00Z", "author": {"kind": "person"},
-             "body": "> decision: Quoted material."},
-        ]}
-        self.assertIn("No recorded decisions or question cards.", team.render_decisions(thread, team.decision_entries(thread)))
+        thread = {
+            "thread_id": self.thread,
+            "messages": [
+                {
+                    "id": self.thread,
+                    "created_at": "2026-11-28T00:00:00Z",
+                    "author": {"kind": "person"},
+                    "body": "> decision: Quoted material.",
+                },
+            ],
+        }
+        self.assertIn(
+            "No recorded decisions or question cards.", team.render_decisions(thread, team.decision_entries(thread))
+        )
 
     def test_cli_fallback_self_post(self):
         session = self.ids["agy"]
-        record = {"id": "msg_anon", "body": "To: all\nhello", "author": {"kind": "agent", "session": None},
-                  "idempotency_key": f"team/{session}/retry-key"}
+        record = {
+            "id": "msg_anon",
+            "body": "To: all\nhello",
+            "author": {"kind": "agent", "session": None},
+            "idempotency_key": f"team/{session}/retry-key",
+        }
         self.assertEqual(team.notices([record], session, "agy"), ("", None))
         self.assertEqual(team.notices([record], self.ids["claude"], "claude")[1], "msg_anon")
 
     def test_post_preserves_routing_headers_and_receipt(self):
         session = self.ids["agy"]
-        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread,
-                              "cursor": 123, "new_thread": False}, indent=2)
+        receipt = json.dumps(
+            {"message_id": "msg_reply", "thread_id": self.thread, "cursor": 123, "new_thread": False}, indent=2
+        )
         for body, expected in [
             ("To: Claude Code\n\nPlease review.", "To: Claude Code\n**agy:**\n\nPlease review."),
-            ("To: codex\n\n**agy:**\nTopic: msg_topic/T1\nReview.",
-             "To: codex\n**agy:**\nTopic: msg_topic/T1\nReview."),
+            (
+                "To: codex\n\n**agy:**\nTopic: msg_topic/T1\nReview.",
+                "To: codex\n**agy:**\nTopic: msg_topic/T1\nReview.",
+            ),
             ("**agy:**\n\nTo: all\nTopic: msg_topic/T1\nReview.", "To: all\n**agy:**\nTopic: msg_topic/T1\nReview."),
             ("**claude:**\nTo: all\nReview.", "**agy:** **claude:**\nTo: all\nReview."),
             ("To: codex", "To: codex\n**agy:**"),
@@ -638,17 +739,25 @@ class SharedThreadTest(unittest.TestCase):
             ("To: all\n**claude:** quoted attribution", "To: all\n**agy:**\n**claude:** quoted attribution"),
             ("Topic: msg_topic/T1\n**agy:** inner label", "**agy:** Topic: msg_topic/T1\n**agy:** inner label"),
         ]:
-            with self.subTest(body=body), patch.object(sys, "stdin", io.StringIO(body)), patch.object(
-                    subprocess, "run", return_value=Mock(stdout=receipt)) as send, contextlib.redirect_stderr(
-                    io.StringIO()) as err:
+            with (
+                self.subTest(body=body),
+                patch.object(sys, "stdin", io.StringIO(body)),
+                patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
                 output = self.cli("post", "--host", "agy", "--session", session, "--key", "addressed")
                 self.assertEqual(output, receipt)
                 self.assertEqual(err.getvalue(), "")
                 send.assert_called_once()
-                self.assertEqual(json.loads(send.call_args.kwargs["input"]), {
-                    "project_path": str(Path.cwd().resolve()), "reply_to": self.thread, "body": expected,
-                    "idempotency_key": f"team/{session}/addressed",
-                })
+                self.assertEqual(
+                    json.loads(send.call_args.kwargs["input"]),
+                    {
+                        "project_path": str(Path.cwd().resolve()),
+                        "reply_to": self.thread,
+                        "body": expected,
+                        "idempotency_key": f"team/{session}/addressed",
+                    },
+                )
 
     def test_post_lint_is_advisory_and_does_not_echo_source_text(self):
         session = self.ids["agy"]
@@ -656,7 +765,8 @@ class SharedThreadTest(unittest.TestCase):
         details = "Shipped: private-result\nReach: private-destination\nDelegation: private-assignment"
         body = "**agy:**\nTo: private-recipient\n" + details
         expected = {
-            "project_path": str(Path.cwd().resolve()), "reply_to": self.thread,
+            "project_path": str(Path.cwd().resolve()),
+            "reply_to": self.thread,
             "body": "To: private-recipient\n**agy:**\n" + details,
             "idempotency_key": f"team/{session}/lint",
         }
@@ -675,10 +785,15 @@ class SharedThreadTest(unittest.TestCase):
             ("stderr missing", team.post_lint, None),
             ("stderr closed", team.post_lint, closed_stderr),
         ):
-            with self.subTest(mode=mode), patch.object(team, "post_lint", lint), patch.object(
-                    sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(body)), patch.object(
-                    subprocess, "run", return_value=Mock(stdout=receipt)) as send, contextlib.redirect_stderr(
-                    stderr), contextlib.redirect_stdout(io.StringIO()) as out:
+            with (
+                self.subTest(mode=mode),
+                patch.object(team, "post_lint", lint),
+                patch.object(sys, "argv", argv),
+                patch.object(sys, "stdin", io.StringIO(body)),
+                patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+                contextlib.redirect_stderr(stderr),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
                 team.main()
                 self.assertEqual(out.getvalue(), receipt)
                 send.assert_called_once()
@@ -698,10 +813,15 @@ class SharedThreadTest(unittest.TestCase):
         session = self.ids["agy"]
         argv = ["team", "post", self.thread, "--host", "agy", "--session", session, "--key", "oversized"]
         for body in ("T1" + " " * 100_000 + "x", "T1: " + "a - " * 25_000):
-            with self.subTest(prefix=body[:20]), patch.object(sys, "argv", argv), patch.object(
-                    sys, "stdin", io.StringIO(body)), patch.object(team, "record_headers") as headers, patch.object(
-                    subprocess, "run", return_value=Mock(stdout=receipt)) as send, contextlib.redirect_stderr(
-                    io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+            with (
+                self.subTest(prefix=body[:20]),
+                patch.object(sys, "argv", argv),
+                patch.object(sys, "stdin", io.StringIO(body)),
+                patch.object(team, "record_headers") as headers,
+                patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+                contextlib.redirect_stderr(io.StringIO()) as err,
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
                 started = time.process_time()
                 team.main()
                 self.assertLess(time.process_time() - started, 0.25)
@@ -709,19 +829,28 @@ class SharedThreadTest(unittest.TestCase):
                 self.assertEqual(err.getvalue(), "")
                 headers.assert_not_called()
                 send.assert_called_once()
-                self.assertEqual(json.loads(send.call_args.kwargs["input"]), {
-                    "project_path": str(Path.cwd().resolve()), "reply_to": self.thread,
-                    "body": "**agy:** " + body.strip(), "idempotency_key": f"team/{session}/oversized",
-                })
+                self.assertEqual(
+                    json.loads(send.call_args.kwargs["input"]),
+                    {
+                        "project_path": str(Path.cwd().resolve()),
+                        "reply_to": self.thread,
+                        "body": "**agy:** " + body.strip(),
+                        "idempotency_key": f"team/{session}/oversized",
+                    },
+                )
 
     def test_post_send_failure_is_unchanged_by_lint(self):
         error = subprocess.CalledProcessError(5, "plannotator")
         body = "Delegation: private-assignment"
         calls = []
         for lint in (Mock(return_value=[]), team.post_lint):
-            with patch.object(team, "post_lint", lint), patch.object(sys, "stdin", io.StringIO(body)), patch.object(
-                    subprocess, "run", side_effect=error) as send, contextlib.redirect_stderr(
-                    io.StringIO()), self.assertRaises(subprocess.CalledProcessError) as raised:
+            with (
+                patch.object(team, "post_lint", lint),
+                patch.object(sys, "stdin", io.StringIO(body)),
+                patch.object(subprocess, "run", side_effect=error) as send,
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(subprocess.CalledProcessError) as raised,
+            ):
                 self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "update")
             self.assertIs(raised.exception, error)
             send.assert_called_once()
@@ -730,21 +859,34 @@ class SharedThreadTest(unittest.TestCase):
 
     def test_post_rejects_empty_labelled_body(self):
         for body in ("**agy:**", "To: all\n**AGY:**", "**agy:**\nTo: all"):
-            with self.subTest(body=body), patch.object(sys, "stdin", io.StringIO(body)), patch.object(
-                    subprocess, "run") as send, self.assertRaisesRegex(ValueError, "message on stdin"):
+            with (
+                self.subTest(body=body),
+                patch.object(sys, "stdin", io.StringIO(body)),
+                patch.object(subprocess, "run") as send,
+                self.assertRaisesRegex(ValueError, "message on stdin"),
+            ):
                 self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "empty")
             send.assert_not_called()
 
     def test_post_requires_receipt_for_this_thread(self):
-        for result in ("", "[]", "{}", '{"message_id":"msg_sent","thread_id":"msg_other"}',
-                       '{"message_id":24,"thread_id":"msg_first"}',
-                       '{"message_id":"malformed","thread_id":"msg_first"}'):
+        for result in (
+            "",
+            "[]",
+            "{}",
+            '{"message_id":"msg_sent","thread_id":"msg_other"}',
+            '{"message_id":24,"thread_id":"msg_first"}',
+            '{"message_id":"malformed","thread_id":"msg_first"}',
+        ):
             errors = []
             for lint_enabled, lint in ((False, Mock(return_value=[])), (True, team.post_lint)):
-                with self.subTest(result=result, lint=lint_enabled), patch.object(team, "post_lint", lint), patch.object(
-                        sys, "stdin", io.StringIO("Delegation: update")), patch.object(
-                        subprocess, "run", return_value=Mock(stdout=result)) as send, contextlib.redirect_stderr(
-                        io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
+                with (
+                    self.subTest(result=result, lint=lint_enabled),
+                    patch.object(team, "post_lint", lint),
+                    patch.object(sys, "stdin", io.StringIO("Delegation: update")),
+                    patch.object(subprocess, "run", return_value=Mock(stdout=result)) as send,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                    self.assertRaises(SystemExit) as raised,
+                ):
                     self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "update")
                 self.assertEqual(raised.exception.code, 1)
                 lines = err.getvalue().splitlines()
@@ -772,22 +914,28 @@ class SharedThreadTest(unittest.TestCase):
             ("msg_person", "Please take this on\n" + capture, "person"),
             ("msg_direct", "To: agy\n**codex:**\n" + capture, "agent"),
         ]
-        entries = team.decision_entries({"messages": [
-            {"id": mid, "body": body, "author": {"kind": kind}, "created_at": "2026-01-01"}
-            for mid, body, kind in bodies
-        ]})
+        entries = team.decision_entries(
+            {
+                "messages": [
+                    {"id": mid, "body": body, "author": {"kind": kind}, "created_at": "2026-01-01"}
+                    for mid, body, kind in bodies
+                ]
+            }
+        )
         self.assertEqual([entry.topic.key for entry in entries], ["msg_direct/T1"])
         self.assertEqual([mid for mid, _ in entries.record_warnings], ["msg_hello", "msg_short", "msg_indent"])
         self.assertIn("before", entries.record_warnings[0][1])
 
     def test_installed_plugin_discovers_only_joined_threads_for_this_session(self):
         session = self.ids["claude"]
+
         def discover(sid):
             with patch.object(sys, "argv", ["team", "subscriptions", "--host", "claude", "--session", sid]):
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
                     team.main()
                 return json.loads(output.getvalue())
+
         self.assertEqual(discover(session), [self.thread])
         self.assertEqual(discover(self.ids["codex"]), [])
         self.cli("stop", "--host", "claude", "--session", session)

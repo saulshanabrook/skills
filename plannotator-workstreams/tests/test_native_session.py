@@ -27,22 +27,28 @@ class NativeSessionTest(unittest.TestCase):
         return {"host": host, "session": self.session, "log": str(log)}
 
     def test_codex_uses_the_registered_sessions_header(self):
-        registration = self.log_registration("codex", [
-            {"type": "session_meta", "payload": {"id": self.other, "cwd": "/other"}},
-            {"type": "session_meta", "payload": {"id": self.session, "cwd": str(self.cwd)}},
-            {"type": "turn_context", "payload": {"cwd": "/later"}},
-        ])
+        registration = self.log_registration(
+            "codex",
+            [
+                {"type": "session_meta", "payload": {"id": self.other, "cwd": "/other"}},
+                {"type": "session_meta", "payload": {"id": self.session, "cwd": str(self.cwd)}},
+                {"type": "turn_context", "payload": {"cwd": "/later"}},
+            ],
+        )
         self.assertEqual(launch_directory(registration), self.cwd)
         self.assertIsNone(launch_directory(registration | {"session": str(uuid4())}))
 
     def test_claude_uses_the_first_main_record_with_a_matching_session(self):
-        registration = self.log_registration("claude", [
-            {"sessionId": self.session, "type": "mode"},
-            {"sessionId": self.other, "isSidechain": False, "cwd": "/other"},
-            {"sessionId": self.session, "isSidechain": True, "cwd": "/sidechain"},
-            {"sessionId": self.session, "isSidechain": False, "cwd": str(self.cwd)},
-            {"sessionId": self.session, "isSidechain": False, "cwd": "/later"},
-        ])
+        registration = self.log_registration(
+            "claude",
+            [
+                {"sessionId": self.session, "type": "mode"},
+                {"sessionId": self.other, "isSidechain": False, "cwd": "/other"},
+                {"sessionId": self.session, "isSidechain": True, "cwd": "/sidechain"},
+                {"sessionId": self.session, "isSidechain": False, "cwd": str(self.cwd)},
+                {"sessionId": self.session, "isSidechain": False, "cwd": "/later"},
+            ],
+        )
         self.assertEqual(launch_directory(registration), self.cwd)
 
     def test_transcript_search_stops_at_the_prefix_budget(self):
@@ -64,10 +70,13 @@ class NativeSessionTest(unittest.TestCase):
         with closing(sqlite3.connect(data / "conversation_summaries.db")) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT)")
-            conn.executemany("INSERT INTO conversation_summaries VALUES (?, ?)", [
-                (self.other, json.dumps(["file:///other"])),
-                (self.session, json.dumps([alias.as_uri()])),
-            ])
+            conn.executemany(
+                "INSERT INTO conversation_summaries VALUES (?, ?)",
+                [
+                    (self.other, json.dumps(["file:///other"])),
+                    (self.session, json.dumps([alias.as_uri()])),
+                ],
+            )
             conn.commit()
             self.assertEqual(launch_directory(registration), alias)
             for uris in ([alias.as_uri(), self.cwd.as_uri()], ["file://elsewhere/checkout"]):

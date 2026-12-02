@@ -10,14 +10,17 @@ TABLE_PIN = "2026-11-30"
 LEAVES = ("mechanical", "bounded", "deep", "frontier")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 PRIMARY = {
-    "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"),
-              ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "medium")),
+    "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "medium")),
     "claude": (("haiku", "medium"), ("sonnet", "medium"), ("opus", "high"), ("fable", "high")),
     "agy": ("flash_lite", "flash", "pro", "pro"),
 }
 FALLBACK = {
-    "codex": (("gpt-6.2-sol", "medium"), ("gpt-6.2-astra", "medium"),
-              ("gpt-6.2-astra", "medium"), ("gpt-6.2-sol", "xhigh")),
+    "codex": (
+        ("gpt-6.2-sol", "medium"),
+        ("gpt-6.2-astra", "medium"),
+        ("gpt-6.2-astra", "medium"),
+        ("gpt-6.2-sol", "xhigh"),
+    ),
     "claude": (("sonnet", "medium"), ("opus", "medium"), ("sonnet", "high"), ("opus", "high")),
     "agy": ("flash", "pro", None, None),
 }
@@ -32,7 +35,8 @@ DISPATCH_LINE = re.compile(r" {0,3}(?P<bold>\*\*)?Delegation( skipped)?:(?(bold)
 CHILD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 LEGACY_DISPATCH_FIELD = re.compile(
     rf"(?:^|[ (\t])(?P<key>child|tokens|leaf|route-table)=[ \t]*"
-    rf"`?(?P<value>{CHILD_ID.pattern})`?(?=$|[ \t,;.)])", re.IGNORECASE
+    rf"`?(?P<value>{CHILD_ID.pattern})`?(?=$|[ \t,;.)])",
+    re.IGNORECASE,
 )
 DISPATCH_KEYS = frozenset(("child", "leaf", "model", "effort", "tier", "route-table", "tokens"))
 CLAUDE_ALIASES = {model for model, _ in PRIMARY["claude"]}
@@ -66,8 +70,11 @@ def parse_delegation(line: str) -> Delegation | None:
             fields[key] = field
 
     missing = []
-    for key, pattern in (("child", CHILD_ID), ("route-table", r"[0-9]{4}-[0-9]{2}-[0-9]{2}"),
-                         ("tokens", r"[0-9]{1,15}")):
+    for key, pattern in (
+        ("child", CHILD_ID),
+        ("route-table", r"[0-9]{4}-[0-9]{2}-[0-9]{2}"),
+        ("tokens", r"[0-9]{1,15}"),
+    ):
         if key in fields and not re.fullmatch(pattern, fields[key]):
             malformed = True
     if malformed:
@@ -84,9 +91,11 @@ def parse_delegation(line: str) -> Delegation | None:
         missing.append("settings")
     first_word, field_assignment, _ = reason.strip().partition("=")
     explicit_reason = bool(separator and reason_key.casefold() == "reason" and assignment)
-    if (not explicit_reason
-            or not any(char.isalnum() for char in reason)
-            or (field_assignment and first_word.rstrip().casefold() in DISPATCH_KEYS)):
+    if (
+        not explicit_reason
+        or not any(char.isalnum() for char in reason)
+        or (field_assignment and first_word.rstrip().casefold() in DISPATCH_KEYS)
+    ):
         missing.append("reason")
     if not skipped and not missing:
         return Delegation(False, fields, True)

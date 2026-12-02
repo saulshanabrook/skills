@@ -42,8 +42,7 @@ def observe(thread, now=None, *, inspect_native=False):
     sessions = runtime_and_usage(thread, now, include_native=inspect_native)
     snapshot = health_snapshot(thread, now=now, sessions=sessions)
     activity = snapshot["activity"]
-    visible = {(row["host"], row["sessions"][0]): row for row in activity.get("hosts", ())
-               if len(row["sessions"]) == 1}
+    visible = {(row["host"], row["sessions"][0]): row for row in activity.get("hosts", ()) if len(row["sessions"]) == 1}
     owners = registered_by_session(native_owner(row["host"], row["session"]) for row in sessions)
     latest = {}
     for message in thread["messages"]:
@@ -68,26 +67,48 @@ def observe(thread, now=None, *, inspect_native=False):
                 reason = "native turn unchecked"
             else:
                 reason = next(iter(boundary.get("reasons", ())), "no verified idle boundary")
-        host = {"host": row["host"], "session": row["session"], "presence": row["presence"],
-                "delivery_enabled": row["delivery_enabled"], "idle": state, "state_reason": reason,
-                "last_post": {"at": post[0].isoformat(), "source": post[1]} if post else None}
+        host = {
+            "host": row["host"],
+            "session": row["session"],
+            "presence": row["presence"],
+            "delivery_enabled": row["delivery_enabled"],
+            "idle": state,
+            "state_reason": reason,
+            "last_post": {"at": post[0].isoformat(), "source": post[1]} if post else None,
+        }
         if inspect_native:
-            host["idle_evidence"] = {"source": boundary.get("source"), "completion": boundary.get("completion"),
-                                     "reasons": boundary.get("reasons", [])}
+            host["idle_evidence"] = {
+                "source": boundary.get("source"),
+                "completion": boundary.get("completion"),
+                "reasons": boundary.get("reasons", []),
+            }
         hosts.append(host)
-    findings = [{"type": row["type"], "source": row.get("source"), "host": row.get("host"),
-                 "attempt": row.get("attempt_id")} for row in snapshot["coordination"]]
-    findings.extend({"type": "apply_answer", "source": row["source"], "host": None, "attempt": None}
-                    for row in snapshot["follow_through"] if row["type"] == "apply_answer")
-    result = {"as_of": snapshot["as_of"], "state": activity["state"], "idle": activity.get("idle"),
-              "sessions": hosts, "findings": findings,
-              "native_checked": inspect_native}
+    findings = [
+        {"type": row["type"], "source": row.get("source"), "host": row.get("host"), "attempt": row.get("attempt_id")}
+        for row in snapshot["coordination"]
+    ]
+    findings.extend(
+        {"type": "apply_answer", "source": row["source"], "host": None, "attempt": None}
+        for row in snapshot["follow_through"]
+        if row["type"] == "apply_answer"
+    )
+    result = {
+        "as_of": snapshot["as_of"],
+        "state": activity["state"],
+        "idle": activity.get("idle"),
+        "sessions": hosts,
+        "findings": findings,
+        "native_checked": inspect_native,
+    }
     if inspect_native:
         blocker_fields = ("reason", "source", "question", "handoff", "type", "host", "attempt")
-        result.update(source=activity["source"], basis=activity.get("basis"), blockers=[
-            {key: blocker[key] for key in blocker_fields if key in blocker}
-            for blocker in activity["blockers"]
-        ])
+        result.update(
+            source=activity["source"],
+            basis=activity.get("basis"),
+            blockers=[
+                {key: blocker[key] for key in blocker_fields if key in blocker} for blocker in activity["blockers"]
+            ],
+        )
         result["handoff_coverage"] = snapshot["handoff_coverage"]
     return result
 
@@ -126,17 +147,28 @@ def delegation_records(messages, owners, nodes):
             native = candidates[0] if len(candidates) == 1 else None
             if native:
                 matched.add(native["id"])
-            links.append({
-                "source": post["id"], "owner": root, "skipped": record.skipped,
-                "evidence": "canonical" if record.canonical else "legacy",
-                "explicit_child": child is not None, "child": native["session"] if native else None,
-                "native_id": native["id"] if native else None, "leaf": leaf, "claimed_tokens": claimed,
-                "routing": classify_route(owner.host if owner else None, leaf, native,
-                                          table_pin=explicit.get("route-table")),
-            })
-    return {"records": links, "unmatched_native_children": sorted(
-        node["id"] for group in children.values() for node in group if node["id"] not in matched
-    )}
+            links.append(
+                {
+                    "source": post["id"],
+                    "owner": root,
+                    "skipped": record.skipped,
+                    "evidence": "canonical" if record.canonical else "legacy",
+                    "explicit_child": child is not None,
+                    "child": native["session"] if native else None,
+                    "native_id": native["id"] if native else None,
+                    "leaf": leaf,
+                    "claimed_tokens": claimed,
+                    "routing": classify_route(
+                        owner.host if owner else None, leaf, native, table_pin=explicit.get("route-table")
+                    ),
+                }
+            )
+    return {
+        "records": links,
+        "unmatched_native_children": sorted(
+            node["id"] for group in children.values() for node in group if node["id"] not in matched
+        ),
+    }
 
 
 def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=False, offline=False):
@@ -146,10 +178,15 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
         raise ValueError("Use --topic or message bounds")
     for post in thread["messages"]:
         author, body = post.get("author"), post.get("body")
-        if (not isinstance(author, dict) or not isinstance(author.get("kind"), str)
-                or body is not None and not isinstance(body, str)
-                or not isinstance(post.get("id"), str) or not team.THREAD_ID.fullmatch(post["id"])
-                or stamp(post.get("created_at")) is None):
+        if (
+            not isinstance(author, dict)
+            or not isinstance(author.get("kind"), str)
+            or body is not None
+            and not isinstance(body, str)
+            or not isinstance(post.get("id"), str)
+            or not team.THREAD_ID.fullmatch(post["id"])
+            or stamp(post.get("created_at")) is None
+        ):
             raise ValueError("Invalid Inbox message metadata in journal")
     prefix, selected, lower, upper = inbox_interval(thread, after, until)
     historical = lower is not None or upper is not None or offline
@@ -170,16 +207,26 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
         if len(topics) != 1:
             raise ValueError("Topic is outside this thread")
         entry = topics[0]
-        sources = {entry.message_id, *entry.topic.sources, *entry.topic.revisions,
-                   *(delivery.source["id"] for delivery in entry.deliveries),
-                   *(check.source["id"] for check in entry.checks)}
+        sources = {
+            entry.message_id,
+            *entry.topic.sources,
+            *entry.topic.revisions,
+            *(delivery.source["id"] for delivery in entry.deliveries),
+            *(check.source["id"] for check in entry.checks),
+        }
         selected = [post for post in selected if post["id"] in sources]
 
-    interval = {"after": after, "until": until, "topic": topic,
-                "after_at": lower.isoformat() if lower else None, "until_at": upper.isoformat() if upper else None,
-                "native_attribution": "session evidence; topic selects Inbox records" if topic else
-                "timestamp window; task attribution not assumed",
-                "question_state": "unknown (mutable cards)" if historical else "current"}
+    interval = {
+        "after": after,
+        "until": until,
+        "topic": topic,
+        "after_at": lower.isoformat() if lower else None,
+        "until_at": upper.isoformat() if upper else None,
+        "native_attribution": "session evidence; topic selects Inbox records"
+        if topic
+        else "timestamp window; task attribution not assumed",
+        "question_state": "unknown (mutable cards)" if historical else "current",
+    }
     roots = [node for node in usage["nodes"] if node["parent_id"] is None]
     owners = registered_by_session(native_owner(node["host"], node["session"]) for node in roots)
     delegation = delegation_records(selected, owners, usage["nodes"])
@@ -194,35 +241,75 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
         body = (post.get("body") or "") if agent else ""
         fields, decision, closure, reopening, _ = team.record_headers(body)
         reply = post.get("reply_to")
-        timeline.append({"id": post["id"], "at": post["created_at"],
-                         "author": {"kind": "agent" if agent else "person" if author["kind"] == "person" else "other",
-                                    "host": owner.host if owner else None, "session": owner.session if owner else None},
-                         "to": addresses(body),
-                         "reply_to": reply if isinstance(reply, str) and team.THREAD_ID.fullmatch(reply) else None,
-                         "references": {key: ids for key, ids in fields.items() if isinstance(ids, list)},
-                         "decision": bool(decision), "closure": bool(closure), "reopening": bool(reopening)})
+        timeline.append(
+            {
+                "id": post["id"],
+                "at": post["created_at"],
+                "author": {
+                    "kind": "agent" if agent else "person" if author["kind"] == "person" else "other",
+                    "host": owner.host if owner else None,
+                    "session": owner.session if owner else None,
+                },
+                "to": addresses(body),
+                "reply_to": reply if isinstance(reply, str) and team.THREAD_ID.fullmatch(reply) else None,
+                "references": {key: ids for key, ids in fields.items() if isinstance(ids, list)},
+                "decision": bool(decision),
+                "closure": bool(closure),
+                "reopening": bool(reopening),
+            }
+        )
     selected_ids = {post["id"] for post in selected}
     handoffs = project_handoffs(prefix["messages"], registered_sessions=owners)
     evidence = {
-        "version": 1, "thread_id": thread["thread_id"], "as_of": as_of.isoformat(), "interval": interval,
+        "version": 1,
+        "thread_id": thread["thread_id"],
+        "as_of": as_of.isoformat(),
+        "interval": interval,
         "registrations": [{"host": node["host"], "session": node["session"]} for node in roots],
         "timeline": timeline,
-        "topics": [{"id": entry.topic.key, "process": entry.topic.process, "stage": entry.stage,
-                    "revision": entry.topic.revision or None, "revisions": list(entry.topic.revisions),
-                    "deliveries": [{"source": delivery.source["id"], "attested": delivery.attested,
-                                    "partial": delivery.partial, "reach": delivery.reach or None}
-                                   for delivery in entry.deliveries]} for entry in topics],
-        "handoffs": [{"id": key, "host": value.owner.host, "session": value.owner.session,
-                      "state": value.state, "source": value.obligation_source}
-                     for key, value in sorted(handoffs.items()) if HANDOFF_ID.fullmatch(key)
-                     and (topic is None or value.obligation_source in selected_ids)],
-        "parser_warnings": [{"source": source, "warning": warning} for source, warning in entries.record_warnings
-                            if source in selected_ids],
+        "topics": [
+            {
+                "id": entry.topic.key,
+                "process": entry.topic.process,
+                "stage": entry.stage,
+                "revision": entry.topic.revision or None,
+                "revisions": list(entry.topic.revisions),
+                "deliveries": [
+                    {
+                        "source": delivery.source["id"],
+                        "attested": delivery.attested,
+                        "partial": delivery.partial,
+                        "reach": delivery.reach or None,
+                    }
+                    for delivery in entry.deliveries
+                ],
+            }
+            for entry in topics
+        ],
+        "handoffs": [
+            {
+                "id": key,
+                "host": value.owner.host,
+                "session": value.owner.session,
+                "state": value.state,
+                "source": value.obligation_source,
+            }
+            for key, value in sorted(handoffs.items())
+            if HANDOFF_ID.fullmatch(key) and (topic is None or value.obligation_source in selected_ids)
+        ],
+        "parser_warnings": [
+            {"source": source, "warning": warning}
+            for source, warning in entries.record_warnings
+            if source in selected_ids
+        ],
         "unparsed_captures": [source for source in entries.unparsed_captures if source in selected_ids],
-        "unlinked_questions": [{"source": entry.message_id, "key": entry.question_key}
-                               for entry in entries.unlinked_questions if entry.message_id in selected_ids
-                               and re.fullmatch(r"[qa]-[A-Za-z0-9_-]{1,80}", entry.question_key)],
-        "delegation": delegation, "usage": usage,
+        "unlinked_questions": [
+            {"source": entry.message_id, "key": entry.question_key}
+            for entry in entries.unlinked_questions
+            if entry.message_id in selected_ids and re.fullmatch(r"[qa]-[A-Za-z0-9_-]{1,80}", entry.question_key)
+        ],
+        "delegation": delegation,
+        "usage": usage,
         "observation": None if historical else observe(prefix, as_of),
     }
     # Keep the observation clock in the output. Fingerprint the selected evidence
@@ -252,13 +339,23 @@ def report_markdown(report):
     if "timeline" in report:
         links = report["delegation"]
         matched = sum(item["native_id"] is not None for item in links["records"])
-        lines.extend(("", f"{len(report['timeline'])} Inbox events, {len(report['topics'])} topics, "
-                      f"{len(report['handoffs'])} handoffs, {len(report['parser_warnings'])} parser warnings.",
-                      f"{matched}/{len(links['records'])} exact delegation joins, "
-                      f"{len(links['unmatched_native_children'])} unmatched native children.",
-                      f"Evidence digest `{report['evidence_digest']}`. Use `--json` for citations and coverage."))
-    lines.extend(("", "| Host | Native node | Observed model / effort | Span (s) | Native token counters | Other native metrics |",
-                  "| --- | --- | --- | ---: | --- | --- |"))
+        lines.extend(
+            (
+                "",
+                f"{len(report['timeline'])} Inbox events, {len(report['topics'])} topics, "
+                f"{len(report['handoffs'])} handoffs, {len(report['parser_warnings'])} parser warnings.",
+                f"{matched}/{len(links['records'])} exact delegation joins, "
+                f"{len(links['unmatched_native_children'])} unmatched native children.",
+                f"Evidence digest `{report['evidence_digest']}`. Use `--json` for citations and coverage.",
+            )
+        )
+    lines.extend(
+        (
+            "",
+            "| Host | Native node | Observed model / effort | Span (s) | Native token counters | Other native metrics |",
+            "| --- | --- | --- | ---: | --- | --- |",
+        )
+    )
     for node in usage["nodes"]:
         tokens = node["tokens"]
         counts = ", ".join(f"{key} {value}" for key, value in sorted(tokens.items())) if tokens else "unknown"
@@ -274,8 +371,10 @@ def report_markdown(report):
         elif node["host"] == "agy":
             count = node.get("planner_tool_calls")
             other = f"Planner-emitted tool calls: {count if count is not None else 'unknown'}"
-        lines.append(f"| {node['host']} | `{node['id']}` | {settings} | "
-                     f"{span if span is not None else 'unknown'} | {counts} | {other} |")
+        lines.append(
+            f"| {node['host']} | `{node['id']}` | {settings} | "
+            f"{span if span is not None else 'unknown'} | {counts} | {other} |"
+        )
     if not usage["nodes"]:
         lines.append("| — | No native nodes observed | unknown | unknown | unknown | — |")
     return "\n".join(lines)

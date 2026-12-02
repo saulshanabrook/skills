@@ -17,8 +17,13 @@ NOW = datetime(2026, 11, 30, 16, tzinfo=timezone.utc)
 
 
 def record(mid, hour, body, **extra):
-    return {"id": f"msg_{mid}", "created_at": f"2026-11-30T{hour}:00Z",
-            "author": {"kind": "agent", "host": "codex"}, "body": body, **extra}
+    return {
+        "id": f"msg_{mid}",
+        "created_at": f"2026-11-30T{hour}:00Z",
+        "author": {"kind": "agent", "host": "codex"},
+        "body": body,
+        **extra,
+    }
 
 
 class HealthReplayTest(unittest.TestCase):
@@ -31,15 +36,20 @@ class HealthReplayTest(unittest.TestCase):
         self.root = Path(temp.name)
 
     def test_revised_decision_long_open_topic_and_direct_fix_remain_distinct(self):
-        thread = {"thread_id": THREAD, "messages": [
-            record("longopen", "08:00", "T1: Open task — Need → EXPLORE"),
-            record("change", "10:00", "T1: Change scope — Need → CONSENT"),
-            record("initial", "10:15", "Resolves: msg_change/T1\ndecision: First choice"),
-            record("revised", "10:30", "Resolves: msg_change/T1\nSupersedes: msg_initial\ndecision: Revised choice"),
-            record("fix", "11:00", "T1: Direct repair — Need → FIX"),
-            record("done", "11:10", "Implements: msg_fix/T1\nShipped: Repair"),
-            record("delivery", "11:50", "Implements: msg_revised\nShipped: Revised change"),
-        ]}
+        thread = {
+            "thread_id": THREAD,
+            "messages": [
+                record("longopen", "08:00", "T1: Open task — Need → EXPLORE"),
+                record("change", "10:00", "T1: Change scope — Need → CONSENT"),
+                record("initial", "10:15", "Resolves: msg_change/T1\ndecision: First choice"),
+                record(
+                    "revised", "10:30", "Resolves: msg_change/T1\nSupersedes: msg_initial\ndecision: Revised choice"
+                ),
+                record("fix", "11:00", "T1: Direct repair — Need → FIX"),
+                record("done", "11:10", "Implements: msg_fix/T1\nShipped: Repair"),
+                record("delivery", "11:50", "Implements: msg_revised\nShipped: Revised change"),
+            ],
+        }
         flow = health_snapshot(thread, NOW)["flow"]
         old, revised, fix = flow["topics"]
         self.assertEqual((old["state"], old["open_age_seconds"]), ("Captured", 8 * 3600))
@@ -50,21 +60,36 @@ class HealthReplayTest(unittest.TestCase):
         self.assertEqual(flow["clocks"]["current_decision_to_delivery"], {"samples": 1, "median_seconds": 4800})
 
     def test_shipping_adjustment_needs_remeasurement_despite_review_of_old_head(self):
-        thread = {"thread_id": THREAD, "messages": [
-            record("capture", "10:00", "T1: Policy — Need → CONSENT"),
-            record("choice", "10:30", "Resolves: msg_capture/T1\ndecision: Policy\nWorking if: Fewer missed replies"),
-            record("review", "10:40", "Topic: msg_capture/T1\nReview: code — verified old head",
-                   reply_to="msg_choice"),
-            record("delivered", "11:00", "Implements: msg_choice\nRef: commit old\nShipped: Policy"),
-            record("checked", "12:00", "Topic: msg_choice\nMeasured: adjust — Increase support"),
-            record("adjusted", "13:00", "Implements: msg_choice\nRef: commit new\nShipped: Adjustment"),
-        ]}
+        thread = {
+            "thread_id": THREAD,
+            "messages": [
+                record("capture", "10:00", "T1: Policy — Need → CONSENT"),
+                record(
+                    "choice", "10:30", "Resolves: msg_capture/T1\ndecision: Policy\nWorking if: Fewer missed replies"
+                ),
+                record(
+                    "review", "10:40", "Topic: msg_capture/T1\nReview: code — verified old head", reply_to="msg_choice"
+                ),
+                record("delivered", "11:00", "Implements: msg_choice\nRef: commit old\nShipped: Policy"),
+                record("checked", "12:00", "Topic: msg_choice\nMeasured: adjust — Increase support"),
+                record("adjusted", "13:00", "Implements: msg_choice\nRef: commit new\nShipped: Adjustment"),
+            ],
+        }
         snapshot = health_snapshot(thread, NOW)
-        self.assertIn({"type": "remeasure", "topic": "msg_capture/T1", "source": "msg_checked",
-                       "deliveries": ["msg_adjusted"], "outcome": "adjust"}, snapshot["follow_through"])
+        self.assertIn(
+            {
+                "type": "remeasure",
+                "topic": "msg_capture/T1",
+                "source": "msg_checked",
+                "deliveries": ["msg_adjusted"],
+                "outcome": "adjust",
+            },
+            snapshot["follow_through"],
+        )
         self.assertNotIn("shipped_head_review", snapshot)
         thread["messages"].append(
-            record("rechecked", "14:00", "Topic: msg_choice\nMeasured: working — Replies recovered"))
+            record("rechecked", "14:00", "Topic: msg_choice\nMeasured: working — Replies recovered")
+        )
         self.assertFalse(health_snapshot(thread, NOW)["follow_through"])
 
     def test_open_handoffs_replay_exact_owner_and_latest_obligation_without_writes(self):
@@ -77,11 +102,20 @@ class HealthReplayTest(unittest.TestCase):
             (member / "registration.json").write_text(json.dumps({"host": host, "session": sid, "log": str(log)}))
             (member / "enabled").touch()
             if host == "codex":
-                rows = [{"type": "session_meta", "payload": {"id": codex, "source": "cli"}},
-                        {"type": "event_msg", "payload": {"type": "task_complete"}, "timestamp": "2026-11-30T14:00:00Z"}]
+                rows = [
+                    {"type": "session_meta", "payload": {"id": codex, "source": "cli"}},
+                    {"type": "event_msg", "payload": {"type": "task_complete"}, "timestamp": "2026-11-30T14:00:00Z"},
+                ]
             else:
-                rows = [{"type": "system", "subtype": "turn_duration", "sessionId": sid, "isSidechain": False,
-                         "timestamp": "2026-11-30T14:30:00Z"}]
+                rows = [
+                    {
+                        "type": "system",
+                        "subtype": "turn_duration",
+                        "sessionId": sid,
+                        "isSidechain": False,
+                        "timestamp": "2026-11-30T14:30:00Z",
+                    }
+                ]
             log.write_text("".join(json.dumps(row) + "\n" for row in rows))
         receipts = root / "codex" / codex / "handoffs"
         receipts.mkdir()
@@ -92,40 +126,57 @@ class HealthReplayTest(unittest.TestCase):
             author = {"kind": "agent", "session": sid, "host": "claude" if sid == claude else "codex"}
             return record(mid, when, text, author=author)
 
-        thread = {"thread_id": THREAD, "messages": [
-            post("accept", "13:00", "Handoff: review accept Return the verdict"),
-            post("quote", "13:15", "> Handoff: review deliver\nA quote"),
-            post("peer", "13:16", "Handoff: review deliver\nA peer result", claude),
-            post("restart", "13:17", "Handoff: review deliver\nRestarted", str(UUID(int=3))),
-            post("late", "14:00", "Handoff: late accept Another verdict"),
-            post("done", "13:10", "Handoff: done accept Report"),
-            post("delivered", "13:20", "Handoff: done deliver\nComplete"),
-            post("unknown", "13:30", "Handoff: unknown accept Undated", codex) | {"created_at": None},
-            post("request", "13:01", "Asks: claude (Report findings)"),
-        ]}
+        thread = {
+            "thread_id": THREAD,
+            "messages": [
+                post("accept", "13:00", "Handoff: review accept Return the verdict"),
+                post("quote", "13:15", "> Handoff: review deliver\nA quote"),
+                post("peer", "13:16", "Handoff: review deliver\nA peer result", claude),
+                post("restart", "13:17", "Handoff: review deliver\nRestarted", str(UUID(int=3))),
+                post("late", "14:00", "Handoff: late accept Another verdict"),
+                post("done", "13:10", "Handoff: done accept Report"),
+                post("delivered", "13:20", "Handoff: done deliver\nComplete"),
+                post("unknown", "13:30", "Handoff: unknown accept Undated", codex) | {"created_at": None},
+                post("request", "13:01", "Asks: claude (Report findings)"),
+            ],
+        }
 
         def disk_state():
-            return {path: (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
-                    for path in self.root.rglob("*")}
+            return {
+                path: (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+                for path in self.root.rglob("*")
+            }
 
         with patch("workstream_health.is_session_live", return_value=True) as presence:
             before = disk_state()
             snapshot = health_snapshot(thread, NOW)
             self.assertEqual(disk_state(), before)
-            self.assertEqual(snapshot["handoff_coverage"], {
-                "recorded_acceptances": 4, "open_recorded_acceptances": 3, "comparable_open_acceptances": 2,
-                "observed_stopped_owing": 1,
-            })
-            owed, = snapshot["coordination"]
-            self.assertEqual(owed, {
-                "type": "stopped_owing", "handoff": "review", "source": "msg_accept", "host": "codex",
-                "session": codex, "obligation_at": "2026-11-30T13:00:00+00:00",
-                "completion": {"kind": "task_complete", "at": "2026-11-30T14:00:00+00:00"},
-            })
+            self.assertEqual(
+                snapshot["handoff_coverage"],
+                {
+                    "recorded_acceptances": 4,
+                    "open_recorded_acceptances": 3,
+                    "comparable_open_acceptances": 2,
+                    "observed_stopped_owing": 1,
+                },
+            )
+            (owed,) = snapshot["coordination"]
+            self.assertEqual(
+                owed,
+                {
+                    "type": "stopped_owing",
+                    "handoff": "review",
+                    "source": "msg_accept",
+                    "host": "codex",
+                    "session": codex,
+                    "obligation_at": "2026-11-30T13:00:00+00:00",
+                    "completion": {"kind": "task_complete", "at": "2026-11-30T14:00:00+00:00"},
+                },
+            )
             thread["messages"].append(post("wait", "13:31", "Handoff: review wait Owner signoff"))
             self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
             thread["messages"].append(post("firstreopen", "13:50", "Handoff: review reopen"))
-            reopened, = health_snapshot(thread, NOW)["coordination"]
+            (reopened,) = health_snapshot(thread, NOW)["coordination"]
             self.assertEqual(reopened["source"], "msg_firstreopen")
             thread["messages"].append(post("nextwait", "14:05", "Handoff: review wait Second signoff"))
             thread["messages"].append(post("reopen", "14:10", "Handoff: review reopen"))
@@ -133,7 +184,7 @@ class HealthReplayTest(unittest.TestCase):
             thread["messages"].append(post("transfer", "14:11", f"Handoff: review transfer claude/{claude}"))
             self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
             thread["messages"].append(post("take", "14:12", "Handoff: review take", claude))
-            taken, = health_snapshot(thread, NOW)["coordination"]
+            (taken,) = health_snapshot(thread, NOW)["coordination"]
             self.assertEqual((taken["host"], taken["session"], taken["source"]), ("claude", claude, "msg_take"))
             presence.return_value = False
             self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
@@ -150,8 +201,15 @@ class HealthReplayTest(unittest.TestCase):
         accept = record("accept", "13:00", "Handoff: report accept Post result", author=author)
         question = record("ask", "13:30", "", author=author, questions=[ask])
         thread = {"thread_id": THREAD, "messages": [accept, question]}
-        sessions = [{"host": "codex", "session": session, "presence": "live", "delivery_enabled": True,
-                     "native": {"completion": {"kind": "task_complete", "at": "2026-11-30T14:00:00+00:00"}}}]
+        sessions = [
+            {
+                "host": "codex",
+                "session": session,
+                "presence": "live",
+                "delivery_enabled": True,
+                "native": {"completion": {"kind": "task_complete", "at": "2026-11-30T14:00:00+00:00"}},
+            }
+        ]
         sessions.append(sessions[0] | {"session": str(UUID(int=2))})
         with patch("workstream_health.runtime_and_usage", return_value=sessions):
             for state in ("open", "picked"):
@@ -177,8 +235,11 @@ class HealthReplayTest(unittest.TestCase):
         log = self.root / f"{sid}.jsonl"
         at = "2026-11-30T12:00:00Z"
         header = {"type": "session_meta", "payload": {"id": sid, "source": "cli"}}
-        stop = {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "a", "root_turn_id": "a"},
-                "timestamp": at}
+        stop = {
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "turn_id": "a", "root_turn_id": "a"},
+            "timestamp": at,
+        }
         metadata = {"type": "event_msg", "payload": {"type": "token_count"}, "timestamp": "2026-11-30T15:00:00Z"}
         claude = {"type": "system", "subtype": "turn_duration", "timestamp": at, "sessionId": sid, "isSidechain": False}
 
@@ -200,15 +261,18 @@ class HealthReplayTest(unittest.TestCase):
             ("codex", [header, stop | {"payload": {"type": "task_complete", "root_turn_id": "a", "turn_id": "b"}}]),
             ("codex", [header | {"payload": {"id": foreign, "source": "cli"}}, stop]),
             ("codex", [header | {"payload": {"id": sid, "source": {"subagent": "child"}}}, stop]),
-            ("claude", [claude | {"isSidechain": True}]), ("claude", [claude | {"sessionId": foreign}]),
+            ("claude", [claude | {"isSidechain": True}]),
+            ("claude", [claude | {"sessionId": foreign}]),
             ("claude", [claude, {"type": "assistant", "isSidechain": False, "sessionId": sid}]),
             ("claude", [claude, {"type": "api-request", "sessionId": sid, "querySource": "repl_main_thread"}]),
             ("agy", [{"type": "PLANNER_RESPONSE", "status": "DONE", "timestamp": at}]),
         ]:
             with self.subTest(host=host, rows=rows):
                 self.assertIsNone(observe(host, rows)["completion"])
-        self.assertEqual(observe("claude", [claude, claude | {"type": "assistant", "isSidechain": True}])["completion"],
-                         {"kind": "turn_duration", "at": "2026-11-30T12:00:00+00:00"})
+        self.assertEqual(
+            observe("claude", [claude, claude | {"type": "assistant", "isSidechain": True}])["completion"],
+            {"kind": "turn_duration", "at": "2026-11-30T12:00:00+00:00"},
+        )
 
     def test_claude_turn_duration_with_pending_background_agents_is_not_a_stop(self):
         session, foreign = str(UUID(int=1)), str(UUID(int=2))
@@ -218,11 +282,19 @@ class HealthReplayTest(unittest.TestCase):
         (member / "registration.json").write_text(json.dumps({"host": "claude", "session": session, "log": str(log)}))
         (member / "enabled").touch()
         author = {"kind": "agent", "host": "claude", "session": session}
-        thread = {"thread_id": THREAD, "messages": [
-            record("accept", "22:59", "Handoff: review accept Post verdict", author=author),
-        ]}
-        boundary = {"type": "system", "subtype": "turn_duration", "sessionId": session,
-                    "isSidechain": False, "timestamp": "2026-11-30T22:59:57.412Z"}
+        thread = {
+            "thread_id": THREAD,
+            "messages": [
+                record("accept", "22:59", "Handoff: review accept Post verdict", author=author),
+            ],
+        }
+        boundary = {
+            "type": "system",
+            "subtype": "turn_duration",
+            "sessionId": session,
+            "isSidechain": False,
+            "timestamp": "2026-11-30T22:59:57.412Z",
+        }
         pending = boundary | {"pendingBackgroundAgentCount": 1}
         metadata = boundary | {"subtype": "informational", "timestamp": "2026-11-30T23:07:43.199Z"}
         later = boundary | {"timestamp": "2026-11-30T23:13:36.529Z"}
@@ -239,15 +311,29 @@ class HealthReplayTest(unittest.TestCase):
         self.assertEqual(replay(pending, metadata, boundary | {"timestamp": "2026-11-30T22:59:55Z"}), [])
         # The next idle parent boundary stands on its own. Child/foreign records cannot supersede it.
         for idle in (later, later | {"pendingBackgroundAgentCount": 0}):
-            owed, = replay(pending, metadata, idle, pending | {"isSidechain": True}, pending | {"sessionId": foreign})
+            (owed,) = replay(pending, metadata, idle, pending | {"isSidechain": True}, pending | {"sessionId": foreign})
             self.assertEqual(owed["completion"], {"kind": "turn_duration", "at": "2026-11-30T23:13:36.529000+00:00"})
 
     def test_startup_observations_in_json(self):
-        rows = [{"type": kind, "attempt_id": f"attempt-{host}", "host": host, "elapsed_seconds": 60,
-                 "evidence": {"receipt": f"/{host}.json", "registrations": []}}
-                for host, kind in (("codex", "not_started"), ("claude", "silent_joiner"))]
-        rows.append({"type": "launch_failed", "attempt_id": "attempt-agy", "host": "agy", "elapsed_seconds": 60,
-                     "evidence": {"dispatch_failure": {"returncode": 3}}})
+        rows = [
+            {
+                "type": kind,
+                "attempt_id": f"attempt-{host}",
+                "host": host,
+                "elapsed_seconds": 60,
+                "evidence": {"receipt": f"/{host}.json", "registrations": []},
+            }
+            for host, kind in (("codex", "not_started"), ("claude", "silent_joiner"))
+        ]
+        rows.append(
+            {
+                "type": "launch_failed",
+                "attempt_id": "attempt-agy",
+                "host": "agy",
+                "elapsed_seconds": 60,
+                "evidence": {"dispatch_failure": {"returncode": 3}},
+            }
+        )
         with patch("workstream_health.startup_findings", return_value=rows):
             snapshot = health_snapshot({"thread_id": THREAD, "messages": []}, NOW)
         self.assertEqual(json.loads(json.dumps(snapshot))["coordination"], rows)
@@ -263,20 +349,40 @@ class HealthReplayTest(unittest.TestCase):
             (member / "registration.json").write_text(json.dumps({"host": host, "session": session, "log": str(log)}))
             (member / "enabled").touch()
 
-        claude_assistant = {"type": "assistant", "timestamp": "2026-11-30T15:05:00Z",
-                            "message": {"id": "assistant1", "usage": {"input_tokens": 12, "output_tokens": 7}}}
-        register("claude", 1, [
-            claude_assistant,
-            claude_assistant | {"uuid": "mirrored-local-row"},
-            {"type": "assistant", "isSidechain": True,
-             "message": {"id": "child", "usage": {"output_tokens": 9999}}},
-        ])
-        register("codex", 2, [
-            {"type": "event_msg", "timestamp": "2026-11-30T15:05:00Z",
-             "payload": {"type": "token_count", "info": {"total_token_usage": {"output_tokens": 23}}}},
-            {"type": "token_usage_record", "timestamp": "2026-11-30T15:10:00Z",
-             "payload": {"thread_id": str(UUID(int=2)), "thread_token_usage": {"output_tokens": 37}}},
-        ])
+        claude_assistant = {
+            "type": "assistant",
+            "timestamp": "2026-11-30T15:05:00Z",
+            "message": {"id": "assistant1", "usage": {"input_tokens": 12, "output_tokens": 7}},
+        }
+        register(
+            "claude",
+            1,
+            [
+                claude_assistant,
+                claude_assistant | {"uuid": "mirrored-local-row"},
+                {
+                    "type": "assistant",
+                    "isSidechain": True,
+                    "message": {"id": "child", "usage": {"output_tokens": 9999}},
+                },
+            ],
+        )
+        register(
+            "codex",
+            2,
+            [
+                {
+                    "type": "event_msg",
+                    "timestamp": "2026-11-30T15:05:00Z",
+                    "payload": {"type": "token_count", "info": {"total_token_usage": {"output_tokens": 23}}},
+                },
+                {
+                    "type": "token_usage_record",
+                    "timestamp": "2026-11-30T15:10:00Z",
+                    "payload": {"thread_id": str(UUID(int=2)), "thread_token_usage": {"output_tokens": 37}},
+                },
+            ],
+        )
         register("agy", 3)
         with patch("workstream_health.is_session_live", return_value=True):
             snapshot = health_snapshot({"thread_id": THREAD, "messages": []}, NOW)
@@ -301,13 +407,31 @@ class ActiveIdleTest(unittest.TestCase):
         self.sessions = []
         self.boundary = {"kind": "injected idle witness", "at": "2026-11-30T12:15:00Z"}
         for number, host in enumerate(("agy", "claude", "codex"), 1):
-            self.members[host] = {"cwd": temp.name, "resumed_session": None, "prior_sessions": [], "expects_hello": True}
-            self.sessions.append({"host": host, "session": str(UUID(int=number)), "project": temp.name,
-                                  "presence": "live", "delivery_enabled": True, "delivery_batch_pending": False,
-                                  "project_cursor_bytes_behind": 0, "pending_children": [],
-                                  "native": {"idle_completion": self.boundary}})
-        self.receipt = {"attempt_id": launch.stem, "project": temp.name, "started_at": "2026-11-30T10:00:00Z",
-                        "hosts": self.members}
+            self.members[host] = {
+                "cwd": temp.name,
+                "resumed_session": None,
+                "prior_sessions": [],
+                "expects_hello": True,
+            }
+            self.sessions.append(
+                {
+                    "host": host,
+                    "session": str(UUID(int=number)),
+                    "project": temp.name,
+                    "presence": "live",
+                    "delivery_enabled": True,
+                    "delivery_batch_pending": False,
+                    "project_cursor_bytes_behind": 0,
+                    "pending_children": [],
+                    "native": {"idle_completion": self.boundary},
+                }
+            )
+        self.receipt = {
+            "attempt_id": launch.stem,
+            "project": temp.name,
+            "started_at": "2026-11-30T10:00:00Z",
+            "hosts": self.members,
+        }
         launch.write_text(json.dumps(self.receipt))
         self.codex = {"kind": "agent", "host": "codex", "session": self.sessions[2]["session"]}
         self.topic = record("topic", "12:00", "T1: Display policy — Need → EXPLORE", author=self.codex)
@@ -315,32 +439,46 @@ class ActiveIdleTest(unittest.TestCase):
 
     def snapshot(self):
         thread = {"thread_id": THREAD, "messages": self.messages}
-        with patch("workstream_health.runtime_and_usage", return_value=self.sessions), \
-                patch("workstream_health.startup_findings", return_value=[]):
+        with (
+            patch("workstream_health.runtime_and_usage", return_value=self.sessions),
+            patch("workstream_health.startup_findings", return_value=[]),
+        ):
             return health_snapshot(thread, NOW)
 
     def test_unanimous_idle_after_relevant_input_with_injected_witnesses(self):
         self.messages.append(record("quiet", "12:12", "Topic: msg_topic/T1\nIndependent piece", author=self.codex))
         result = self.snapshot()
         self.assertEqual(result["coordination"], [{"type": "all_idle", "source": "msg_topic"}])
-        self.assertEqual([(row["state"], row["source"]) for row in result["activity"]["hosts"]],
-                         [("idle", "msg_topic"), ("idle", "msg_topic"), ("idle", "msg_quiet")])
-        self.messages.append(record("wakeup", "12:35", "To: agy\nTopic: msg_topic/T1\nReview that piece", author=self.codex))
+        self.assertEqual(
+            [(row["state"], row["source"]) for row in result["activity"]["hosts"]],
+            [("idle", "msg_topic"), ("idle", "msg_topic"), ("idle", "msg_quiet")],
+        )
+        self.messages.append(
+            record("wakeup", "12:35", "To: agy\nTopic: msg_topic/T1\nReview that piece", author=self.codex)
+        )
         self.sessions[2]["native"] = {"idle_completion": self.boundary | {"at": "2026-11-30T12:36:00Z"}}
         result = self.snapshot()
         self.assertEqual(result["coordination"], [])
         agy, claude, codex = result["activity"]["hosts"]
-        self.assertEqual((agy["source"], agy["state"], claude["state"], codex["state"]),
-                         ("msg_wakeup", "unknown", "idle", "idle"))
+        self.assertEqual(
+            (agy["source"], agy["state"], claude["state"], codex["state"]), ("msg_wakeup", "unknown", "idle", "idle")
+        )
         self.assertIn("no idle boundary after input", agy["reasons"])
 
     def test_pending_delivery_child_or_unconfirmed_host_never_shrinks_quorum(self):
         first = self.sessions[0]
-        for replacement in ({"delivery_batch_pending": True}, {"project_cursor_bytes_behind": 7},
-                            {"delivery_batch_pending": None}, {"pending_children": ["designer"]},
-                            {"pending_children": None}, {"presence": "offline"}, {"presence": "unknown"},
-                            {"delivery_enabled": False}, {"native": {"completion": self.boundary}},
-                            {"project": "/different"}):
+        for replacement in (
+            {"delivery_batch_pending": True},
+            {"project_cursor_bytes_behind": 7},
+            {"delivery_batch_pending": None},
+            {"pending_children": ["designer"]},
+            {"pending_children": None},
+            {"presence": "offline"},
+            {"presence": "unknown"},
+            {"delivery_enabled": False},
+            {"native": {"completion": self.boundary}},
+            {"project": "/different"},
+        ):
             with self.subTest(replacement=replacement):
                 self.sessions[0] = first | replacement
                 self.assertEqual(self.snapshot()["activity"]["idle"], "unknown")
@@ -366,10 +504,19 @@ class ActiveIdleTest(unittest.TestCase):
         result = self.snapshot()
         self.assertEqual((result["activity"]["state"], result["activity"]["source"]), ("active", "msg_person"))
         self.assertEqual(result["coordination"], [])
-        self.messages.append(record("ack", "12:10", "I’ll check the shortcut.", author=self.codex, reply_to="msg_person"))
+        self.messages.append(
+            record("ack", "12:10", "I’ll check the shortcut.", author=self.codex, reply_to="msg_person")
+        )
         self.assertEqual(self.snapshot()["activity"]["idle"], "all_idle")
-        self.messages.append(record("ask", "12:11", "Which shortcut?", author=self.codex, questions=[
-            {"key": "q-shortcut", "prompt": "Which shortcut?", "state": "picked"}]))
+        self.messages.append(
+            record(
+                "ask",
+                "12:11",
+                "Which shortcut?",
+                author=self.codex,
+                questions=[{"key": "q-shortcut", "prompt": "Which shortcut?", "state": "picked"}],
+            )
+        )
         self.assertEqual(self.snapshot()["activity"]["state"], "waiting")
         self.assertEqual(self.snapshot()["coordination"], [])
         self.messages[-1]["questions"][0]["state"] = "sent"
@@ -382,20 +529,36 @@ class ActiveIdleTest(unittest.TestCase):
         for body in ("> All finished.", "- All finished.", "    All finished.", "```text\nAll finished.\n```"):
             self.messages = [self.topic, record("example", "12:04", body, author=self.codex)]
             self.assertEqual(self.snapshot()["activity"]["state"], "active")
-        self.messages += [record("decision", "12:04", "Resolves: msg_topic/T1\ndecision: Use a file", author=self.codex),
-                          record("close", "12:05", "Review complete.\n\n**All finished.**", author=self.codex)]
+        self.messages += [
+            record("decision", "12:04", "Resolves: msg_topic/T1\ndecision: Use a file", author=self.codex),
+            record("close", "12:05", "Review complete.\n\n**All finished.**", author=self.codex),
+        ]
         self.assertEqual(self.snapshot()["activity"]["state"], "settled")
-        self.messages.append(record("reopen", "12:06", "Topic: msg_topic/T1\nreopened: assess keyboard usage",
-                                    author=self.codex))
+        self.messages.append(
+            record("reopen", "12:06", "Topic: msg_topic/T1\nreopened: assess keyboard usage", author=self.codex)
+        )
         self.assertEqual(self.snapshot()["activity"]["source"], "msg_reopen")
 
     def test_older_shipment_does_not_settle_a_new_answer_attached_to_the_same_topic(self):
-        self.messages = [record("topic", "12:01", "T1: Fix menu — Need → FIX", author=self.codex),
-                         record("ship", "12:02", "Implements: msg_topic/T1\nShipped: Menu fixed.", author=self.codex),
-                         record("ask", "12:03", "Topic: msg_topic/T1\nImprove the shortcut?", author=self.codex,
-                                questions=[{"key": "q-choice", "state": "sent", "prompt": "Improve the shortcut?",
-                                            "sent_reply_id": "msg_person"}]),
-                         record("person", "12:04", "Yes, please.", author={"kind": "person"}, reply_to="msg_ask")]
+        self.messages = [
+            record("topic", "12:01", "T1: Fix menu — Need → FIX", author=self.codex),
+            record("ship", "12:02", "Implements: msg_topic/T1\nShipped: Menu fixed.", author=self.codex),
+            record(
+                "ask",
+                "12:03",
+                "Topic: msg_topic/T1\nImprove the shortcut?",
+                author=self.codex,
+                questions=[
+                    {
+                        "key": "q-choice",
+                        "state": "sent",
+                        "prompt": "Improve the shortcut?",
+                        "sent_reply_id": "msg_person",
+                    }
+                ],
+            ),
+            record("person", "12:04", "Yes, please.", author={"kind": "person"}, reply_to="msg_ask"),
+        ]
         result = self.snapshot()
         self.assertEqual((result["activity"]["state"], result["activity"]["source"]), ("active", "msg_person"))
         self.assertEqual(result["coordination"], [])
@@ -407,8 +570,9 @@ class ActiveIdleTest(unittest.TestCase):
         result = self.snapshot()
         self.assertEqual((result["activity"]["state"], result["activity"]["source"]), ("active", "msg_new"))
         self.assertEqual(result["coordination"], [])
-        self.messages.append(record("reply", "12:06", "Inspected.", author={"kind": "agent", "host": "claude"},
-                                    reply_to="msg_ask"))
+        self.messages.append(
+            record("reply", "12:06", "Inspected.", author={"kind": "agent", "host": "claude"}, reply_to="msg_ask")
+        )
         self.assertEqual(self.snapshot()["activity"]["idle"], "all_idle")
         self.messages.append(record("ship", "12:07", "Implements: msg_new/T1\nShipped: Fix.", author=self.codex))
         self.assertEqual(self.snapshot()["activity"]["state"], "settled")
@@ -426,12 +590,21 @@ class ActiveIdleTest(unittest.TestCase):
         (member / "cursor.json").write_text(json.dumps({"offset": 0, "inode": journal.stat().st_ino}))
         self.receipt["hosts"] = {"claude": self.members["claude"]}
         self.launch.write_text(json.dumps(self.receipt))
-        boundary = {"type": "system", "subtype": "turn_duration", "sessionId": session,
-                    "timestamp": self.boundary["at"], "isSidechain": False}
-        thread = {"thread_id": THREAD, "messages": [self.topic | {"author": {"kind": "agent", "host": "claude",
-                                                                            "session": session}}]}
-        with patch("workstream_health.is_session_live", return_value=True), \
-                patch("workstream_health.startup_findings", return_value=[]):
+        boundary = {
+            "type": "system",
+            "subtype": "turn_duration",
+            "sessionId": session,
+            "timestamp": self.boundary["at"],
+            "isSidechain": False,
+        }
+        thread = {
+            "thread_id": THREAD,
+            "messages": [self.topic | {"author": {"kind": "agent", "host": "claude", "session": session}}],
+        }
+        with (
+            patch("workstream_health.is_session_live", return_value=True),
+            patch("workstream_health.startup_findings", return_value=[]),
+        ):
             for pending, expected in ((1, "unknown"), (0, "all_idle")):
                 log.write_text(json.dumps(boundary | {"pendingBackgroundAgentCount": pending}) + "\n")
                 self.assertEqual(health_snapshot(thread, NOW)["activity"]["idle"], expected)
@@ -445,8 +618,12 @@ class ActiveIdleTest(unittest.TestCase):
             self.assertEqual(health_snapshot(thread, NOW)["activity"]["idle"], "unknown")
 
     def test_only_unscoped_closeout_can_end_other_work(self):
-        self.messages.extend([record("fix", "12:01", "T1: Fix menu — Need → FIX", author=self.codex),
-                              record("ship", "12:02", "Implements: msg_fix/T1\nShipped: Menu.", author=self.codex)])
+        self.messages.extend(
+            [
+                record("fix", "12:01", "T1: Fix menu — Need → FIX", author=self.codex),
+                record("ship", "12:02", "Implements: msg_fix/T1\nShipped: Menu.", author=self.codex),
+            ]
+        )
         for line in ("All finished for the menu.", "**All finished (menu).**"):
             with self.subTest(line=line):
                 self.messages.append(record("close", "12:03", f"Topic: msg_fix/T1\n{line}", author=self.codex))
@@ -455,35 +632,61 @@ class ActiveIdleTest(unittest.TestCase):
                 self.messages.pop()
         self.messages.pop(0)
         self.messages.append(record("audit", "12:04", "Handoff: audit accept Verify the shipment", author=self.codex))
-        self.messages.append(record("close", "12:05", "Topic: msg_fix/T1\n**All finished** for the menu.", author=self.codex))
+        self.messages.append(
+            record("close", "12:05", "Topic: msg_fix/T1\n**All finished** for the menu.", author=self.codex)
+        )
         self.assertEqual(self.snapshot()["activity"]["source"], "msg_audit")
         self.messages.append(record("done", "12:06", "Handoff: audit deliver\nVerified.", author=self.codex))
         self.assertEqual(self.snapshot()["activity"]["state"], "settled")
 
     def test_new_partial_and_adopted_replacement_after_shipment(self):
-        self.messages.extend([record("choose", "12:01", "Resolves: msg_topic/T1\ndecision: Use a file", author=self.codex),
-                              record("ship", "12:02", "Implements: msg_choose\nShipped: File.", author=self.codex),
-                              record("done", "12:03", "All finished.", author=self.codex)])
+        self.messages.extend(
+            [
+                record("choose", "12:01", "Resolves: msg_topic/T1\ndecision: Use a file", author=self.codex),
+                record("ship", "12:02", "Implements: msg_choose\nShipped: File.", author=self.codex),
+                record("done", "12:03", "All finished.", author=self.codex),
+            ]
+        )
         for link in ("Implements: msg_choose", "Topic: msg_topic/T1"):
             self.messages.append(record("partial", "12:04", f"{link}\nPartial: Prepare the audit.", author=self.codex))
             activity = self.snapshot()["activity"]
             self.assertEqual((activity["state"], activity["source"]), ("active", "msg_partial"))
             self.messages.pop()
-        self.messages.extend([record("reopen", "12:04", "Topic: msg_topic/T1\nreopened: Need controls", author=self.codex),
-                              record("replace", "12:05", "Resolves: msg_topic/T1\nSupersedes: msg_choose\n"
-                                     "decision: Add a keyboard control", author=self.codex)])
+        self.messages.extend(
+            [
+                record("reopen", "12:04", "Topic: msg_topic/T1\nreopened: Need controls", author=self.codex),
+                record(
+                    "replace",
+                    "12:05",
+                    "Resolves: msg_topic/T1\nSupersedes: msg_choose\ndecision: Add a keyboard control",
+                    author=self.codex,
+                ),
+            ]
+        )
         activity = self.snapshot()["activity"]
         self.assertEqual((activity["state"], activity["source"]), ("active", "msg_replace"))
-        self.messages.append(record("shipped", "12:06", "Implements: msg_replace\nShipped: Added controls.", author=self.codex))
+        self.messages.append(
+            record("shipped", "12:06", "Implements: msg_replace\nShipped: Added controls.", author=self.codex)
+        )
         self.assertEqual(self.snapshot()["activity"]["state"], "settled")
 
     def test_bad_question_records_leave_other_cards_and_the_health_report_available(self):
         real = {"key": "q-real", "state": "open", "prompt": "Which option?"}
-        for bad in ({"key": "q-test"}, {"state": "open"}, None, "invalid", {"key": [], "state": "open"},
-                    real | {"kind": []}, real | {"answered_in_reply": []}, real | {"context": 3}):
+        for bad in (
+            {"key": "q-test"},
+            {"state": "open"},
+            None,
+            "invalid",
+            {"key": [], "state": "open"},
+            real | {"kind": []},
+            real | {"answered_in_reply": []},
+            real | {"context": 3},
+        ):
             with self.subTest(card=bad):
-                self.messages = [self.topic, record("ask", "12:05", "Topic: msg_topic/T1", author=self.codex,
-                                                    questions=[real, bad])]
+                self.messages = [
+                    self.topic,
+                    record("ask", "12:05", "Topic: msg_topic/T1", author=self.codex, questions=[real, bad]),
+                ]
                 result = self.snapshot()
                 self.assertEqual(result["activity"]["state"], "waiting")
                 self.assertIsNone(result["activity"].get("idle"))
@@ -492,21 +695,29 @@ class ActiveIdleTest(unittest.TestCase):
         activity = self.snapshot()["activity"]
         self.assertIn({"reason": "malformed native question", "source": "msg_ask"}, activity["blockers"])
         self.assertEqual(activity["idle"], "unknown")
-        for unrecognized in ({"state": "open", "prompt": "Missing key"},
-                             {"key": "q-new", "state": "future", "prompt": "Unknown state"}):
+        for unrecognized in (
+            {"state": "open", "prompt": "Missing key"},
+            {"key": "q-new", "state": "future", "prompt": "Unknown state"},
+        ):
             with self.subTest(card=unrecognized):
                 self.messages[-1]["questions"] = [unrecognized]
                 result = self.snapshot()
-                self.assertIn({"reason": "malformed native question", "source": "msg_ask"},
-                              result["activity"]["blockers"])
+                self.assertIn(
+                    {"reason": "malformed native question", "source": "msg_ask"}, result["activity"]["blockers"]
+                )
                 self.assertEqual(result["activity"]["idle"], "unknown")
                 self.assertFalse(result["coordination"])
 
     def test_all_reported_claude_pending_counts_gate_idle_only(self):
         sid = self.sessions[1]["session"]
         log = self.roster / "test.jsonl"
-        boundary = {"type": "system", "subtype": "turn_duration", "sessionId": sid,
-                    "timestamp": self.boundary["at"], "isSidechain": False}
+        boundary = {
+            "type": "system",
+            "subtype": "turn_duration",
+            "sessionId": sid,
+            "timestamp": self.boundary["at"],
+            "isSidechain": False,
+        }
         for value in (1, -1, None, False, "0", 0.0):
             log.write_text(json.dumps(boundary | {"pendingWorkflowCount": value}) + "\n")
             observation = native_observations(log, "claude", sid)
@@ -525,8 +736,10 @@ class ActiveIdleTest(unittest.TestCase):
         sid = self.codex["session"]
         cases = {
             "agy": [{"type": "PLANNER_RESPONSE", "status": "DONE", "timestamp": self.boundary["at"]}] * 43,
-            "codex": [{"type": "session_meta", "payload": {"id": sid, "source": "cli"}},
-                      {"type": "event_msg", "timestamp": self.boundary["at"], "payload": {"type": "task_complete"}}],
+            "codex": [
+                {"type": "session_meta", "payload": {"id": sid, "source": "cli"}},
+                {"type": "event_msg", "timestamp": self.boundary["at"], "payload": {"type": "task_complete"}},
+            ],
         }
         for host, rows in cases.items():
             log.write_text("".join(json.dumps(row) + "\n" for row in rows))

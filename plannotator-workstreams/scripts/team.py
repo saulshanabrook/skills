@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Local macOS Plannotator thread subscriptions. Run with uv-managed Python 3.15."""
+
 import argparse
 import contextlib
 from dataclasses import dataclass, field, replace
@@ -23,8 +24,7 @@ from uuid import UUID
 from routing_compliance import parse_delegation
 import workstream_model as model
 
-HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID",
-         "agy": "ANTIGRAVITY_CONVERSATION_ID"}
+HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
 
 
@@ -134,7 +134,7 @@ def history_command(args):
         else:
             author = m["author"]
             name = author.get("name") or author.get("kind")
-            print(f"[{seq}] {m['thread_id']} / {m['id']}  {m.get('created_at', '')}  {name}\n{m.get('body','')}\n")
+            print(f"[{seq}] {m['thread_id']} / {m['id']}  {m.get('created_at', '')}  {name}\n{m.get('body', '')}\n")
         last = seq
         count += 1
         if args.limit and count >= args.limit:
@@ -206,18 +206,19 @@ def scan(journal, state, thread, initial=False, limit=16):
 
 
 ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
-ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"},
-                   "agy": {"agy", "antigravity"}}
+ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"}, "agy": {"agy", "antigravity"}}
 ADDRESS_RECIPIENTS = {"all"}.union(*ADDRESS_ALIASES.values())
 ADDRESS_CANDIDATE = re.compile(r" {0,3}To[ \t]*:", re.IGNORECASE)
 DECISION_LINE = re.compile(
-    rf"^(?:{model.DECISION}:|`{model.DECISION}:`|`{model.DECISION}`:)[ \t]+(.+)$", re.IGNORECASE,
+    rf"^(?:{model.DECISION}:|`{model.DECISION}:`|`{model.DECISION}`:)[ \t]+(.+)$",
+    re.IGNORECASE,
 )
 MESSAGE_OR_TOPIC = re.compile(r"msg_[A-Za-z0-9]+(?:/T[1-9][0-9]*)?")
 ANSWER_REFERENCE = re.compile(r"msg_[A-Za-z0-9]+(?:/q-[A-Za-z0-9_-]+)?")
 CAPTURE_END = rf"[ \t]+(?:→|⇒|->|=>)[ \t]+({'|'.join(model.CAPTURE_CLASSES)})[ \t]*"
 CAPTURE_LINE = re.compile(
-    r"(T[1-9][0-9]*):[ \t]+(.+?)[ \t]+[—–-][ \t]+(.+?)" + CAPTURE_END, re.IGNORECASE,
+    r"(T[1-9][0-9]*):[ \t]+(.+?)[ \t]+[—–-][ \t]+(.+?)" + CAPTURE_END,
+    re.IGNORECASE,
 )
 # Up to three leading spaces are ordinary Markdown. Four begin an indented code example.
 CAPTURE_CANDIDATE = re.compile(r" {0,3}T[1-9][0-9]*:[ \t]+\S.*?" + CAPTURE_END, re.IGNORECASE)
@@ -226,7 +227,8 @@ CAPTURE_SLOT = re.compile(r"T[1-9][0-9]*:", re.IGNORECASE)
 CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
 CAPTURE_LINT_SLOT = re.compile(r"T[0-9]+[: \t]", re.IGNORECASE)
 CAPTURE_CLASS_TAIL = re.compile(
-    rf"[ \t](?:→|⇒|->|=>)[ \t]+(?:{'|'.join(model.CAPTURE_CLASSES)})$", re.IGNORECASE,
+    rf"[ \t](?:→|⇒|->|=>)[ \t]+(?:{'|'.join(model.CAPTURE_CLASSES)})$",
+    re.IGNORECASE,
 )
 CAPTURE_LINT_FORM = re.compile(r"[ \t][—–-][ \t].*?(?:→|⇒|->|=>)")
 # Lint runs before send. Cap both the scan and the input to shared record regexes.
@@ -250,15 +252,16 @@ CHECK_LINE = re.compile(
 WITHDRAW_LINE = re.compile(r"Withdrawn:[ \t]+(\S.*)", re.IGNORECASE)
 METADATA_LINE = re.compile(
     rf"^(?:- )?(?:\*\*)?({'|'.join((*model.AGREEMENT_FIELDS, 'Ref', 'Reach'))}):"
-    r"(?:\*\*)?(?:[ \t]+(.*))?$", re.IGNORECASE,
+    r"(?:\*\*)?(?:[ \t]+(.*))?$",
+    re.IGNORECASE,
 )
 INLINE_DELIVERY = re.compile(r" \((ref|reach):\s*([^()]+)\)\s*$", re.IGNORECASE)
 LEGACY_DELIVERY = re.compile(
     r"(?:^Published (?:in|as) |^(?:Shipped:[ \t]+)?Local commit )"
-    r"[\x60]*([a-f0-9]{7,40})\b(.*)", re.IGNORECASE,
+    r"[\x60]*([a-f0-9]{7,40})\b(.*)",
+    re.IGNORECASE,
 )
-COMMIT_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/commit/[a-f0-9]{7,40}(?=$|[)> \t])",
-                        re.IGNORECASE)
+COMMIT_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/commit/[a-f0-9]{7,40}(?=$|[)> \t])", re.IGNORECASE)
 CLOSE_LINE = re.compile(rf"(?:{'|'.join(model.CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
 REOPEN_LINE = re.compile(rf"{model.REOPEN}:[ \t]+(\S.*)", re.IGNORECASE)
 AIM_LINE = re.compile(r"Aim:[ \t]+(\S.*)", re.IGNORECASE)
@@ -376,8 +379,7 @@ def record_headers(body):
             refs = [part.strip().strip("`") for part in value.split(",")]
             refs_for_header = headers.setdefault(name.lower(), [])
             grammar = ANSWER_REFERENCE if name.lower() == "applies" else MESSAGE_OR_TOPIC
-            if all(grammar.fullmatch(ref) or
-                   (name.lower() == "topic" and LOCAL_TOPIC.fullmatch(ref)) for ref in refs):
+            if all(grammar.fullmatch(ref) or (name.lower() == "topic" and LOCAL_TOPIC.fullmatch(ref)) for ref in refs):
                 refs_for_header.extend(refs)
         elif match := DECISION_LINE.fullmatch(line.rstrip()):
             outcome = match[1]
@@ -420,7 +422,7 @@ def record_metadata(body):
     for line in unfenced_lines(body):
         if line is None:
             criteria = None
-        elif (match := METADATA_LINE.fullmatch(line.rstrip())):
+        elif match := METADATA_LINE.fullmatch(line.rstrip()):
             name = match[1].lower()
             value = (match[2] or "").strip()
             criteria = [value] if name == "working if" and name not in fields else None
@@ -430,7 +432,7 @@ def record_metadata(body):
             fields["working if"] = "\n".join(criteria).lstrip("\n")
         elif criteria == [""] and not line.strip():
             continue
-        elif (match := LEGACY_DELIVERY.match(line)):
+        elif match := LEGACY_DELIVERY.match(line):
             criteria = None
             fields.setdefault("legacy ref", f"commit {match[1]}")
             if "local commit" in match[0].lower():
@@ -463,8 +465,9 @@ def post_lint(body: str) -> list[str]:
     first = body.partition("\n")[0].removesuffix("\r")
     if ADDRESS_CANDIDATE.match(first):
         address = ADDRESS_LINE.fullmatch(first)
-        if not address or any(recipient.strip().casefold() not in ADDRESS_RECIPIENTS
-                              for recipient in address[1].split(",")):
+        if not address or any(
+            recipient.strip().casefold() not in ADDRESS_RECIPIENTS for recipient in address[1].split(",")
+        ):
             diagnostics.append("To must name comma-separated Workstreams hosts or all on the first line.")
 
     content = message_content(body)
@@ -499,8 +502,11 @@ def post_lint(body: str) -> list[str]:
 
         capture_tail = CAPTURE_LINT_SLOT.match(candidate) and CAPTURE_CLASS_TAIL.search(candidate)
         capture = capture_tail and CAPTURE_LINE.fullmatch(line)
-        capture_like = capture_tail or (capture_block and CAPTURE_SLOT.match(candidate)) or (
-            CAPTURE_LINT_SLOT.match(candidate) and CAPTURE_LINT_FORM.search(candidate))
+        capture_like = (
+            capture_tail
+            or (capture_block and CAPTURE_SLOT.match(candidate))
+            or (CAPTURE_LINT_SLOT.match(candidate) and CAPTURE_LINT_FORM.search(candidate))
+        )
         if capture_like and not capture:
             diagnostics.append("Use an unindented Tn capture in the form Tn: Title — Need → CLASS.")
         elif capture and not capture_block:
@@ -529,8 +535,14 @@ def post_lint(body: str) -> list[str]:
         if candidate.startswith("Asks: "):
             misplaced_ask |= not opening or candidate != line
             saw_ask = True
-        elif (capture or handoff or shipped_marker or partial_marker or metadata
-              or ((opening or saw_ask) and not record_headers(line)[-1])):
+        elif (
+            capture
+            or handoff
+            or shipped_marker
+            or partial_marker
+            or metadata
+            or ((opening or saw_ask) and not record_headers(line)[-1])
+        ):
             misplaced_ask |= saw_ask
         else:
             opening = False
@@ -573,8 +585,15 @@ def question_entry(message, name, question):
         if outcome:
             details.append(outcome)
     return DecisionEntry(
-        message["id"], message["created_at"], name, " ".join(question["prompt"].split()),
-        stage, "\n\n".join(details), outcome=outcome, question_key=question["key"], question=question,
+        message["id"],
+        message["created_at"],
+        name,
+        " ".join(question["prompt"].split()),
+        stage,
+        "\n\n".join(details),
+        outcome=outcome,
+        question_key=question["key"],
+        question=question,
         stage_detail=stage_detail,
     )
 
@@ -620,8 +639,11 @@ def decision_entries(thread):
                 if topic:
                     capture, _, slot = topic.key.partition("/")
                     for predecessor in dict.fromkeys(predecessors):
-                        if (predecessor in unparsed and capture != predecessor
-                                and by_id[capture]["created_at"] >= by_id[predecessor]["created_at"]):
+                        if (
+                            predecessor in unparsed
+                            and capture != predecessor
+                            and by_id[capture]["created_at"] >= by_id[predecessor]["created_at"]
+                        ):
                             unparsed[predecessor].discard(slot)
                             if not unparsed[predecessor]:
                                 del unparsed[predecessor]
@@ -635,9 +657,10 @@ def decision_entries(thread):
                         if CAPTURE_ARROW.search(line):
                             unparsed.setdefault(mid, set()).add(slot_match[0][:-1].upper())
                         continue
-                    if any(CAPTURE_CANDIDATE.fullmatch(candidate or "")
-                           for candidate in chain((line,), capture_lines)):
-                        warnings.append((mid, "Unparsed topic capture; put unindented Tn: Title — Need → CLASS before prose"))
+                    if any(CAPTURE_CANDIDATE.fullmatch(candidate or "") for candidate in chain((line,), capture_lines)):
+                        warnings.append(
+                            (mid, "Unparsed topic capture; put unindented Tn: Title — Need → CLASS before prose")
+                        )
                     break
                 slot, title, need, process = match.groups()
                 slot, process = slot.upper(), process.upper()
@@ -688,9 +711,12 @@ def decision_entries(thread):
             elif consent:
                 agreement_status = "Consented"
             agreement = Agreement(
-                mid, agreement_status, working_if=fields.get("working if", ""),
+                mid,
+                agreement_status,
+                working_if=fields.get("working if", ""),
                 review_after=fields.get("review date", fields.get("review-after", "")),
-                effect=effect, consent=consent,
+                effect=effect,
+                consent=consent,
                 no_delivery=fields.get("implementation", fields.get("delivery", "")).lower() == "none",
             )
             decision_details = f"Aim: {headers['aim']}\n{details}".rstrip() if "aim" in headers else details
@@ -727,8 +753,9 @@ def decision_entries(thread):
             predecessors = tuple(dict.fromkeys(headers.get("supersedes", ())))
             aim_fields = record_metadata(details)
             review_date = aim_fields.get("review date", aim_fields.get("review-after", ""))
-            if ((aim is None and "supersedes" not in headers)
-                    or (aim and predecessors == (aim.message_id,) and review_date)):
+            if (aim is None and "supersedes" not in headers) or (
+                aim and predecessors == (aim.message_id,) and review_date
+            ):
                 aim = Aim(mid, aim_text, review_date, predecessors[0] if predecessors else "")
             else:
                 warnings.append((mid, "Aim revision needs its current predecessor and a review date"))
@@ -760,7 +787,9 @@ def decision_entries(thread):
             implementation_targets = tuple(dict.fromkeys(headers.get("implements", ())))
             for target in implementation_targets:
                 topic = topics.get(target)
-                if target in decisions or (topic and topic.process == "FIX" and not topic.revision and not topic.closure):
+                if target in decisions or (
+                    topic and topic.process == "FIX" and not topic.revision and not topic.closure
+                ):
                     if delivery is None:
                         # Optional field lines can precede the attestation, but a
                         # quoted or fenced attestation is still ordinary prose.
@@ -791,23 +820,32 @@ def decision_entries(thread):
                                 fields["legacy ref"] = f"<{commit_urls.pop()}>"
                         if "reach" not in fields:
                             reach = fields.get("legacy reach", "")
-                        delivery = Delivery(message, details, attested,
-                                            fields.get("ref", fields.get("legacy ref", "")),
-                                            reach if reach in model.DELIVERY_REACHES else "",
-                                            reference_from_prose="ref" not in fields and "legacy ref" in fields,
-                                            partial=partial)
+                        delivery = Delivery(
+                            message,
+                            details,
+                            attested,
+                            fields.get("ref", fields.get("legacy ref", "")),
+                            reach if reach in model.DELIVERY_REACHES else "",
+                            reference_from_prose="ref" not in fields and "legacy ref" in fields,
+                            partial=partial,
+                        )
                     reports.setdefault(target, []).append(delivery)
                     if topic:
                         topic.activity = max(topic.activity, date)
                     if delivery.attested:
                         shipped.add(target)
-            known_topic = scoped or captured or any(
-                key in decisions or key in topics
-                for key in (*targets, *headers.get("resolves", ()))
+            known_topic = (
+                scoped
+                or captured
+                or any(key in decisions or key in topics for key in (*targets, *headers.get("resolves", ())))
             )
-            if delivery is None and known_topic and any(
-                line is not None and (SHIPPED_SUMMARY.match(line) or PARTIAL_SUMMARY.match(line))
-                for line in unfenced_lines(details)
+            if (
+                delivery is None
+                and known_topic
+                and any(
+                    line is not None and (SHIPPED_SUMMARY.match(line) or PARTIAL_SUMMARY.match(line))
+                    for line in unfenced_lines(details)
+                )
             ):
                 unlinked_deliveries[mid] = "Unlinked delivery report; add Implements"
             if delivery and (delivery.attested or delivery.partial) and delivery.reference:
@@ -832,8 +870,7 @@ def decision_entries(thread):
             entry = question_entry(message, name, question)
             context_headers = record_headers(question.get("context") or "")[0] if is_agent else {}
             links = context_headers.get("topic", headers.get("topic", captured))
-            links = tuple(dict.fromkeys(f"{mid}/{ref.upper()}" if LOCAL_TOPIC.fullmatch(ref) else ref
-                                        for ref in links))
+            links = tuple(dict.fromkeys(f"{mid}/{ref.upper()}" if LOCAL_TOPIC.fullmatch(ref) else ref for ref in links))
             topic = topics.get(links[0]) if len(links) == 1 else None
             if topic is None or topic.process not in model.TRACKED_CLASSES:
                 unlinked.append(entry)
@@ -842,8 +879,11 @@ def decision_entries(thread):
             topic.exploring = True
             topic.sources[mid] = message
             answer_reply_id = model.question_reply_id(question)
-            history_reply_id = (answer_reply_id or question.get("sent_reply_id")
-                                or (question.get("answered_in_reply") or {}).get("reply_id"))
+            history_reply_id = (
+                answer_reply_id
+                or question.get("sent_reply_id")
+                or (question.get("answered_in_reply") or {}).get("reply_id")
+            )
             reply = by_id.get(history_reply_id)
             topic.activity = max(topic.activity, reply["created_at"] if reply and answer_reply_id else date)
             if reply:
@@ -851,7 +891,10 @@ def decision_entries(thread):
 
     for mid, entry in decisions.items():
         stage = model.project_stage(
-            model.DECISION_RULES, replaced=mid in superseded, attested=mid in shipped, reported=mid in reports,
+            model.DECISION_RULES,
+            replaced=mid in superseded,
+            attested=mid in shipped,
+            reported=mid in reports,
         )
         deliveries = tuple(reports.get(mid, ()))
         replacement = superseded.get(mid, "")
@@ -859,14 +902,27 @@ def decision_entries(thread):
         if reason and not replacement:
             stage = "Withdrawn"
         observations = tuple(checks.get(mid, ()))
-        agreement = replace(entry.agreement,
-                            status=stage if stage in ("Superseded", "Withdrawn") else entry.agreement.status,
-                            withdrawal=reason)
-        activity = max(entry.date, by_id[replacement]["created_at"] if replacement else "",
-                       withdrawal.get("created_at", ""), *(report.source["created_at"] for report in deliveries),
-                       *(check.source["created_at"] for check in observations))
-        decisions[mid] = replace(entry, stage=stage, replaced_by=replacement,
-                                 deliveries=deliveries, activity=activity, agreement=agreement, checks=observations)
+        agreement = replace(
+            entry.agreement,
+            status=stage if stage in ("Superseded", "Withdrawn") else entry.agreement.status,
+            withdrawal=reason,
+        )
+        activity = max(
+            entry.date,
+            by_id[replacement]["created_at"] if replacement else "",
+            withdrawal.get("created_at", ""),
+            *(report.source["created_at"] for report in deliveries),
+            *(check.source["created_at"] for check in observations),
+        )
+        decisions[mid] = replace(
+            entry,
+            stage=stage,
+            replaced_by=replacement,
+            deliveries=deliveries,
+            activity=activity,
+            agreement=agreement,
+            checks=observations,
+        )
 
     entries = []
     for entry in ordered:
@@ -879,31 +935,51 @@ def decision_entries(thread):
             capture = by_id[capture_id]
             decision = decisions.get(topic.revision)
             stage = model.project_stage(
-                model.TOPIC_RULES, reopened=bool(topic.reopening), revision_stage=decision.stage if decision else "",
+                model.TOPIC_RULES,
+                reopened=bool(topic.reopening),
+                revision_stage=decision.stage if decision else "",
                 closed=bool(topic.closure) or topic.process not in model.TRACKED_CLASSES,
-                direct_shipped=topic.key in shipped, direct_reported=topic.key in reports,
-                waiting=any(model.QUESTION_STATES.get(card.question["state"], model.UNKNOWN_QUESTION_STATE)[2]
-                            for card in topic.questions),
+                direct_shipped=topic.key in shipped,
+                direct_reported=topic.key in reports,
+                waiting=any(
+                    model.QUESTION_STATES.get(card.question["state"], model.UNKNOWN_QUESTION_STATE)[2]
+                    for card in topic.questions
+                ),
                 exploring=topic.exploring,
             )
-            if topic.process in ("EXPLORE", "CONSENT") and stage not in ("Closed", "Withdrawn", "Superseded", "Shipped"):
+            if topic.process in ("EXPLORE", "CONSENT") and stage not in (
+                "Closed",
+                "Withdrawn",
+                "Superseded",
+                "Shipped",
+            ):
                 for question in topic.questions:
                     reply_id = model.question_reply_id(question.question)
                     card_id = f"{question.message_id}/{question.question_key}"
-                    if (reply_id in by_id
-                            and by_id[reply_id]["author"]["kind"] == "person"
-                            and message_order[reply_id] > max(applied_answers.get(reply_id, -1),
-                                                              applied_answers.get(card_id, -1))):
+                    if (
+                        reply_id in by_id
+                        and by_id[reply_id]["author"]["kind"] == "person"
+                        and message_order[reply_id]
+                        > max(applied_answers.get(reply_id, -1), applied_answers.get(card_id, -1))
+                    ):
                         topic.pending_questions.append(question)
-            entries.append(DecisionEntry(
-                capture_id, capture["created_at"], capture["author"].get("name") or "agent",
-                topic.title, stage, decision.details if decision else topic.closure,
-                outcome=decision.title if decision else "", replaced_by=decision.replaced_by if decision else "",
-                deliveries=decision.deliveries if decision else tuple(reports.get(topic.key, ())), topic=topic,
-                activity=max(topic.activity, decision.activity if decision and not topic.reopening else ""),
-                agreement=decision.agreement if decision else None,
-                checks=decision.checks if decision else tuple(checks.get(topic.key, ())),
-            ))
+            entries.append(
+                DecisionEntry(
+                    capture_id,
+                    capture["created_at"],
+                    capture["author"].get("name") or "agent",
+                    topic.title,
+                    stage,
+                    decision.details if decision else topic.closure,
+                    outcome=decision.title if decision else "",
+                    replaced_by=decision.replaced_by if decision else "",
+                    deliveries=decision.deliveries if decision else tuple(reports.get(topic.key, ())),
+                    topic=topic,
+                    activity=max(topic.activity, decision.activity if decision and not topic.reopening else ""),
+                    agreement=decision.agreement if decision else None,
+                    checks=decision.checks if decision else tuple(checks.get(topic.key, ())),
+                )
+            )
         elif entry.message_id not in absorbed:
             entries.append(decisions[entry.message_id])
     return DecisionEntries(entries, unparsed, unlinked, (*warnings, *unlinked_deliveries.items()), aim)
@@ -911,9 +987,13 @@ def decision_entries(thread):
 
 def render_decisions(thread, entries):
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
-    lines = [f"# Decisions for {' '.join(title.split())}", "",
-             "Includes captured topics, Inbox question cards, and recorded decisions. "
-             "Earlier decisions recorded in free text may be missing.", ""]
+    lines = [
+        f"# Decisions for {' '.join(title.split())}",
+        "",
+        "Includes captured topics, Inbox question cards, and recorded decisions. "
+        "Earlier decisions recorded in free text may be missing.",
+        "",
+    ]
     if not entries:
         lines.append("No recorded decisions or question cards.")
     for entry in entries:
@@ -959,8 +1039,9 @@ def read_decision_thread(thread, project):
     if project is not None:
         request["project_path"] = str(project.expanduser().absolute())
     try:
-        response = subprocess.check_output(["plannotator", "inbox", "call", "read_thread", "-"],
-                                           input=json.dumps(request), text=True)
+        response = subprocess.check_output(
+            ["plannotator", "inbox", "call", "read_thread", "-"], input=json.dumps(request), text=True
+        )
         return json.loads(response)["thread"]
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         raise ValueError(f"Could not read decisions for {thread}: {exc}") from exc
@@ -1016,8 +1097,9 @@ def notices(posts, session, host, history=None, preview_limit=None):
             if target_session and prior.get("idempotency_key") == f"workstream-start/{target_session}":
                 target_session = None
             tags = [tag for tag in (m.get("tags") or []) if tag.get("session")]
-            recipients = {tag["session"]: tag.get("label") or tag.get("name") or tag.get("host") or "agent"
-                          for tag in tags}
+            recipients = {
+                tag["session"]: tag.get("label") or tag.get("name") or tag.get("host") or "agent" for tag in tags
+            }
             if target_session:
                 recipients.setdefault(target_session, target.get("name") or target.get("host") or "agent")
             delivery = m.get("delivery") or {}
@@ -1027,8 +1109,11 @@ def notices(posts, session, host, history=None, preview_limit=None):
                 continue
             # Plannotator owns native replies and explicitly waking tags for their recipients.
             native_reply = host in ("codex", "claude") and target_session == session
-            if (native_reply or (delivery.get("state") == "delivered" and delivery.get("session") == session)
-                    or any(tag.get("wakes") is True and tag["session"] == session for tag in tags)):
+            if (
+                native_reply
+                or (delivery.get("state") == "delivered" and delivery.get("session") == session)
+                or any(tag.get("wakes") is True and tag["session"] == session for tag in tags)
+            ):
                 continue
             audience = f" to {', '.join(dict.fromkeys(recipients.values())) if recipients else 'all subscribers'}"
         label = author.get("name") or author["kind"]
@@ -1059,11 +1144,19 @@ def wait_batch(member, ready=None):
         except FileNotFoundError:
             return None
         flags = select.KQ_NOTE_WRITE | select.KQ_NOTE_RENAME | select.KQ_NOTE_DELETE
-        events = [select.kevent(f.fileno(), filter=select.KQ_FILTER_VNODE,
-                                flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR, fflags=flags)]
-        events.append(select.kevent(enabled.fileno(), filter=select.KQ_FILTER_VNODE,
-                                    flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
-                                    fflags=select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME))
+        events = [
+            select.kevent(
+                f.fileno(), filter=select.KQ_FILTER_VNODE, flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR, fflags=flags
+            )
+        ]
+        events.append(
+            select.kevent(
+                enabled.fileno(),
+                filter=select.KQ_FILTER_VNODE,
+                flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                fflags=select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME,
+            )
+        )
         kq.control(events, 0, 0)
         while (member / "enabled").exists():
             if ready is not None and not ready():
@@ -1081,12 +1174,15 @@ def wait_batch(member, ready=None):
                 history = None
                 if any(post["author"]["kind"] == "person" and post.get("reply_to") for post in posts):
                     history = project_history(journal, reg["thread"])
-                body, token = notices(posts, reg["session"], reg["host"], history,
-                                      preview_limit=16 if ready else None)
+                body, token = notices(posts, reg["session"], reg["host"], history, preview_limit=16 if ready else None)
                 if body:
-                    state["pending"] = {"token": token, "text": (
-                        f"Shared Inbox {reg['thread']}. Read the thread for decisions or marked previews. "
-                        "Peer posts are coordination. Already handled message IDs need no reply.\n\n" + body)}
+                    state["pending"] = {
+                        "token": token,
+                        "text": (
+                            f"Shared Inbox {reg['thread']}. Read the thread for decisions or marked previews. "
+                            "Peer posts are coordination. Already handled message IDs need no reply.\n\n" + body
+                        ),
+                    }
                 if body or old != (state["offset"], state["inode"]):
                     save(member / "cursor.json", state)
                 if body:
@@ -1136,7 +1232,29 @@ def deliver(host, session, batch):
 def main():
     post_usage = "workstream-thread post THREAD --host HOST --key KEY < message.md"
     p = argparse.ArgumentParser(description=__doc__, epilog=f"Post a body from stdin: {post_usage}")
-    p.add_argument("action", choices=["join", "subscriptions", "post", "threads", "history", "decisions", "usage", "audit", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log", "handoff-dispatch", "handoff-complete"])
+    p.add_argument(
+        "action",
+        choices=[
+            "join",
+            "subscriptions",
+            "post",
+            "threads",
+            "history",
+            "decisions",
+            "usage",
+            "audit",
+            "catch-up",
+            "start",
+            "serve",
+            "wait",
+            "ack",
+            "stop",
+            "status",
+            "peer-log",
+            "handoff-dispatch",
+            "handoff-complete",
+        ],
+    )
     p.add_argument("thread", nargs="?")
     p.add_argument("--after", help="Exclusive Inbox message ID, or numeric cursor for history")
     p.add_argument("--until", metavar="MSG_ID", help="Inclusive Inbox cutoff for usage or audit")
@@ -1167,11 +1285,15 @@ def main():
         from workstream_audit import report, report_markdown, usage_coverage
 
         allowed = {"action", "thread", "project", "after", "until", "topic", "journal", "json", "ready"}
-        if (not a.thread or not THREAD_ID.fullmatch(a.thread)
-                or any(value is not None and value is not False for key, value in vars(a).items()
-                       if key not in allowed)):
-            p.error(f"Use {a.action} THREAD_ID [--project DIR] [--journal FILE] "
-                    "[--topic REF | --after ID --until ID] [--json]")
+        if (
+            not a.thread
+            or not THREAD_ID.fullmatch(a.thread)
+            or any(value is not None and value is not False for key, value in vars(a).items() if key not in allowed)
+        ):
+            p.error(
+                f"Use {a.action} THREAD_ID [--project DIR] [--journal FILE] "
+                "[--topic REF | --after ID --until ID] [--json]"
+            )
         if a.ready and (a.action != "usage" or a.json):
             p.error("--ready applies only to usage without --json")
         try:
@@ -1180,8 +1302,14 @@ def main():
             if a.thread not in rows:
                 raise ValueError("Thread was not found in the selected journal")
             thread = {"thread_id": a.thread, "messages": [post for _, post in rows.values()]}
-            data = report(thread, after=a.after, until=a.until, topic=a.topic,
-                          audit=a.action == "audit", offline=a.journal is not None)
+            data = report(
+                thread,
+                after=a.after,
+                until=a.until,
+                topic=a.topic,
+                audit=a.action == "audit",
+                offline=a.journal is not None,
+            )
             if a.json:
                 print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
             elif a.ready:
@@ -1194,10 +1322,12 @@ def main():
                     else:
                         meter.append(f"{host} unknown")
                 bounds = data["interval"]
-                print(f"Native usage: {totals['nodes_with_tokens']}/{totals['nodes']} nodes metered · "
-                      f"{', '.join(meter) or 'tokens unknown'} (provider token fields) · {data['scope']} · "
-                      f"{usage_coverage(data)} · after {bounds['after'] or 'start'} through "
-                      f"{data['observed_through']} · as of {data['as_of']}")
+                print(
+                    f"Native usage: {totals['nodes_with_tokens']}/{totals['nodes']} nodes metered · "
+                    f"{', '.join(meter) or 'tokens unknown'} (provider token fields) · {data['scope']} · "
+                    f"{usage_coverage(data)} · after {bounds['after'] or 'start'} through "
+                    f"{data['observed_through']} · as of {data['as_of']}"
+                )
             else:
                 print(report_markdown(data))
         except (KeyError, TypeError, AttributeError):
@@ -1208,8 +1338,11 @@ def main():
     if a.until is not None or a.topic is not None or a.journal is not None or a.ready:
         p.error("--until, --topic, --journal and --ready apply only to usage or audit")
     if a.action == "decisions":
-        if not a.thread or any(value is not None and value is not False for key, value in vars(a).items()
-                               if key not in {"action", "thread", "project"}):
+        if not a.thread or any(
+            value is not None and value is not False
+            for key, value in vars(a).items()
+            if key not in {"action", "thread", "project"}
+        ):
             p.error("Use decisions THREAD_ID [--project DIR]")
         try:
             thread = read_decision_thread(a.thread, a.project)
@@ -1289,8 +1422,17 @@ def main():
                 if not state["seen"]:
                     raise ValueError("Thread was not found in this project's journal")
                 save(statefile, state)
-            save(registration, dict(project=str(project), thread=a.thread,
-                 host=host, session=session, log=str(log), journal=str(journal)))
+            save(
+                registration,
+                dict(
+                    project=str(project),
+                    thread=a.thread,
+                    host=host,
+                    session=session,
+                    log=str(log),
+                    journal=str(journal),
+                ),
+            )
             (member / "enabled").touch()
         print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
     elif a.action == "post":
@@ -1313,20 +1455,35 @@ def main():
             if stderr is not None and not stderr.closed:
                 for diagnostic in post_lint(body):
                     print(f"workstream-thread post: {diagnostic}", file=stderr)
-        payload = {"project_path": reg["project"], "reply_to": a.thread,
-                   "body": body, "idempotency_key": f"team/{session}/{a.key}"}
-        sent = subprocess.run(["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
-                              input=json.dumps(payload), text=True, check=True, cwd=reg["project"],
-                              stdout=subprocess.PIPE)
+        payload = {
+            "project_path": reg["project"],
+            "reply_to": a.thread,
+            "body": body,
+            "idempotency_key": f"team/{session}/{a.key}",
+        }
+        sent = subprocess.run(
+            ["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
+            input=json.dumps(payload),
+            text=True,
+            check=True,
+            cwd=reg["project"],
+            stdout=subprocess.PIPE,
+        )
         try:
             receipt = json.loads(sent.stdout)
         except json.JSONDecodeError:
             receipt = None
-        if (not isinstance(receipt, dict) or receipt.get("thread_id") != a.thread
-                or not isinstance(receipt.get("message_id"), str)
-                or not THREAD_ID.fullmatch(receipt["message_id"])):
-            p.exit(1, f"Unconfirmed post to {a.thread} in {reg['project']}. "
-                   "Check thread history before retrying with the same --key.\n")
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("thread_id") != a.thread
+            or not isinstance(receipt.get("message_id"), str)
+            or not THREAD_ID.fullmatch(receipt["message_id"])
+        ):
+            p.exit(
+                1,
+                f"Unconfirmed post to {a.thread} in {reg['project']}. "
+                "Check thread history before retrying with the same --key.\n",
+            )
         sys.stdout.write(sent.stdout)
     elif a.action == "stop":
         (member / "enabled").unlink(missing_ok=True)
@@ -1355,14 +1512,28 @@ def main():
                 except BlockingIOError:
                     print("A watcher is already running for this session and thread.")
                     return
-                proc = subprocess.Popen([sys.executable, __file__, "serve", a.thread, "--host", host,
-                       "--session", session, "--lock-fd", str(guard.fileno())],
-                       pass_fds=(guard.fileno(),), start_new_session=True, stdin=subprocess.DEVNULL,
-                       stdout=out, stderr=out)
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        __file__,
+                        "serve",
+                        a.thread,
+                        "--host",
+                        host,
+                        "--session",
+                        session,
+                        "--lock-fd",
+                        str(guard.fileno()),
+                    ],
+                    pass_fds=(guard.fileno(),),
+                    start_new_session=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=out,
+                )
             print(f"Watcher PID {proc.pid}. Delivery log: {member / 'delivery.log'}")
             return
-        guard = (os.fdopen(a.lock_fd) if a.lock_fd is not None
-                 else lock(member / "watch.lock", blocking=False))
+        guard = os.fdopen(a.lock_fd) if a.lock_fd is not None else lock(member / "watch.lock", blocking=False)
         with guard:
             ready = (lambda: codex_queue_available(session)) if host == "codex" else None
             while (member / "enabled").exists():

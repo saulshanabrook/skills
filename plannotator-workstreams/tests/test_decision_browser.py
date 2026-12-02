@@ -12,7 +12,11 @@ from decision_browser import AimScreen, DecisionBrowser, DiscussionSource, Index
 
 def read_detail(index):
     return (
-        f"Decision {index}", "Recorded", "Agent", "cyan", f"Decision body {index}",
+        f"Decision {index}",
+        "Recorded",
+        "Agent",
+        "cyan",
+        f"Decision body {index}",
         [("Reviewer · 10:11 · First source", f"Source {index}", f"msg_source{index}")],
         "Source msg_test",
     )
@@ -80,8 +84,7 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             opened.append((thread, project))
             return lambda: snapshot(["Recorded choice"])
 
-        app = DecisionBrowser("Workstreams", None, load_workstreams=lambda: list(streams),
-                              thread_loader=thread_loader)
+        app = DecisionBrowser("Workstreams", None, load_workstreams=lambda: list(streams), thread_loader=thread_loader)
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
             hub = app.screen
@@ -203,7 +206,6 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("ctrl+c")
                 self.assertEqual(pbcopy.call_args.kwargs["input"], "Decision")
 
-
     async def test_live_refresh_preserves_index_and_open_reader(self):
         first = ("msg_first", "")
         question = ("msg_question", "q-key")
@@ -222,11 +224,15 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
 
             def detail(index):
                 return (
-                    "First decision", "Shipped" if updated else "Decided", "Agent", "cyan",
+                    "First decision",
+                    "Shipped" if updated else "Decided",
+                    "Agent",
+                    "cyan",
                     "\n\n".join([body] * 35),
                     [("Reviewer · Discussion", "Discussion source content", "msg_source")],
                     "Source msg_first",
                 )
+
             return "Workstream", dict(rows), detail, None, "", "Updated  Decision  Impl  Measure"
 
         async def refresh(app, pilot):

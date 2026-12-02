@@ -37,11 +37,14 @@ def _latest_attempts(roster, now):
         except (OSError, TypeError, KeyError, ValueError):
             continue
         for host, expected in attempt["hosts"].items():
-            if (host in team.HOSTS and isinstance(expected, dict)
-                    and type(expected.get("expects_hello")) is bool
-                    and isinstance(expected.get("cwd"), str)
-                    and isinstance(expected.get("prior_sessions"), list)
-                    and (host not in latest or started >= latest[host][0])):
+            if (
+                host in team.HOSTS
+                and isinstance(expected, dict)
+                and type(expected.get("expects_hello")) is bool
+                and isinstance(expected.get("cwd"), str)
+                and isinstance(expected.get("prior_sessions"), list)
+                and (host not in latest or started >= latest[host][0])
+            ):
                 latest[host] = started, path, attempt, expected
     return latest
 
@@ -71,9 +74,13 @@ def startup_findings(thread, now):
                     registration = json.load(stream)
                     # A join atomically replaces this file. Use the inode we read.
                     registered_at = datetime.fromtimestamp(os.fstat(stream.fileno()).st_mtime, timezone.utc)
-                if (started <= registered_at <= now and registration["thread"] == thread_id
-                        and registration["host"] == host and registration["session"] == session
-                        and registration["project"] == attempt["project"]):
+                if (
+                    started <= registered_at <= now
+                    and registration["thread"] == thread_id
+                    and registration["host"] == host
+                    and registration["session"] == session
+                    and registration["project"] == attempt["project"]
+                ):
                     registrations[session] = path
             except (OSError, TypeError, KeyError, ValueError):
                 continue
@@ -81,30 +88,47 @@ def startup_findings(thread, now):
             author = message.get("author") or {}
             author_host = author.get("host")
             owner = native_owner(host if author_host is None else author_host, author.get("session"))
-            if (author.get("kind") != "agent" or owner is None or owner.host != host
-                    or owner.session not in registrations):
+            if (
+                author.get("kind") != "agent"
+                or owner is None
+                or owner.host != host
+                or owner.session not in registrations
+            ):
                 continue
-            if author_host is None and any((roster / other / owner.session / "registration.json").is_file()
-                                           for other in team.HOSTS if other != host):
+            if author_host is None and any(
+                (roster / other / owner.session / "registration.json").is_file()
+                for other in team.HOSTS
+                if other != host
+            ):
                 continue
             posted = _timestamp(message.get("created_at"))
             body = message.get("body")
-            if (posted is not None and started <= posted <= now and isinstance(body, str)
-                    and team.message_content(body, host_label=HELLO_LABEL).strip() == HELLO):
+            if (
+                posted is not None
+                and started <= posted <= now
+                and isinstance(body, str)
+                and team.message_content(body, host_label=HELLO_LABEL).strip() == HELLO
+            ):
                 break
         else:
             kind = "silent_joiner" if registrations else "not_started"
-            evidence = {"receipt": str(receipt), "registrations": [
-                {"session": session, "path": str(path)} for session, path in registrations.items()
-            ]}
+            evidence = {
+                "receipt": str(receipt),
+                "registrations": [{"session": session, "path": str(path)} for session, path in registrations.items()],
+            }
             if failure:
                 kind = "launch_failed"
                 evidence["dispatch_failure"] = failure
-            findings.append({
-                "type": kind,
-                "host": host, "attempt_id": receipt.stem, "started_at": started.isoformat(),
-                "cwd": expected["cwd"], "resumed_session": resumed,
-                "elapsed_seconds": int((now - started).total_seconds()),
-                "evidence": evidence,
-            })
+            findings.append(
+                {
+                    "type": kind,
+                    "host": host,
+                    "attempt_id": receipt.stem,
+                    "started_at": started.isoformat(),
+                    "cwd": expected["cwd"],
+                    "resumed_session": resumed,
+                    "elapsed_seconds": int((now - started).total_seconds()),
+                    "evidence": evidence,
+                }
+            )
     return findings

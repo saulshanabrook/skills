@@ -18,12 +18,17 @@ class HandoffTest(unittest.TestCase):
         self.claude = Owner("claude", str(uuid4()))
 
     def message(self, owner, text):
-        return {"body": text, "created_at": "2026-11-30T00:00:00Z",
-                "author": {"kind": "agent", "host": owner.host, "session": owner.session}}
+        return {
+            "body": text,
+            "created_at": "2026-11-30T00:00:00Z",
+            "author": {"kind": "agent", "host": owner.host, "session": owner.session},
+        }
 
     def test_only_named_owner_delivery_closes(self):
         posts = [
-            self.message(self.codex, "To: claude\n**codex:** Topic: msg_topic/T1\nHandoff: review accept Report the review"),
+            self.message(
+                self.codex, "To: claude\n**codex:** Topic: msg_topic/T1\nHandoff: review accept Report the review"
+            ),
             self.message(self.claude, "Handoff: review deliver\nUnrelated opinion"),
             self.message(self.codex, "Something else shipped"),
             self.message(self.codex, "> Handoff: review deliver\nA quote"),
@@ -71,18 +76,39 @@ class HandoffTest(unittest.TestCase):
             journal = Path(root) / "messages.jsonl"
             team.save(member / "registration.json", {"journal": str(journal)})
             with journal.open("w") as stream:
-                print(json.dumps({"kind": "message", "seq": 1, "record": {
-                    "id": thread, "thread_id": thread,
-                }}), file=stream)
+                print(
+                    json.dumps(
+                        {
+                            "kind": "message",
+                            "seq": 1,
+                            "record": {
+                                "id": thread,
+                                "thread_id": thread,
+                            },
+                        }
+                    ),
+                    file=stream,
+                )
             delegated_receipt(member, "complete", "review", "child")
             self.assertEqual(session_handoffs(thread, self.codex), {})
             delegated_receipt(member, "dispatch", "review", "child", "Post result")
             self.assertEqual(session_handoffs(thread, self.codex)["review"].state, "open")
             with journal.open("a") as stream:
                 delivery = self.message(self.codex, "Handoff: review deliver\nA real result")
-                print(json.dumps({"kind": "message", "seq": 2, "record": {
-                    "id": "msg_result", "thread_id": thread, **delivery,
-                }}), file=stream)
+                print(
+                    json.dumps(
+                        {
+                            "kind": "message",
+                            "seq": 2,
+                            "record": {
+                                "id": "msg_result",
+                                "thread_id": thread,
+                                **delivery,
+                            },
+                        }
+                    ),
+                    file=stream,
+                )
             self.assertEqual(session_handoffs(thread, self.codex)["review"].state, "delivered")
 
 
@@ -91,7 +117,11 @@ class NativeStopTest(unittest.TestCase):
         from handoff_hook import evaluate_stop
 
         for host in team.HOSTS:
-            with self.subTest(host=host), tempfile.TemporaryDirectory() as root, patch.dict(os.environ, XDG_STATE_HOME=root):
+            with (
+                self.subTest(host=host),
+                tempfile.TemporaryDirectory() as root,
+                patch.dict(os.environ, XDG_STATE_HOME=root),
+            ):
                 thread = "msg_testing"
                 session = str(uuid4())
                 member = team.roster_dir(thread) / host / session
@@ -100,16 +130,20 @@ class NativeStopTest(unittest.TestCase):
                 enabled.touch()
                 journal = Path(root) / "messages.jsonl"
                 team.save(member / "registration.json", {"journal": str(journal)})
-                journal.write_text(json.dumps({
-                    "kind": "message", "seq": 1, "record": {"thread_id": thread, "id": thread}
-                }) + "\n")
+                journal.write_text(
+                    json.dumps({"kind": "message", "seq": 1, "record": {"thread_id": thread, "id": thread}}) + "\n"
+                )
                 seq = 1
 
                 def post(body, owner=session, author_host=host):
                     nonlocal seq
                     seq += 1
-                    record = {"thread_id": thread, "id": f"msg_{seq}", "body": body,
-                              "author": {"kind": "agent", "host": author_host, "session": owner}}
+                    record = {
+                        "thread_id": thread,
+                        "id": f"msg_{seq}",
+                        "body": body,
+                        "author": {"kind": "agent", "host": author_host, "session": owner},
+                    }
                     with journal.open("a") as stream:
                         print(json.dumps({"kind": "message", "seq": seq, "record": record}), file=stream)
 
@@ -139,8 +173,7 @@ class NativeStopTest(unittest.TestCase):
                 post("Handoff: review reopen")
                 self.assertEqual(evaluate_stop(host, event)["decision"], decision)
                 # The Inbox shell transport can omit the agy host for a native session ID.
-                post("Handoff: review deliver\nTest evidence and verdict",
-                     author_host=None if host == "agy" else host)
+                post("Handoff: review deliver\nTest evidence and verdict", author_host=None if host == "agy" else host)
                 self.assertEqual(evaluate_stop(host, event), {})
                 journal.unlink()
                 self.assertEqual(evaluate_stop(host, event), {})

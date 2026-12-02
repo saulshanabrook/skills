@@ -13,8 +13,13 @@ from native_idle import agy_idle, codex_idle, codex_top_level, file_version, log
 from startup_health import startup_findings
 import team
 from session_live import is_session_live
-from workstream_model import (COMPLETED_STAGES, OPERATIONAL_CARDS, QUESTION_STATES, UNKNOWN_QUESTION_STATE,
-                              question_reply_id)
+from workstream_model import (
+    COMPLETED_STAGES,
+    OPERATIONAL_CARDS,
+    QUESTION_STATES,
+    UNKNOWN_QUESTION_STATE,
+    question_reply_id,
+)
 
 
 # A refresh reads a bounded tail rather than replaying arbitrary-size native logs.
@@ -23,7 +28,13 @@ ASK = re.compile(r"(claude(?: code)?|codex|agy|antigravity)\s*\(([^()]+)\)", re.
 CLOSEOUT = re.compile(r"(?:all finished|\*\*all finished\*\*)([.!]?| for \S.*| \([^()]+\)[.!]?)", re.I)
 HOST_NAMES = {"claude-code": "claude", "claude code": "claude", "antigravity": "agy"}
 TOKEN_FIELDS = {
-    "codex": ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens"),
+    "codex": (
+        "input_tokens",
+        "cached_input_tokens",
+        "cache_write_input_tokens",
+        "output_tokens",
+        "reasoning_output_tokens",
+    ),
     "claude": ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"),
     "agy": ("input_tokens", "cache_read_tokens", "output_tokens"),
 }
@@ -38,7 +49,9 @@ def interval(start, end):
 def flow_and_outcomes(thread, entries, now):
     dates = {message["id"]: stamp(message.get("created_at")) for message in thread["messages"]}
     order = {mid: position for position, mid in enumerate(dates)}
-    clocks = {key: [] for key in ("capture_to_first_decision", "current_decision_to_delivery", "delivery_to_measurement")}
+    clocks = {
+        key: [] for key in ("capture_to_first_decision", "current_decision_to_delivery", "delivery_to_measurement")
+    }
     topics = []
     follow_through = []
     for entry in entries:
@@ -53,11 +66,17 @@ def flow_and_outcomes(thread, entries, now):
             topic_clock = interval(capture, dates.get(topic.revisions[0])) if topic.revisions else None
             if topic_clock is not None:
                 clocks["capture_to_first_decision"].append(topic_clock)
-            topics.append({
-                "id": key, "state": entry.stage, "class": topic.process, "current_decision": revision,
-                "revisions": len(topic.revisions), "open_age_seconds": interval(capture, now) if is_open else None,
-                "direct_fix": topic.process == "FIX" and revision is None,
-            })
+            topics.append(
+                {
+                    "id": key,
+                    "state": entry.stage,
+                    "class": topic.process,
+                    "current_decision": revision,
+                    "revisions": len(topic.revisions),
+                    "open_age_seconds": interval(capture, now) if is_open else None,
+                    "direct_fix": topic.process == "FIX" and revision is None,
+                }
+            )
 
         delivered = [report for report in entry.deliveries if report.attested]
         delivery = delivered[0] if delivered else None
@@ -71,30 +90,56 @@ def flow_and_outcomes(thread, entries, now):
             clocks["delivery_to_measurement"].append(measured_clock)
 
         if topic:
-            follow_through.extend({"type": "apply_answer", "source": question_reply_id(card.question), "topic": key}
-                                  for card in topic.pending_questions)
+            follow_through.extend(
+                {"type": "apply_answer", "source": question_reply_id(card.question), "topic": key}
+                for card in topic.pending_questions
+            )
         if check and check.outcome in ("adjust", "reopen") and entry.stage not in ("Closed", "Superseded", "Withdrawn"):
-            delivery_after_check = [report.source["id"] for report in delivered
-                                    if order[report.source["id"]] > order[check.source["id"]]]
-            follow_through.append({"type": "remeasure" if delivery_after_check else "outcome_needs_follow_through",
-                                   "topic": key, "source": check.source["id"], "deliveries": delivery_after_check,
-                                   "outcome": check.outcome})
+            delivery_after_check = [
+                report.source["id"] for report in delivered if order[report.source["id"]] > order[check.source["id"]]
+            ]
+            follow_through.append(
+                {
+                    "type": "remeasure" if delivery_after_check else "outcome_needs_follow_through",
+                    "topic": key,
+                    "source": check.source["id"],
+                    "deliveries": delivery_after_check,
+                    "outcome": check.outcome,
+                }
+            )
         if entry.agreement and entry.stage not in ("Closed", "Superseded", "Withdrawn"):
             term = entry.agreement.review_after
             try:
                 due = date.fromisoformat(term) if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", term) else None
             except ValueError:
                 due = None
-            if term and (due is None or (due <= now.date() and
-                          (not check or not dates.get(check.source["id"]) or dates[check.source["id"]].date() < due))):
-                follow_through.append({"type": "review_due" if due else "review_term_manual", "topic": key,
-                                       "source": revision, "term": term})
-    follow_through.extend({"type": "unlinked_delivery", "source": message_id}
-                          for message_id, warning in entries.record_warnings if warning.startswith("Unlinked delivery"))
+            if term and (
+                due is None
+                or (
+                    due <= now.date()
+                    and (not check or not dates.get(check.source["id"]) or dates[check.source["id"]].date() < due)
+                )
+            ):
+                follow_through.append(
+                    {
+                        "type": "review_due" if due else "review_term_manual",
+                        "topic": key,
+                        "source": revision,
+                        "term": term,
+                    }
+                )
+    follow_through.extend(
+        {"type": "unlinked_delivery", "source": message_id}
+        for message_id, warning in entries.record_warnings
+        if warning.startswith("Unlinked delivery")
+    )
     flow = {
-        "topics": topics, "counts": dict(Counter(topic["state"] for topic in topics)),
-        "clocks": {key: {"samples": len(values), "median_seconds": median(values) if values else None}
-                   for key, values in clocks.items()},
+        "topics": topics,
+        "counts": dict(Counter(topic["state"] for topic in topics)),
+        "clocks": {
+            key: {"samples": len(values), "median_seconds": median(values) if values else None}
+            for key, values in clocks.items()
+        },
     }
     return flow, follow_through
 
@@ -117,9 +162,15 @@ def asks_without_reply(messages):
                 value = line.removeprefix("Asks: ")
                 matches = list(ASK.finditer(value))
                 if not ASK.sub("", value).strip(" ,\t"):
-                    asks.extend({"type": "ask_without_direct_reply", "source": message["id"],
-                                 "host": HOST_NAMES.get(match[1].lower(), match[1].lower()),
-                                 "request": match[2].strip()} for match in matches)
+                    asks.extend(
+                        {
+                            "type": "ask_without_direct_reply",
+                            "source": message["id"],
+                            "host": HOST_NAMES.get(match[1].lower(), match[1].lower()),
+                            "request": match[2].strip(),
+                        }
+                        for match in matches
+                    )
                 break
     return [ask for ask in asks if (ask["source"], ask["host"]) not in replies]
 
@@ -137,8 +188,16 @@ def codex_turn_event(kind, payload, session):
         event = payload.get("type")
         if event in ("task_complete", "task_started"):
             return event
-        if event in ("turn_aborted", "user_message", "agent_message", "agent_reasoning",
-                     "item_started", "item_completed", "exec_command_begin", "exec_command_end"):
+        if event in (
+            "turn_aborted",
+            "user_message",
+            "agent_message",
+            "agent_reasoning",
+            "item_started",
+            "item_completed",
+            "exec_command_begin",
+            "exec_command_end",
+        ):
             return "work"
     return None
 
@@ -183,8 +242,7 @@ def native_observations(path, host, session, now=None):
             if kind == "event_msg" and event == "token_count":
                 info = payload.get("info") or {}
                 totals = info.get("total_token_usage") if isinstance(info, dict) else None
-            elif (kind == "token_usage_record" and isinstance(payload, dict)
-                  and payload.get("thread_id") == session):
+            elif kind == "token_usage_record" and isinstance(payload, dict) and payload.get("thread_id") == session:
                 totals = payload.get("thread_token_usage")
             if isinstance(totals, dict):
                 usage["cumulative"] = totals
@@ -196,8 +254,11 @@ def native_observations(path, host, session, now=None):
                     # Claude emits this boundary even while its background agents are pending.
                     # An absent count is the native no-pending form. Only a known idle
                     # boundary can establish a completion for the handoff comparison.
-                    pending_counts_clear = all(type(value) is int and value == 0 for key, value in row.items()
-                                               if key.startswith("pending") and key.endswith("Count"))
+                    pending_counts_clear = all(
+                        type(value) is int and value == 0
+                        for key, value in row.items()
+                        if key.startswith("pending") and key.endswith("Count")
+                    )
                     if not pending_counts_clear and when and (last_pending is None or when > last_pending):
                         last_pending = when
                     pending = row.get("pendingBackgroundAgentCount", 0)
@@ -230,8 +291,11 @@ def native_observations(path, host, session, now=None):
         elif end_kind:
             # Pair kind and time from the same record; later metadata cannot date a stop.
             ended = stamp(row.get("timestamp"))
-            completion = ({"kind": end_kind, "at": ended.isoformat()}
-                          if ended and (last_work is None or ended >= last_work) else None)
+            completion = (
+                {"kind": end_kind, "at": ended.isoformat()}
+                if ended and (last_work is None or ended >= last_work)
+                else None
+            )
 
     counts = {}
     for sample in usage.values():
@@ -257,7 +321,9 @@ def native_observations(path, host, session, now=None):
             idle = None
     return {
         "latest_record": latest.isoformat() if latest else None,
-        "last_activity": activity, "completion": completion, "log_tail_only": tail_only,
+        "last_activity": activity,
+        "completion": completion,
+        "log_tail_only": tail_only,
         "idle_completion": idle,
         "token_scope": ("native session" if complete else "observed tail") if counts else None,
         "tokens": counts or None,
@@ -271,9 +337,13 @@ def runtime_and_usage(thread, now=None, *, include_native=True):
         try:
             registration = json.loads(path.read_text())
             host, session = registration["host"], registration["session"]
-            if (host not in team.HOSTS or host != path.parent.parent.name or session != path.parent.name or
-                    registration.get("thread", thread["thread_id"]) != thread["thread_id"] or
-                    native_owner(host, session) is None):
+            if (
+                host not in team.HOSTS
+                or host != path.parent.parent.name
+                or session != path.parent.name
+                or registration.get("thread", thread["thread_id"]) != thread["thread_id"]
+                or native_owner(host, session) is None
+            ):
                 continue
         except (OSError, ValueError, TypeError, KeyError):
             continue
@@ -311,12 +381,19 @@ def runtime_and_usage(thread, now=None, *, include_native=True):
             except (OSError, TypeError, ValueError, KeyError):
                 pending_children = None
                 break
-        sessions.append({
-            "host": host, "session": session, "presence": presence, "project": registration.get("project"),
-            "pending_children": pending_children,
-            "delivery_enabled": (path.parent / "enabled").is_file(), "native": observations,
-            "project_cursor_bytes_behind": cursor_bytes, "delivery_batch_pending": batch_pending,
-        })
+        sessions.append(
+            {
+                "host": host,
+                "session": session,
+                "presence": presence,
+                "project": registration.get("project"),
+                "pending_children": pending_children,
+                "delivery_enabled": (path.parent / "enabled").is_file(),
+                "native": observations,
+                "project_cursor_bytes_behind": cursor_bytes,
+                "delivery_batch_pending": batch_pending,
+            }
+        )
     return sessions
 
 
@@ -326,8 +403,9 @@ def topic_refs(message, question=None):
         context = team.record_headers(question.get("context") or "")[0]
         if "topic" in context:
             headers = context
-    return {f"{message['id']}/{ref.upper()}" if team.LOCAL_TOPIC.fullmatch(ref) else ref
-            for ref in headers.get("topic", ())}
+    return {
+        f"{message['id']}/{ref.upper()}" if team.LOCAL_TOPIC.fullmatch(ref) else ref for ref in headers.get("topic", ())
+    }
 
 
 def handoff_findings(messages, registered, owners, handoffs, now):
@@ -337,8 +415,11 @@ def handoff_findings(messages, registered, owners, handoffs, now):
     questions = defaultdict(list)
     for message in messages:
         for question in message.get("questions") or ():
-            if (question.get("kind") in OPERATIONAL_CARDS or question["key"].startswith("a-") or
-                    not QUESTION_STATES.get(question["state"], UNKNOWN_QUESTION_STATE)[2]):
+            if (
+                question.get("kind") in OPERATIONAL_CARDS
+                or question["key"].startswith("a-")
+                or not QUESTION_STATES.get(question["state"], UNKNOWN_QUESTION_STATE)[2]
+            ):
                 continue
             owner = message_owner(message, owners)
             if owner in registered:
@@ -362,16 +443,30 @@ def handoff_findings(messages, registered, owners, handoffs, now):
         if start < end:
             scope = topic_refs(source) or topic_refs(by_id[handoff.acceptance_source])
             origins = (handoff.obligation_source, handoff.acceptance_source)
-            if any(not scope.isdisjoint(topics) if scope and topics else
-                   mid in origins or reply in origins or positions[mid] >= positions[source["id"]]
-                   for mid, reply, topics in questions[handoff.owner]):
+            if any(
+                not scope.isdisjoint(topics)
+                if scope and topics
+                else mid in origins or reply in origins or positions[mid] >= positions[source["id"]]
+                for mid, reply, topics in questions[handoff.owner]
+            ):
                 continue
-            findings.append({"type": "stopped_owing", "handoff": key,
-                             "host": handoff.owner.host, "session": handoff.owner.session,
-                             "source": handoff.obligation_source, "obligation_at": start.isoformat(),
-                             "completion": completion})
-    return findings, {"recorded_acceptances": len(handoffs), "open_recorded_acceptances": open_count,
-                      "comparable_open_acceptances": comparable, "observed_stopped_owing": len(findings)}
+            findings.append(
+                {
+                    "type": "stopped_owing",
+                    "handoff": key,
+                    "host": handoff.owner.host,
+                    "session": handoff.owner.session,
+                    "source": handoff.obligation_source,
+                    "obligation_at": start.isoformat(),
+                    "completion": completion,
+                }
+            )
+    return findings, {
+        "recorded_acceptances": len(handoffs),
+        "open_recorded_acceptances": open_count,
+        "comparable_open_acceptances": comparable,
+        "observed_stopped_owing": len(findings),
+    }
 
 
 def workstream_activity(messages, entries, handoffs, owners, asks):
@@ -409,8 +504,11 @@ def workstream_activity(messages, entries, handoffs, owners, asks):
                             scoped_closeouts[mid] = set(headers.get("topic", ())) | set(headers.get("implements", ()))
                         break
         for card in post.get("questions") or ():
-            if (card.get("kind") not in OPERATIONAL_CARDS and not card["key"].startswith("a-")
-                    and QUESTION_STATES.get(card["state"], UNKNOWN_QUESTION_STATE)[2]):
+            if (
+                card.get("kind") not in OPERATIONAL_CARDS
+                and not card["key"].startswith("a-")
+                and QUESTION_STATES.get(card["state"], UNKNOWN_QUESTION_STATE)[2]
+            ):
                 blockers.append({"reason": "waiting for person", "source": mid, "question": card["key"]})
 
     partial_topics = defaultdict(list)
@@ -439,25 +537,36 @@ def workstream_activity(messages, entries, handoffs, owners, asks):
             if latest in partials:
                 active[latest] = topic.key
                 continue
-        if entry.stage in COMPLETED_STAGES or (entry.agreement and entry.agreement.no_delivery
-                                                and entry.stage != "Reopened"):
+        if entry.stage in COMPLETED_STAGES or (
+            entry.agreement and entry.agreement.no_delivery and entry.stage != "Reopened"
+        ):
             if entry.stage == "Shipped":
                 witnesses = shipped
             elif topic.closure:
-                witnesses = [mid for mid in topic.sources
-                             if team.record_headers(messages[positions[mid]].get("body") or "")[2] == topic.closure]
+                witnesses = [
+                    mid
+                    for mid in topic.sources
+                    if team.record_headers(messages[positions[mid]].get("body") or "")[2] == topic.closure
+                ]
             else:
                 witnesses = [topic.revision or entry.message_id]
             finish = max(witnesses, key=positions.__getitem__, default=entry.message_id)
-            scoped = [mid for mid, refs in scoped_closeouts.items()
-                      if positions[mid] >= positions[finish] and (topic.key in refs or topic.revision in refs)]
+            scoped = [
+                mid
+                for mid, refs in scoped_closeouts.items()
+                if positions[mid] >= positions[finish] and (topic.key in refs or topic.revision in refs)
+            ]
             settled.extend([finish, *scoped])
             if scoped and topic.revision:
                 # A scoped closeout can cover a person reply explicitly cited by the shipped
                 # decision and addressed to this topic's earlier post. A citation alone is background.
                 decision = messages[positions[topic.revision]]
-                cited = {ref.strip() for line in team.unfenced_lines(decision.get("body") or "")
-                         if line and line.startswith("Sources: ") for ref in line.removeprefix("Sources: ").split(",")}
+                cited = {
+                    ref.strip()
+                    for line in team.unfenced_lines(decision.get("body") or "")
+                    if line and line.startswith("Sources: ")
+                    for ref in line.removeprefix("Sources: ").split(",")
+                }
                 for mid in people & cited:
                     parent = topic.sources.get(messages[positions[mid]].get("reply_to"))
                     if positions[mid] < positions[topic.revision] and parent and topic_refs(parent) == {topic.key}:
@@ -474,7 +583,9 @@ def workstream_activity(messages, entries, handoffs, owners, asks):
         if partials:
             activation = max([activation, *partials], key=positions.__getitem__)
         if topic.reopening:
-            reopened = [mid for mid in topic.sources if team.record_headers(messages[positions[mid]].get("body") or "")[3]]
+            reopened = [
+                mid for mid in topic.sources if team.record_headers(messages[positions[mid]].get("body") or "")[3]
+            ]
             activation = max([activation, *reopened], key=positions.__getitem__)
         active[activation] = topic.key
 
@@ -482,11 +593,17 @@ def workstream_activity(messages, entries, handoffs, owners, asks):
     obligations = {}
     for key, handoff in handoffs.items():
         if handoff.state == "waiting":
-            wait = next((post["id"] for post in reversed(messages)
-                         if post.get("created_at") == handoff.waited_since and message_owner(post, owners) == handoff.owner),
-                        handoff.obligation_source)
-            blockers.append({"reason": "named handoff wait", "source": wait,
-                             "handoff": key, "dependency": handoff.dependency})
+            wait = next(
+                (
+                    post["id"]
+                    for post in reversed(messages)
+                    if post.get("created_at") == handoff.waited_since and message_owner(post, owners) == handoff.owner
+                ),
+                handoff.obligation_source,
+            )
+            blockers.append(
+                {"reason": "named handoff wait", "source": wait, "handoff": key, "dependency": handoff.dependency}
+            )
         elif handoff.state == "open":
             obligations[handoff.obligation_source] = f"handoff {key}"
     active = {mid: reason for mid, reason in active.items() if positions[mid] > done}
@@ -502,8 +619,11 @@ def workstream_activity(messages, entries, handoffs, owners, asks):
         return {"state": "settled" if source else "unknown", "source": source, "blockers": blockers}
     source = max(active, key=positions.__getitem__)
     state = "waiting" if blockers else "active"
-    blockers.extend({"reason": "person steering without a linked response", "source": mid}
-                    for mid in people if mid in active and mid not in handled)
+    blockers.extend(
+        {"reason": "person steering without a linked response", "source": mid}
+        for mid in people
+        if mid in active and mid not in handled
+    )
     blockers.extend(ask for ask in asks if positions[ask["source"]] >= positions[source])
     return {"state": state, "source": source, "basis": active[source], "blockers": blockers}
 
@@ -521,9 +641,12 @@ def launch_members(roster, now):
             if started > now:
                 continue
             for host, member in attempt["hosts"].items():
-                if (host not in team.HOSTS or not isinstance(attempt["project"], str)
-                        or not isinstance(member.get("prior_sessions"), list)
-                        or type(member.get("expects_hello")) is not bool):
+                if (
+                    host not in team.HOSTS
+                    or not isinstance(attempt["project"], str)
+                    or not isinstance(member.get("prior_sessions"), list)
+                    or type(member.get("expects_hello")) is not bool
+                ):
                     raise ValueError("Invalid launch member")
                 if host not in expected or started >= expected[host][0]:
                     expected[host] = started, attempt, member
@@ -560,12 +683,17 @@ def idle_coverage(thread, activity, sessions, handoffs, now):
     for host in sorted(members.keys() | expected.keys()):
         inputs = [messages[start]]
         assigned = {h.obligation_source for h in handoffs.values() if h.state == "open" and h.owner.host == host}
-        for post in messages[start + 1:]:
+        for post in messages[start + 1 :]:
             address = team.ADDRESS_LINE.match(post.get("body") or "")
             routed = address and (team.ADDRESS_ALIASES[host] | {"all"}).intersection(
-                name.strip().casefold() for name in address[1].split(","))
-            if (routed or post["id"] in assigned or post["author"]["kind"] == "person"
-                    or post["author"].get("session") in members[host]):
+                name.strip().casefold() for name in address[1].split(",")
+            )
+            if (
+                routed
+                or post["id"] in assigned
+                or post["author"]["kind"] == "person"
+                or post["author"].get("session") in members[host]
+            ):
                 inputs.append(post)
         # Undated input makes a later stop unverifiable, even if subsequent posts have dates.
         source = max(reversed(inputs), key=lambda post: stamp(post.get("created_at")) or undated)
@@ -577,13 +705,16 @@ def idle_coverage(thread, activity, sessions, handoffs, now):
         elif len(group) != 1 or len(members[host]) != 1 or group[0]["session"] not in owners:
             reasons.append("ambiguous registration")
         else:
-            row, = group
+            (row,) = group
             if host in expected:
                 _, attempt, member = expected[host]
                 sid = row["session"]
                 intended = member.get("resumed_session")
-                if (row.get("project") != attempt["project"] or attempt.get("dispatch_failure")
-                        or (intended != sid if intended else sid in member["prior_sessions"])):
+                if (
+                    row.get("project") != attempt["project"]
+                    or attempt.get("dispatch_failure")
+                    or (intended != sid if intended else sid in member["prior_sessions"])
+                ):
                     reasons.append("launch registration unconfirmed")
             if row["presence"] != "live":
                 reasons.append(row["presence"])
@@ -608,9 +739,13 @@ def idle_coverage(thread, activity, sessions, handoffs, now):
             result["state"] = "idle"
         hosts.append(result)
     known = known and members.keys() <= expected.keys()
-    return {"roster_known": known, "hosts": hosts,
-            "idle": "all_idle" if known and hosts and not activity["blockers"]
-                    and all(host["state"] == "idle" for host in hosts) else "unknown"}
+    return {
+        "roster_known": known,
+        "hosts": hosts,
+        "idle": "all_idle"
+        if known and hosts and not activity["blockers"] and all(host["state"] == "idle" for host in hosts)
+        else "unknown",
+    }
 
 
 def health_question_records(thread):
@@ -638,8 +773,10 @@ def health_question_records(thread):
                     # Validate the same optional answer fields the decision projection consumes.
                     team.question_entry(post, "", card)
                     reply = (card.get("answered_in_reply") or {}).get("reply_id")
-                    if any(value is not None and not isinstance(value, str)
-                           for value in (card.get("context"), card.get("sent_reply_id"), reply)):
+                    if any(
+                        value is not None and not isinstance(value, str)
+                        for value in (card.get("context"), card.get("sent_reply_id"), reply)
+                    ):
                         raise ValueError("Invalid question reference")
                 except (AttributeError, KeyError, TypeError, ValueError):
                     unknown.append(post["id"])
@@ -667,14 +804,23 @@ def health_snapshot(thread, now=None, *, sessions=None):
     startup = startup_findings(thread, now)
     findings = startup + stopped
     if activity["state"] == "active":
-        activity["blockers"].extend({"reason": row["type"], "host": row["host"], "attempt": row["attempt_id"]}
-                                    for row in startup)
+        activity["blockers"].extend(
+            {"reason": row["type"], "host": row["host"], "attempt": row["attempt_id"]} for row in startup
+        )
         activity.update(idle_coverage(thread, activity, sessions, handoffs, now))
         if activity["idle"] == "all_idle":
             findings.append({"type": "all_idle", "source": activity["source"]})
-    return {"version": 1, "thread_id": thread["thread_id"], "as_of": now.isoformat(),
-            "flow": flow, "follow_through": governance, "sessions": sessions,
-            "coordination": findings, "activity": activity, "handoff_coverage": coverage}
+    return {
+        "version": 1,
+        "thread_id": thread["thread_id"],
+        "as_of": now.isoformat(),
+        "flow": flow,
+        "follow_through": governance,
+        "sessions": sessions,
+        "coordination": findings,
+        "activity": activity,
+        "handoff_coverage": coverage,
+    }
 
 
 def age(seconds):

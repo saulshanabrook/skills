@@ -29,7 +29,7 @@ from workstream_health import COMPLETED_STAGES, age, health_question_records
 from startup_health import HELLO
 
 
-ITERM = '''
+ITERM = """
 on run launchArgs
     tell application id "com.googlecode.iterm2"
         activate
@@ -54,7 +54,7 @@ on run launchArgs
         return id of agentWindow
     end tell
 end run
-'''
+"""
 
 
 def host_options(entries):
@@ -71,7 +71,8 @@ def primary_git_worktree(directory):
     try:
         output = subprocess.check_output(
             ["git", "-C", str(directory), "worktree", "list", "--porcelain", "-z"],
-            stderr=subprocess.DEVNULL, text=True,
+            stderr=subprocess.DEVNULL,
+            text=True,
         )
     except (OSError, subprocess.CalledProcessError):
         return None
@@ -88,13 +89,15 @@ def inbox_thread_name_key(name):
 
 def resolve_thread(thread, project_path, *, registered=False, use_primary_worktree=False, allow_create=False):
     if registered:
-        matches = [(title, Path(root), tid) for title, root, _, tid, _ in registered_workstreams()
-                   if thread in (tid, title)]
+        matches = [
+            (title, Path(root), tid) for title, root, _, tid, _ in registered_workstreams() if thread in (tid, title)
+        ]
         if len(matches) != 1:
             if matches:
                 choices = ", ".join(f"{tid} in {root}" for _, root, tid in matches)
-                raise ValueError(f"Multiple registered workstreams match {thread!r}. "
-                                 f"Use a thread ID or --project DIR: {choices}")
+                raise ValueError(
+                    f"Multiple registered workstreams match {thread!r}. Use a thread ID or --project DIR: {choices}"
+                )
             raise ValueError(f"No registered workstream matches {thread!r}. Run workstream list.")
         title, project_path, thread = matches[0]
     else:
@@ -107,16 +110,26 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
                 missing = exc
             else:
                 missing = None
-            matches = [thread] if thread in rows and rows[thread][1]["thread_id"] == thread else [
-                record["id"] for _, record in rows.values()
-                if record["id"] == record["thread_id"] and
-                (record.get("thread_name") or record.get("subject")) == thread
-            ]
+            matches = (
+                [thread]
+                if thread in rows and rows[thread][1]["thread_id"] == thread
+                else [
+                    record["id"]
+                    for _, record in rows.values()
+                    if record["id"] == record["thread_id"]
+                    and (record.get("thread_name") or record.get("subject")) == thread
+                ]
+            )
             if not matches and allow_create and not team.THREAD_ID.fullmatch(thread):
                 key = inbox_thread_name_key(thread)
-                matches = [record["id"] for _, record in rows.values()
-                           if record["id"] == record["thread_id"] and not record.get("resolved_at")
-                           and record.get("thread_name") and inbox_thread_name_key(record["thread_name"]) == key]
+                matches = [
+                    record["id"]
+                    for _, record in rows.values()
+                    if record["id"] == record["thread_id"]
+                    and not record.get("resolved_at")
+                    and record.get("thread_name")
+                    and inbox_thread_name_key(record["thread_name"]) == key
+                ]
             if len(matches) == 1:
                 thread = matches[0]
                 record = rows[thread][1]
@@ -141,13 +154,26 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
 
 def send_launcher_message(payload):
     # Preserve the active Inbox installation without inheriting the caller's agent identity.
-    env = {key: os.environ[key] for key in (
-        "PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "PLANNOTATOR_DATA_DIR",
-        "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-    ) if key in os.environ}
+    env = {
+        key: os.environ[key]
+        for key in (
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "USER",
+            "LOGNAME",
+            "PLANNOTATOR_DATA_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+        )
+        if key in os.environ
+    }
     result = subprocess.run(
         ["plannotator", "inbox", "call", "send_message", "-"],
-        env=env, input=json.dumps(payload), text=True, capture_output=True,
+        env=env,
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
     )
     if result.returncode:
         raise ValueError(f"Could not send Inbox message: {result.stderr.strip() or result.returncode}")
@@ -159,11 +185,15 @@ def send_launcher_message(payload):
 
 def create_thread(title, project):
     key = uuid5(NAMESPACE_URL, json.dumps(["plannotator-workstreams", str(project.resolve()), title]))
-    response = send_launcher_message({
-        "project_path": str(project), "thread": title, "subject": title,
-        "body": "To: all\n\nWorkstream created. The team is waiting for a task.",
-        "idempotency_key": f"workstream-start/{key}",
-    })
+    response = send_launcher_message(
+        {
+            "project_path": str(project),
+            "thread": title,
+            "subject": title,
+            "body": "To: all\n\nWorkstream created. The team is waiting for a task.",
+            "idempotency_key": f"workstream-start/{key}",
+        }
+    )
     try:
         thread = response["thread_id"]
         root = Path(response["project"]["root"])
@@ -173,10 +203,14 @@ def create_thread(title, project):
         if not root.is_absolute() or any(ord(ch) < 32 or ord(ch) == 127 for ch in str(root)):
             raise ValueError("invalid project directory")
     except (ValueError, KeyError, TypeError) as exc:
-        raise ValueError(f"Inbox returned an invalid thread or project for {title!r}. Check the Inbox before retrying.") from exc
+        raise ValueError(
+            f"Inbox returned an invalid thread or project for {title!r}. Check the Inbox before retrying."
+        ) from exc
     if not opened:
-        raise ValueError(f"Inbox matched an existing thread ({thread}) in {root}. "
-                         f"Run workstream start {thread} --project {shlex.quote(str(root))}.")
+        raise ValueError(
+            f"Inbox matched an existing thread ({thread}) in {root}. "
+            f"Run workstream start {thread} --project {shlex.quote(str(root))}."
+        )
     return thread, root
 
 
@@ -186,7 +220,9 @@ def selected_members(args, project_path):
     if not name:
         raise ValueError("Supply a non-empty Inbox thread name or ID")
     thread, title, project_path = resolve_thread(
-        name, project_path, registered=args.project is None and args.action in ("pause", "resume"),
+        name,
+        project_path,
+        registered=args.project is None and args.action in ("pause", "resume"),
         use_primary_worktree=args.project is None and args.action == "start",
         allow_create=args.action == "start",
     )
@@ -206,8 +242,9 @@ def selected_members(args, project_path):
             hosts = [host for host in installed if not registered[host]]
             for host in installed:
                 if registered[host]:
-                    print(f"{host} is already registered. Use workstream resume if its pane is closed.",
-                          file=sys.stderr)
+                    print(
+                        f"{host} is already registered. Use workstream resume if its pane is closed.", file=sys.stderr
+                    )
     elif not hosts:
         hosts = list(sessions) or [host for host in team.HOSTS if registered[host]]
         if not hosts:
@@ -265,8 +302,10 @@ def launch_plan(args, *, launch=False):
             try:
                 log = team.transcript(host, sid, None)
             except ValueError as exc:
-                raise ValueError(f"Cannot find a unique native {host} session {sid}. "
-                                 "Check the UUID or open the session and join from its pane.") from exc
+                raise ValueError(
+                    f"Cannot find a unique native {host} session {sid}. "
+                    "Check the UUID or open the session and join from its pane."
+                ) from exc
             native_session = {"host": host, "session": sid, "log": str(log)}
         if native_session and not args.dry_run and is_session_live(native_session):
             print(f"{host} {sid} is already active. Close it before resuming.", file=sys.stderr)
@@ -298,8 +337,9 @@ def launch_plan(args, *, launch=False):
             if host != "codex":
                 command.append("--resume" if host == "claude" else "--conversation")
             command.append(sid)
-        if any(ord(ch) < 32 or ord(ch) == 127 for arg in [name, str(directory), str(project_path), *command]
-               for ch in arg):
+        if any(
+            ord(ch) < 32 or ord(ch) == 127 for arg in [name, str(directory), str(project_path), *command] for ch in arg
+        ):
             raise ValueError("Launch directories and arguments must contain no terminal control characters")
         planned.append((name, directory, command, host, sid, registration))
     task = args.task
@@ -308,17 +348,29 @@ def launch_plan(args, *, launch=False):
             raise ValueError("--task requires non-empty text")
         if not any(host == "agy" for _, _, _, host, _, _ in planned):
             agy_registrations = team.roster_dir(thread).glob("agy/*/registration.json") if thread else ()
-            if not any((file.parent / "enabled").exists() and is_session_live(json.loads(file.read_text()))
-                       for file in agy_registrations):
-                raise ValueError("--task needs a live or newly launched agy pane. "
-                                 "Include --host agy or resume its registered session.")
+            if not any(
+                (file.parent / "enabled").exists() and is_session_live(json.loads(file.read_text()))
+                for file in agy_registrations
+            ):
+                raise ValueError(
+                    "--task needs a live or newly launched agy pane. "
+                    "Include --host agy or resume its registered session."
+                )
     setting_path = team.workstreams_state_dir() / "orchestration.json"
     orchestration = orchestration_setting(setting_path) if planned else None
-    if (planned and orchestration is None and args.action == "start" and not args.dry_run
-            and sys.stdin.isatty() and sys.stdout.isatty()):
+    if (
+        planned
+        and orchestration is None
+        and args.action == "start"
+        and not args.dry_run
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+    ):
         try:
-            answer = input("Allow Workstreams to use host-native multi-agent coordination when warranted, "
-                           "with group size chosen for the task and each child's model, effort and available cost logged? [y/N] ")
+            answer = input(
+                "Allow Workstreams to use host-native multi-agent coordination when warranted, "
+                "with group size chosen for the task and each child's model, effort and available cost logged? [y/N] "
+            )
         except EOFError:
             answer = ""
         setting_path.parent.mkdir(parents=True, exist_ok=True)
@@ -341,11 +393,14 @@ def launch_plan(args, *, launch=False):
             task_message = "msg_NEWTASK"
         else:
             key = uuid5(NAMESPACE_URL, json.dumps([thread, task]))
-            response = send_launcher_message({
-                "project_path": str(project_path), "reply_to": thread,
-                "body": f"To: agy\n\n{task}",
-                "idempotency_key": f"workstream-task/{key}",
-            })
+            response = send_launcher_message(
+                {
+                    "project_path": str(project_path),
+                    "reply_to": thread,
+                    "body": f"To: agy\n\n{task}",
+                    "idempotency_key": f"workstream-task/{key}",
+                }
+            )
             if not isinstance(response, dict) or response.get("thread_id") != thread:
                 raise ValueError("Inbox returned an unexpected thread. Check the Inbox before retrying.")
             task_message = response.get("message_id")
@@ -357,14 +412,18 @@ def launch_plan(args, *, launch=False):
         prompt = None
         if registration is None:
             project_arg = shlex.quote(str(project_path))
-            prompt = (f"Use plannotator-workstreams to join Inbox thread {thread} in {project_arg}. "
-                      "Register this session, subscribe, then post a separate first message with the exact body "
-                      f"{HELLO!r} before triaging work. "
-                      f"The Inbox thread name is {title}. Use that name for this session if supported.")
+            prompt = (
+                f"Use plannotator-workstreams to join Inbox thread {thread} in {project_arg}. "
+                "Register this session, subscribe, then post a separate first message with the exact body "
+                f"{HELLO!r} before triaging work. "
+                f"The Inbox thread name is {title}. Use that name for this session if supported."
+            )
         elif not (team.roster_dir(thread) / host / sid / "enabled").exists():
             project_arg = shlex.quote(str(project_path))
-            prompt = (f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
-                      "Restore this session's subscription and catch up from its saved cursor.")
+            prompt = (
+                f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
+                "Restore this session's subscription and catch up from its saved cursor."
+            )
         if host == "agy" and task_message:
             task_prompt = f"Read and triage the person's Inbox task {task_message} addressed to agy."
             prompt = f"{prompt} {task_prompt}" if prompt else task_prompt
@@ -397,24 +456,33 @@ def launch_panes(args, thread, project, panes, planned):
     roster = team.roster_dir(thread)
     receipts = roster / "startup"
     receipts.mkdir(mode=0o700, parents=True, exist_ok=True)
-    hosts = {host: {"cwd": str(directory), "resumed_session": sid,
-                    "expects_hello": registration is None,
-                    "prior_sessions": sorted(path.parent.name for path in (roster / host).glob("*/registration.json"))}
-             for _, directory, _, host, sid, registration in planned}
+    hosts = {
+        host: {
+            "cwd": str(directory),
+            "resumed_session": sid,
+            "expects_hello": registration is None,
+            "prior_sessions": sorted(path.parent.name for path in (roster / host).glob("*/registration.json")),
+        }
+        for _, directory, _, host, sid, registration in planned
+    }
     attempt = str(uuid4())
     # Record the dispatch request. AppleScript may fail after opening only some panes.
     path = receipts / f"{attempt}.json"
     receipt = {
-        "attempt_id": attempt, "started_at": datetime.now(timezone.utc).isoformat(),
-        "project": str(project.resolve()), "hosts": hosts,
+        "attempt_id": attempt,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "project": str(project.resolve()),
+        "hosts": hosts,
     }
     team.save(path, receipt)
     try:
-        subprocess.run(["/usr/bin/osascript", "-e", ITERM, args.layout or "split",
-                        str(intake_index), *commands], check=True)
+        subprocess.run(
+            ["/usr/bin/osascript", "-e", ITERM, args.layout or "split", str(intake_index), *commands], check=True
+        )
     except (OSError, subprocess.CalledProcessError) as exc:
-        receipt["dispatch_failure"] = ({"returncode": exc.returncode} if isinstance(exc, subprocess.CalledProcessError)
-                                       else {"errno": exc.errno})
+        receipt["dispatch_failure"] = (
+            {"returncode": exc.returncode} if isinstance(exc, subprocess.CalledProcessError) else {"errno": exc.errno}
+        )
         try:
             team.save(path, receipt)
         except OSError:
@@ -489,8 +557,9 @@ def list_workstreams(project, *, include_resolved=False):
         for updated, title, project_path, hosts, thread in display_rows:
             label = Text(title, style="bold")
             label.append(f"\n{thread}", style="dim")
-            joined = Text(", ").join(Text(host, style="yellow" if host.endswith(" (paused)") else "")
-                                      for host in hosts.split(", "))
+            joined = Text(", ").join(
+                Text(host, style="yellow" if host.endswith(" (paused)") else "") for host in hosts.split(", ")
+            )
             table.add_row(updated, label, Text(project_path), joined)
         Console(highlight=False).print(table)
         return
@@ -507,8 +576,7 @@ def decision_index_status(entry):
     if entry.stage == "Decided" and entry.agreement:
         return entry.agreement.status
     if entry.stage == "Shipped" and entry.deliveries:
-        report = next((report for report in reversed(entry.deliveries)
-                       if report.attested and report.reference), None)
+        report = next((report for report in reversed(entry.deliveries) if report.attested and report.reference), None)
         if report:
             if report.reach in ("local", "branch"):
                 return f"Implemented ({report.reach})"
@@ -523,8 +591,7 @@ def status_cells(entry):
         decision = entry.stage
     implementation = ("None", "dim") if entry.agreement and entry.agreement.no_delivery else ("—", "dim")
     if entry.deliveries:
-        report = next((report for report in reversed(entry.deliveries)
-                       if report.attested and report.reference), None)
+        report = next((report for report in reversed(entry.deliveries) if report.attested and report.reference), None)
         if report:
             implementation = (f"Done: {report.reach or 'ref only'}", "green")
         elif any(report.attested for report in entry.deliveries):
@@ -549,10 +616,12 @@ def index_summary(markdown):
 def decision_rows(entries):
     # Stable tie-breaker: later captures first when two updates share a timestamp.
     rows = list(reversed(entries))
-    rows.sort(key=lambda entry: datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")),
-              reverse=True)
-    return team.DecisionEntries(rows, entries.unparsed_captures, entries.unlinked_questions,
-                                entries.record_warnings, entries.aim)
+    rows.sort(
+        key=lambda entry: datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")), reverse=True
+    )
+    return team.DecisionEntries(
+        rows, entries.unparsed_captures, entries.unlinked_questions, entries.record_warnings, entries.aim
+    )
 
 
 def status_aim(aim):
@@ -573,9 +642,14 @@ def unlinked_questions_notice(entries):
 
 
 def status_counts(entries):
-    topics = sum(entry.topic is not None and (entry.stage not in COMPLETED_STAGES
-                 and (not entry.agreement or not entry.agreement.no_delivery or entry.stage == "Reopened"))
-                 for entry in entries)
+    topics = sum(
+        entry.topic is not None
+        and (
+            entry.stage not in COMPLETED_STAGES
+            and (not entry.agreement or not entry.agreement.no_delivery or entry.stage == "Reopened")
+        )
+        for entry in entries
+    )
     cards = list(entries.unlinked_questions)
     for entry in entries:
         if entry.topic:
@@ -587,8 +661,10 @@ def status_counts(entries):
 def status_header(entries, observation):
     counts = status_counts(entries)
     topics, cards = counts["topics"], counts["cards"]
-    lines = [f"Workstream · {observation['state']} · {topics} open {'topic' if topics == 1 else 'topics'} · "
-             f"{cards} open {'card' if cards == 1 else 'cards'}"]
+    lines = [
+        f"Workstream · {observation['state']} · {topics} open {'topic' if topics == 1 else 'topics'} · "
+        f"{cards} open {'card' if cards == 1 else 'cards'}"
+    ]
     now = stamp(observation["as_of"])
     groups = {}
     for session in observation["sessions"]:
@@ -617,16 +693,23 @@ def status_header(entries, observation):
             lines.append(f"{host} · {details[0]}")
         else:
             lines.append(f"{host} · {len(sessions)} registrations · " + " / ".join(dict.fromkeys(details)))
-    labels = {"not_started": "not yet registered", "silent_joiner": "registered, no hello",
-              "launch_failed": "launch failed", "stopped_owing": "stopped with an open handoff",
-              "all_idle": "active with all expected hosts idle", "apply_answer": "answer needs follow-through"}
+    labels = {
+        "not_started": "not yet registered",
+        "silent_joiner": "registered, no hello",
+        "launch_failed": "launch failed",
+        "stopped_owing": "stopped with an open handoff",
+        "all_idle": "active with all expected hosts idle",
+        "apply_answer": "answer needs follow-through",
+    }
     findings = observation["findings"]
     if findings:
         first = findings[0]
         label = labels.get(first["type"], first["type"])
         source = first["source"] or first["attempt"]
-        lines.append(f"! {first['host'] + ': ' if first['host'] else ''}{label}"
-                     f"{' · ' + source if source else ''}{f' · +{len(findings) - 1} more' if len(findings) > 1 else ''}")
+        lines.append(
+            f"! {first['host'] + ': ' if first['host'] else ''}{label}"
+            f"{' · ' + source if source else ''}{f' · +{len(findings) - 1} more' if len(findings) > 1 else ''}"
+        )
     return tuple(lines)
 
 
@@ -637,14 +720,30 @@ def status_json(thread, entries, observation, selected=None):
             continue
         (decision, _), (implementation, _), (measure, _) = status_cells(entry)
         topic = entry.topic
-        rows.append({"row": index, "id": topic.key if topic else entry.message_id,
-                     "title": index_summary(entry.title), "updated_at": entry.activity or entry.date,
-                     "stage": entry.stage, "decision": decision, "implementation": implementation,
-                     "measure": measure, "revision": (topic.revision or None) if topic else None})
-    return {"version": 1, "thread_id": thread["thread_id"], "aim": entries.aim.text if entries.aim else None,
-            "as_of": observation["as_of"], "open": status_counts(entries), "observation": observation, "rows": rows,
-            "warnings": [{"source": source, "warning": warning} for source, warning in entries.record_warnings],
-            "unparsed_captures": list(entries.unparsed_captures)}
+        rows.append(
+            {
+                "row": index,
+                "id": topic.key if topic else entry.message_id,
+                "title": index_summary(entry.title),
+                "updated_at": entry.activity or entry.date,
+                "stage": entry.stage,
+                "decision": decision,
+                "implementation": implementation,
+                "measure": measure,
+                "revision": (topic.revision or None) if topic else None,
+            }
+        )
+    return {
+        "version": 1,
+        "thread_id": thread["thread_id"],
+        "aim": entries.aim.text if entries.aim else None,
+        "as_of": observation["as_of"],
+        "open": status_counts(entries),
+        "observation": observation,
+        "rows": rows,
+        "warnings": [{"source": source, "warning": warning} for source, warning in entries.record_warnings],
+        "unparsed_captures": list(entries.unparsed_captures),
+    }
 
 
 def render_decision_overview(thread, entries, columns, observation=None):
@@ -694,8 +793,11 @@ def decision_discussion(thread, entry):
     if entry.topic:
         linked = {entry.message_id, *entry.topic.sources}
         linked.update(MESSAGE_REFERENCE.findall(entry.details))
-        return [message for message in thread["messages"]
-                if message["id"] in linked and message["id"] != entry.topic.revision and message.get("body")]
+        return [
+            message
+            for message in thread["messages"]
+            if message["id"] in linked and message["id"] != entry.topic.revision and message.get("body")
+        ]
     messages = {}
     for message in thread["messages"]:
         if message["id"] == entry.message_id:
@@ -725,7 +827,9 @@ def decision_discussion(thread, entry):
 
 MESSAGE_REFERENCE = re.compile(r"\bmsg_[A-Za-z0-9]+\b")
 CITATION_GROUP = re.compile(r"[ \t]+\((`?msg_[A-Za-z0-9]+`?(?:,\s+`?msg_[A-Za-z0-9]+`?)*)\)")
-SOURCES_LINE = re.compile(r"(?:- )?(?:\*\*Sources:\*\*|Sources:)[ \t]+(`?msg_[A-Za-z0-9]+`?(?:,\s+`?msg_[A-Za-z0-9]+`?)*)\s*")
+SOURCES_LINE = re.compile(
+    r"(?:- )?(?:\*\*Sources:\*\*|Sources:)[ \t]+(`?msg_[A-Za-z0-9]+`?(?:,\s+`?msg_[A-Za-z0-9]+`?)*)\s*"
+)
 INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
 FEEDBACK_ENVELOPE = re.compile(
     r"\A# Feedback on your messages\n\nThe following feedback is on the text of your messages in this thread,"
@@ -768,8 +872,13 @@ def reading_markdown(body, *, linked_ids=(), quoted=False, decision_fields=False
                     continue
                 code = [span.span() for span in INLINE_CODE.finditer(line)]
                 line = CITATION_GROUP.sub(
-                    lambda match: "" if all(mid in linked_ids for mid in MESSAGE_REFERENCE.findall(match[1]))
-                    and not any(start <= match.start() < end for start, end in code) else match[0], line,
+                    lambda match: (
+                        ""
+                        if all(mid in linked_ids for mid in MESSAGE_REFERENCE.findall(match[1]))
+                        and not any(start <= match.start() < end for start, end in code)
+                        else match[0]
+                    ),
+                    line,
                 )
             if quoted:
                 line = re.sub(r"^( {0,3})#{1,6}(?=[ \t])", r"\1####", line)
@@ -783,9 +892,14 @@ def discussion_markdown(source, *, human):
         if source["author"]["kind"] == "agent":
             headers, outcome, closure, reopening, prose = team.record_headers(body)
             if headers.get("topic") or headers.get("resolves"):
-                body = "\n\n".join(part for part in (
-                    f"Decision: {outcome}" if outcome else closure or reopening, prose,
-                ) if part)
+                body = "\n\n".join(
+                    part
+                    for part in (
+                        f"Decision: {outcome}" if outcome else closure or reopening,
+                        prose,
+                    )
+                    if part
+                )
             else:
                 body = team.message_content(body)
         elif FEEDBACK_ENVELOPE.match(body):
@@ -871,16 +985,20 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 answer = (question.question.get("answer") or {}) if state == "sent" else {}
                 selected_labels = set(answer.get("selected") or ())
                 choice_labels = {choice["label"] for choice in question.question.get("choices") or ()}
-                explicit_answer = question.outcome and (answer.get("other") or not selected_labels
-                                                        or selected_labels - choice_labels)
+                explicit_answer = question.outcome and (
+                    answer.get("other") or not selected_labels or selected_labels - choice_labels
+                )
                 sections.append(f"### {question.title}")
                 if state == "answered_in_reply" or not explicit_answer:
                     sections.append(question.status)
                 if question in topic.pending_questions:
                     sections.append("Pending follow-through")
-                sections.extend(question_sections(
-                    question, agent_authored=by_id[question.message_id]["author"]["kind"] == model.AGENT_KIND,
-                ))
+                sections.extend(
+                    question_sections(
+                        question,
+                        agent_authored=by_id[question.message_id]["author"]["kind"] == model.AGENT_KIND,
+                    )
+                )
                 if explicit_answer:
                     sections.extend(("**Answer**", question.outcome))
                 if answer.get("note"):
@@ -896,7 +1014,9 @@ def decision_detail_sections(thread, entries, selected, *, human):
             sections.append(f"**{entry.agreement.status}**")
             if entry.agreement.withdrawal:
                 sections.append(entry.agreement.withdrawal)
-        details = reading_markdown(entry.details, linked_ids=linked_ids, decision_fields=True) if human else entry.details
+        details = (
+            reading_markdown(entry.details, linked_ids=linked_ids, decision_fields=True) if human else entry.details
+        )
         if topic:
             if topic.revision:
                 sections.append(entry.outcome)
@@ -905,15 +1025,16 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 sections.append(topic.closure)
                 details = ""
             else:
-                sections.append("No decision needed for a direct fix." if topic.process == "FIX"
-                                else "No decision recorded yet.")
+                sections.append(
+                    "No decision needed for a direct fix." if topic.process == "FIX" else "No decision recorded yet."
+                )
             earlier = [mid for mid in topic.revisions if mid != topic.revision]
             if earlier:
                 revisions = [team.record_headers(by_id[mid]["body"])[1] for mid in earlier]
                 sections.extend(("**Earlier revisions**", "\n".join(f"- {title}" for title in revisions)))
                 sources.extend(("Earlier decision", mid) for mid in earlier)
         if heading := CHANGES_HEADING.match(details):
-            changes, *rest = RATIONALE_START.split(details[heading.end():].lstrip(), maxsplit=1)
+            changes, *rest = RATIONALE_START.split(details[heading.end() :].lstrip(), maxsplit=1)
             if changes.strip():
                 changes = re.sub(r"(?m)^ {2}(?=\d+\. |- )", "", changes)
                 sections.extend(("### What changes", changes.strip()))
@@ -925,8 +1046,11 @@ def decision_detail_sections(thread, entries, selected, *, human):
         if entry.deliveries or entry.agreement or (not topic or topic.revision):
             sections.append("## Previous implementation" if topic and topic.reopening else "## Implementation")
             if not entry.deliveries:
-                sections.append("No implementation expected." if entry.agreement and entry.agreement.no_delivery
-                                else "No implementation recorded.")
+                sections.append(
+                    "No implementation expected."
+                    if entry.agreement and entry.agreement.no_delivery
+                    else "No implementation recorded."
+                )
             for report in entry.deliveries:
                 source = report.source
                 author = source["author"].get("name") or "Agent"
@@ -952,8 +1076,9 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 sections.append("No measurement of the outcome recorded.")
             for check in entry.checks:
                 author = check.source["author"].get("name") or "Agent"
-                sections.extend((f"**{check.outcome.capitalize()}** · {author}",
-                                 reading_markdown(check.evidence, quoted=True)))
+                sections.extend(
+                    (f"**{check.outcome.capitalize()}** · {author}", reading_markdown(check.evidence, quoted=True))
+                )
                 sources.append(("Measurement", check.source["id"]))
         discussion_sections = []
         for source in reversed(discussion) if human else discussion:
@@ -961,8 +1086,14 @@ def decision_detail_sections(thread, entries, selected, *, human):
             body = discussion_markdown(source, human=human)
             if human:
                 time = datetime.fromisoformat(source["created_at"].replace("Z", "+00:00")).astimezone()
-                preview = next((line.strip(" #*->`\t") for line in body.splitlines()
-                                if line.strip(" #*->`\t") not in ("", "Selected text")), "")
+                preview = next(
+                    (
+                        line.strip(" #*->`\t")
+                        for line in body.splitlines()
+                        if line.strip(" #*->`\t") not in ("", "Selected text")
+                    ),
+                    "",
+                )
                 label = f"{author} · {time:%H:%M}"
                 if preview:
                     label += f" · {shorten(preview, 48, placeholder='…')}"
@@ -974,7 +1105,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
 
 def print_decision_detail(thread, entries, selected):
     for index, (entry, body, discussion, sources) in enumerate(
-            decision_detail_sections(thread, entries, selected, human=False)):
+        decision_detail_sections(thread, entries, selected, human=False)
+    ):
         title = index_summary(entry.title)
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
@@ -992,21 +1124,34 @@ def print_decision_detail(thread, entries, selected):
 def match_decision_item(entries, item):
     if item.isdecimal():
         index = int(item)
-        return entries[index - 1:index] if index else []
-    return [entry for entry in entries if (
-        item == entry.message_id or
-        entry.topic and (item == entry.topic.key or item in entry.topic.revisions or any(
-            item in (card.message_id, f"{card.message_id}/{card.question_key}") for card in entry.topic.questions
-        ))
-    )]
+        return entries[index - 1 : index] if index else []
+    return [
+        entry
+        for entry in entries
+        if (
+            item == entry.message_id
+            or entry.topic
+            and (
+                item == entry.topic.key
+                or item in entry.topic.revisions
+                or any(
+                    item in (card.message_id, f"{card.message_id}/{card.question_key}")
+                    for card in entry.topic.questions
+                )
+            )
+        )
+    ]
 
 
 def decision_snapshot(thread, entries):
     from textual.content import Content
 
     def read_detail(index):
-        (entry, body, discussion, sources), = decision_detail_sections(
-            thread, entries, entries[index:index + 1], human=True,
+        ((entry, body, discussion, sources),) = decision_detail_sections(
+            thread,
+            entries,
+            entries[index : index + 1],
+            human=True,
         )
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
@@ -1014,27 +1159,39 @@ def decision_snapshot(thread, entries):
             count = len(entry.deliveries)
             metadata += f" · {count} {'report' if count == 1 else 'reports'}"
         ids = [("Source", entry.topic.key if entry.topic else entry.message_id), *sources]
-        summary = " · ".join(f"{column} {label}" for (column, _), (label, _) in zip(
-            STATUS_COLUMNS, status_cells(entry),
-        ))
-        return (index_summary(entry.title), summary, metadata, "", body, discussion,
-                "\n".join(f"{label} {mid}" for label, mid in ids))
+        summary = " · ".join(
+            f"{column} {label}"
+            for (column, _), (label, _) in zip(
+                STATUS_COLUMNS,
+                status_cells(entry),
+            )
+        )
+        return (
+            index_summary(entry.title),
+            summary,
+            metadata,
+            "",
+            body,
+            discussion,
+            "\n".join(f"{label} {mid}" for label, mid in ids),
+        )
 
     rows = {}
     row_width = len(str(len(entries)))
     for row, entry in enumerate(entries, 1):
         timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
         address = entry.topic.key if entry.topic else entry.message_id
-        cells = [(f"{label:<{width}}  ", "dim" if style == "dim" else f"ansi_bright_{style}")
-                 for (label, style), (_, width) in zip(status_cells(entry), STATUS_COLUMNS)]
+        cells = [
+            (f"{label:<{width}}  ", "dim" if style == "dim" else f"ansi_bright_{style}")
+            for (label, style), (_, width) in zip(status_cells(entry), STATUS_COLUMNS)
+        ]
         rows[(address, "")] = Content.assemble(
-            (f"{row:>{row_width}}  {timestamp:%m-%d %H:%M}  ", "dim"), *cells,
+            (f"{row:>{row_width}}  {timestamp:%m-%d %H:%M}  ", "dim"),
+            *cells,
             (index_summary(entry.title), "bold"),
         )
 
-    header = f"{'#':>{row_width}}  Updated      " + "".join(
-        f"{label:<{width}}  " for label, width in STATUS_COLUMNS
-    )
+    header = f"{'#':>{row_width}}  Updated      " + "".join(f"{label:<{width}}  " for label, width in STATUS_COLUMNS)
     header += "Topic / Decision"
 
     def select_item(item):
@@ -1085,8 +1242,7 @@ def browse_workstreams(thread=None, project=None, item=None):
         return refresh
 
     if thread is None:
-        DecisionBrowser("Workstreams", None, load_workstreams=workstream_list_rows,
-                        thread_loader=snapshot_loader).run()
+        DecisionBrowser("Workstreams", None, load_workstreams=workstream_list_rows, thread_loader=snapshot_loader).run()
     else:
         DecisionBrowser(thread, snapshot_loader(thread, project), item).run()
 
@@ -1097,19 +1253,40 @@ def main():
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name, or config operation get/set")
     parser.add_argument("item", nargs="?", help="Decision row/message ID or config key")
     parser.add_argument("value", nargs="?", help="Value for config set")
-    parser.add_argument("--project", type=Path, help="Inbox project directory (start defaults to the current directory)")
-    parser.add_argument("--host", choices=team.HOSTS, action="append", default=[],
-                        help="Repeat to select hosts (start defaults to installed, unregistered hosts)")
-    parser.add_argument("--session", action="append", default=[], metavar="HOST=UUID",
-                        help="Add a native session on start, or select a registered session for resume or pause")
-    parser.add_argument("--cwd", action="append", default=[], metavar="HOST=DIR", help="Override this host's launch directory")
-    parser.add_argument("--layout", choices=("split", "tabs"), help="Arrange the iTerm2 window (defaults to split panes)")
+    parser.add_argument(
+        "--project", type=Path, help="Inbox project directory (start defaults to the current directory)"
+    )
+    parser.add_argument(
+        "--host",
+        choices=team.HOSTS,
+        action="append",
+        default=[],
+        help="Repeat to select hosts (start defaults to installed, unregistered hosts)",
+    )
+    parser.add_argument(
+        "--session",
+        action="append",
+        default=[],
+        metavar="HOST=UUID",
+        help="Add a native session on start, or select a registered session for resume or pause",
+    )
+    parser.add_argument(
+        "--cwd", action="append", default=[], metavar="HOST=DIR", help="Override this host's launch directory"
+    )
+    parser.add_argument(
+        "--layout", choices=("split", "tabs"), help="Arrange the iTerm2 window (defaults to split panes)"
+    )
     parser.add_argument("--task", help="Send a task to agy in the Inbox on start")
-    parser.add_argument("--no-codex-memory", action="store_true",
-                        help="Disable the memories feature for Codex processes launched by start")
+    parser.add_argument(
+        "--no-codex-memory",
+        action="store_true",
+        help="Disable the memories feature for Codex processes launched by start",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Preview thread creation and commands without launching")
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
-    parser.add_argument("--json", action="store_true", help="Print Status and explicitly inspect native findings as JSON")
+    parser.add_argument(
+        "--json", action="store_true", help="Print Status and explicitly inspect native findings as JSON"
+    )
     try:
         if len(sys.argv) == 1 and sys.stdin.isatty() and sys.stdout.isatty():
             browse_workstreams()
@@ -1154,7 +1331,9 @@ def main():
             thread, project = args.thread, args.project
             if not team.THREAD_ID.fullmatch(thread):
                 thread, _, project = resolve_thread(
-                    thread, project.expanduser() if project else Path.cwd(), registered=project is None,
+                    thread,
+                    project.expanduser() if project else Path.cwd(),
+                    registered=project is None,
                 )
             if sys.stdin.isatty() and sys.stdout.isatty() and not args.json:
                 browse_workstreams(thread, project, args.item)
@@ -1165,10 +1344,17 @@ def main():
             entries = decision_rows(team.decision_entries(clean_record))
             selected = match_decision_item(entries, args.item) if args.item else None
             if args.item and not selected:
-                raise ValueError(f"No decision record matches {args.item!r}. Run workstream status THREAD to see the rows.")
+                raise ValueError(
+                    f"No decision record matches {args.item!r}. Run workstream status THREAD to see the rows."
+                )
             if args.json:
-                print(json.dumps(status_json(record, entries, observe(record, inspect_native=True), selected),
-                                 ensure_ascii=False, indent=2))
+                print(
+                    json.dumps(
+                        status_json(record, entries, observe(record, inspect_native=True), selected),
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
             elif selected is not None:
                 print_decision_detail(clean_record, entries, selected)
             else:
@@ -1185,9 +1371,11 @@ def main():
                     print(shlex.join(command))
                 else:
                     subprocess.run(command, check=True)
-                    Console(highlight=False).print(Text(f"Paused {host}", style="yellow"),
-                                                   "Inbox notifications. Quit its terminal session when ready.",
-                                                   soft_wrap=True)
+                    Console(highlight=False).print(
+                        Text(f"Paused {host}", style="yellow"),
+                        "Inbox notifications. Quit its terminal session when ready.",
+                        soft_wrap=True,
+                    )
             return
         panes = launch_plan(args, launch=True)
         if args.dry_run:

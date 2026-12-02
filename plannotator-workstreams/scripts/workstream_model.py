@@ -15,16 +15,28 @@ SHIPPED = "Shipped"
 PARTIAL = "Partial"
 CHECK_OUTCOMES = ("working", "adjust", "reopen")
 DELIVERY_REACHES = ("local", "branch", "main", "released")
-AGREEMENT_FIELDS = ("Working if", "Review date", "Review-after", "Live", "In effect",
-                    "Consent", "Implementation", "Delivery")
+AGREEMENT_FIELDS = (
+    "Working if",
+    "Review date",
+    "Review-after",
+    "Live",
+    "In effect",
+    "Consent",
+    "Implementation",
+    "Delivery",
+)
 LINK_MARKERS = {
-    "Applies": ("msg_answer, msg_question/q-key",
-                "Records follow-through on a native answer batch or a single answered card in a decision or capture."),
+    "Applies": (
+        "msg_answer, msg_question/q-key",
+        "Records follow-through on a native answer batch or a single answered card in a decision or capture.",
+    ),
     "Corrects capture": ("msg_bad", "Retires the warning for the valid replacement slot named in Topic:."),
     "Topic": ("msg_capture/T1", "Links work or a question to a topic. A restated capture reclassifies it."),
     "Resolves": ("msg_capture/T1, msg_capture/T2", "Links a decision or closing note to its topics."),
-    "Implements": ("msg_decision, msg_capture/T1",
-                   "Links delivery evidence to decision revisions or direct FIX topics with no decision."),
+    "Implements": (
+        "msg_decision, msg_capture/T1",
+        "Links delivery evidence to decision revisions or direct FIX topics with no decision.",
+    ),
     "Supersedes": ("msg_old", "Marks an earlier decision revision as replaced."),
 }
 
@@ -48,17 +60,31 @@ TOPIC_RULES = (
 )
 
 STAGE_STYLES = {
-    "Captured": "cyan", "Exploring": "cyan", "Reopened": "cyan", "Waiting": "yellow",
-    "Open": "yellow", "Pending": "yellow", "Answered": "green",
-    "Decided": "cyan", "Implementation reported": "cyan", "Shipped": "green",
-    "Recorded": "cyan", "Consented": "cyan", "Live": "green",
-    "Implemented": "green", "Reported (no ref)": "cyan",
-    "Implemented (local)": "green", "Implemented (branch)": "green",
-    "Closed": "dim", "Skipped": "dim", "Superseded": "dim", "Withdrawn": "dim", "Unknown": "dim",
+    "Captured": "cyan",
+    "Exploring": "cyan",
+    "Reopened": "cyan",
+    "Waiting": "yellow",
+    "Open": "yellow",
+    "Pending": "yellow",
+    "Answered": "green",
+    "Decided": "cyan",
+    "Implementation reported": "cyan",
+    "Shipped": "green",
+    "Recorded": "cyan",
+    "Consented": "cyan",
+    "Live": "green",
+    "Implemented": "green",
+    "Reported (no ref)": "cyan",
+    "Implemented (local)": "green",
+    "Implemented (branch)": "green",
+    "Closed": "dim",
+    "Skipped": "dim",
+    "Superseded": "dim",
+    "Withdrawn": "dim",
+    "Unknown": "dim",
 }
 TEXTUAL_STAGE_STYLES = {
-    stage: f"ansi_bright_{style}" if style != "dim" else style
-    for stage, style in STAGE_STYLES.items()
+    stage: f"ansi_bright_{style}" if style != "dim" else style for stage, style in STAGE_STYLES.items()
 }
 COMPLETED_STAGES = frozenset(("Shipped", "Closed", "Superseded", "Withdrawn"))
 # Each value is (stage, display detail, waits on person).
@@ -138,15 +164,25 @@ def project_stage(rules, **facts):
 
 def render_reference():
     lines = [
-        "### Executable lifecycle model", "",
-        "**How work moves over time**", "",
-        "```mermaid", PROCESS_DIAGRAM, "```", "",
+        "### Executable lifecycle model",
+        "",
+        "**How work moves over time**",
+        "",
+        "```mermaid",
+        PROCESS_DIAGRAM,
+        "```",
+        "",
         "Solid arrows have replay coverage. Dotted arrows show other possible workflow paths.",
         "Any topic with a current decision can reopen, including before delivery. Closing a topic",
         "clears its current decision. A replaced decision revision is marked `Superseded`, while",
-        "the topic row shows the replacement's stage.", "",
-        "**Where the data lives**", "",
-        "```mermaid", STORAGE_DIAGRAM, "```", "",
+        "the topic row shows the replacement's stage.",
+        "",
+        "**Where the data lives**",
+        "",
+        "```mermaid",
+        STORAGE_DIAGRAM,
+        "```",
+        "",
         "- Plannotator stores the native thread, messages, questions, and steps under",
         "  `~/.plannotator/inbox/projects/` by default (`messages.jsonl`, `questions.jsonl`, `steps.jsonl`).",
         "- Workstreams reads agent markers to identify topics by `msg_capture/T1` and decisions by",
@@ -154,59 +190,73 @@ def render_reference():
         "  revision. A delivery report names the revisions or direct FIX topics it implements.",
         "- Workstreams stores `registration.json`, `cursor.json`, and the `enabled` flag under",
         "  `~/.local/state/plannotator-workstreams/<thread>/<host>/<session>/` by default.",
-        "  Each harness owns its native sessions and transcripts. iTerm2 displays their panes or tabs.", "",
-        "**How the browser chooses a label**", "",
+        "  Each harness owns its native sessions and transcripts. iTerm2 displays their panes or tabs.",
+        "",
+        "**How the browser chooses a label**",
+        "",
         "Every read evaluates the facts below in order within each scope. A native question can",
-        "have a different state from the topic that groups it.", "",
+        "have a different state from the topic that groups it.",
+        "",
     ]
     lines.extend(("| Scope | First matching fact | Stage |", "| --- | --- | --- |"))
     for scope, rules in (("Decision revision", DECISION_RULES), ("Topic", TOPIC_RULES)):
-        lines.extend(f"| {scope} | {description} | {stage or 'Current revision stage'} |"
-                     for _, stage, description in rules)
+        lines.extend(
+            f"| {scope} | {description} | {stage or 'Current revision stage'} |" for _, stage, description in rules
+        )
     lines.append("")
 
-    lines.extend((
-        f"Lifecycle markers are recorded by Inbox authors of kind `{AGENT_KIND}`.",
-        "The person can steer in prose or answer a native question.", "",
-        "| Marker | Effect |", "| --- | --- |",
-        f"| `T1: Title — Need → EXPLORE` | Captures a topic. Classes are {', '.join(CAPTURE_CLASSES)}. "
-        f"Tracked classes: {', '.join(cls for cls in CAPTURE_CLASSES if cls in TRACKED_CLASSES)}. |",
-        f"| `{DECISION}: Outcome` | Records a decision revision. |",
-        *(f"| `{name}: {example}` | {effect} |" for name, (example, effect) in LINK_MARKERS.items()),
-        "| `Topic: T1` | Links a question to a slot captured in the same message. |",
-        f"| `{REOPEN}: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. "
-        "The previous decision and delivery reports remain readable until a new decision or closure. |",
-        f"| {' / '.join(f'`{marker}: Reason`' for marker in CLOSURES)} | Closes topics named in `Resolves:`. |",
-        f"| `{SHIPPED}: Summary` | Attests completion for all targets named in the report's `Implements:` header. |",
-        "| `Working if: Criterion` / `Review date: Date or condition` | Records an outcome criterion or review term on a decision. |",
-        "| `Consent: Evidence` / `Live: Evidence` | Records evidence of consent or that a decision is in effect. |",
-        "| `Implementation: none` | Records that no deliverable is expected. |",
-        "| `Topic: msg_decision` + `Withdrawn: Reason` | Withdraws that exact decision revision and retains its implementation and measurements. |",
-        "| `Ref: Reference` / `Reach: local` | Names a delivery reference and its reported destination independently. "
-        "Allowed reach: " + ", ".join(DELIVERY_REACHES) + ". |",
-        "| `Topic: msg_decision` + `Measured: working — Evidence` | Records a measurement of the outcome on that revision "
-        "or a direct FIX topic. Outcomes: " + ", ".join(CHECK_OUTCOMES) + ". |",
-        "| `Partial: Summary` | Records a delivered slice of the linked work with optional `Ref:` and `Reach:`. "
-        "Only a `Shipped:` attestation completes its target. |",
-        "| `Aim: Statement` | Records the current aim in the owning thread after the team has established it. "
-        "A revision uses `Supersedes: msg_previous_aim` and `Review date:`. |",
-        "", "Start with `Partial:` when work remains. Use `Shipped:` only when the whole target is done.",
-        "A report with both markers is flagged and does not complete the target.",
-        "Delivery references and reach are reported by the author. The projection does not resolve them.",
-        "Delivery fields can also appear together at the end of the attestation, as in",
-        "`Shipped: Added the cache (ref: c0ffee1, reach: branch)`.",
-        "Each measurement names one target. A missing or ambiguous target is flagged.",
-        "A measurement asking to reopen leaves the existing decision in place until a reopening is recorded.",
-        "Older `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers remain readable.",
-        "Some historical reports name a commit in prose. A published commit or local commit",
-        "can be shown as reported evidence when the report names it explicitly.",
-        "", "Operational cards and questions without a tracked topic stay in Inbox. A question with",
-        "no explicit link can attach to the sole tracked topic captured in its own message.",
-        "", "| Native question state | Display | Waits on person |", "| --- | --- | --- |",
-        *(f"| `{state}` | {label}{f' ({detail})' if detail else ''} | {'Yes' if waiting else 'No'} |"
-          for state, (label, detail, waiting) in QUESTION_STATES.items()),
-        f"| Other | {UNKNOWN_QUESTION_STATE[0]} (native state) | No |",
-    ))
+    lines.extend(
+        (
+            f"Lifecycle markers are recorded by Inbox authors of kind `{AGENT_KIND}`.",
+            "The person can steer in prose or answer a native question.",
+            "",
+            "| Marker | Effect |",
+            "| --- | --- |",
+            f"| `T1: Title — Need → EXPLORE` | Captures a topic. Classes are {', '.join(CAPTURE_CLASSES)}. "
+            f"Tracked classes: {', '.join(cls for cls in CAPTURE_CLASSES if cls in TRACKED_CLASSES)}. |",
+            f"| `{DECISION}: Outcome` | Records a decision revision. |",
+            *(f"| `{name}: {example}` | {effect} |" for name, (example, effect) in LINK_MARKERS.items()),
+            "| `Topic: T1` | Links a question to a slot captured in the same message. |",
+            f"| `{REOPEN}: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. "
+            "The previous decision and delivery reports remain readable until a new decision or closure. |",
+            f"| {' / '.join(f'`{marker}: Reason`' for marker in CLOSURES)} | Closes topics named in `Resolves:`. |",
+            f"| `{SHIPPED}: Summary` | Attests completion for all targets named in the report's `Implements:` header. |",
+            "| `Working if: Criterion` / `Review date: Date or condition` | Records an outcome criterion or review term on a decision. |",
+            "| `Consent: Evidence` / `Live: Evidence` | Records evidence of consent or that a decision is in effect. |",
+            "| `Implementation: none` | Records that no deliverable is expected. |",
+            "| `Topic: msg_decision` + `Withdrawn: Reason` | Withdraws that exact decision revision and retains its implementation and measurements. |",
+            "| `Ref: Reference` / `Reach: local` | Names a delivery reference and its reported destination independently. "
+            "Allowed reach: " + ", ".join(DELIVERY_REACHES) + ". |",
+            "| `Topic: msg_decision` + `Measured: working — Evidence` | Records a measurement of the outcome on that revision "
+            "or a direct FIX topic. Outcomes: " + ", ".join(CHECK_OUTCOMES) + ". |",
+            "| `Partial: Summary` | Records a delivered slice of the linked work with optional `Ref:` and `Reach:`. "
+            "Only a `Shipped:` attestation completes its target. |",
+            "| `Aim: Statement` | Records the current aim in the owning thread after the team has established it. "
+            "A revision uses `Supersedes: msg_previous_aim` and `Review date:`. |",
+            "",
+            "Start with `Partial:` when work remains. Use `Shipped:` only when the whole target is done.",
+            "A report with both markers is flagged and does not complete the target.",
+            "Delivery references and reach are reported by the author. The projection does not resolve them.",
+            "Delivery fields can also appear together at the end of the attestation, as in",
+            "`Shipped: Added the cache (ref: c0ffee1, reach: branch)`.",
+            "Each measurement names one target. A missing or ambiguous target is flagged.",
+            "A measurement asking to reopen leaves the existing decision in place until a reopening is recorded.",
+            "Older `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers remain readable.",
+            "Some historical reports name a commit in prose. A published commit or local commit",
+            "can be shown as reported evidence when the report names it explicitly.",
+            "",
+            "Operational cards and questions without a tracked topic stay in Inbox. A question with",
+            "no explicit link can attach to the sole tracked topic captured in its own message.",
+            "",
+            "| Native question state | Display | Waits on person |",
+            "| --- | --- | --- |",
+            *(
+                f"| `{state}` | {label}{f' ({detail})' if detail else ''} | {'Yes' if waiting else 'No'} |"
+                for state, (label, detail, waiting) in QUESTION_STATES.items()
+            ),
+            f"| Other | {UNKNOWN_QUESTION_STATE[0]} (native state) | No |",
+        )
+    )
     return "\n".join(lines)
 
 

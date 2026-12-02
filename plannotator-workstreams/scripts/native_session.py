@@ -23,15 +23,21 @@ def _transcript_directory(log, host, session):
                 payload = row.get("payload")
                 if isinstance(payload, dict) and payload.get("id") == session:
                     return payload.get("cwd")
-            elif (host == "claude" and row.get("sessionId") == session
-                  and row.get("isSidechain") is False and "cwd" in row):
+            elif (
+                host == "claude"
+                and row.get("sessionId") == session
+                and row.get("isSidechain") is False
+                and "cwd" in row
+            ):
                 return row["cwd"]
     return None
 
 
 def _antigravity_directory(log, session):
-    if (log.parent.parts[-4:] != ("brain", session, ".system_generated", "logs")
-            or log.name not in ("transcript.jsonl", "transcript_full.jsonl")):
+    if log.parent.parts[-4:] != ("brain", session, ".system_generated", "logs") or log.name not in (
+        "transcript.jsonl",
+        "transcript_full.jsonl",
+    ):
         return None
     database = log.parents[4] / "conversation_summaries.db"
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:

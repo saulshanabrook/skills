@@ -97,8 +97,7 @@ def session_handoffs(thread, owner):
     messages = team.project_history(Path(registration["journal"]), thread)
     if thread not in messages:
         raise ValueError("Thread not found in the registered Inbox journal")
-    owners = (native_owner(path.parent.parent.name, path.parent.name)
-              for path in roster.glob("*/*/registration.json"))
+    owners = (native_owner(path.parent.parent.name, path.parent.name) for path in roster.glob("*/*/registration.json"))
     return project_handoffs((message for _, message in messages.values()), receipts, registered_by_session(owners))
 
 
@@ -143,8 +142,9 @@ def project_handoffs(messages, receipts=(), registered_sessions=None):
         handoff_id, action, detail = match.groups()
         current = entries.get(handoff_id)
         if action == "accept" and current is None and detail:
-            entries[handoff_id] = Handoff(owner, detail, obligation_source=message.get("id"),
-                                          acceptance_source=message.get("id"))
+            entries[handoff_id] = Handoff(
+                owner, detail, obligation_source=message.get("id"), acceptance_source=message.get("id")
+            )
             continue
         if current is None or current.state == "delivered":
             continue
@@ -156,11 +156,13 @@ def project_handoffs(messages, receipts=(), registered_sessions=None):
         if action == "deliver" and not detail and content.strip():
             entries[handoff_id] = replace(current, state="delivered", transfer_to=None)
         elif action == "wait" and detail and current.state == "open":
-            entries[handoff_id] = replace(current, state="waiting", dependency=detail,
-                                          waited_since=message.get("created_at") or "")
+            entries[handoff_id] = replace(
+                current, state="waiting", dependency=detail, waited_since=message.get("created_at") or ""
+            )
         elif action == "reopen" and not detail and current.state == "waiting":
-            entries[handoff_id] = replace(current, state="open", dependency="", waited_since="",
-                                          obligation_source=message.get("id"))
+            entries[handoff_id] = replace(
+                current, state="open", dependency="", waited_since="", obligation_source=message.get("id")
+            )
         elif action == "transfer" and detail:
             host, _, session = detail.partition("/")
             next_owner = native_owner(host, session)

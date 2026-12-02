@@ -25,11 +25,18 @@ class WorkstreamModelTest(unittest.TestCase):
             ("msg_correction_second", "Topic: msg_fixedsecond/T2\nCorrects capture: msg_bad"),
             ("msg_conflict", "Implements: msg_fixed/T1\nPartial: More work.\nShipped: Done."),
         )
-        messages = [{"id": mid, "body": body, "author": {"kind": "agent", "name": "Peer"},
-                     "created_at": f"2026-11-29T18:{i:02}:00Z"} for i, (mid, body) in enumerate(bodies)]
+        messages = [
+            {
+                "id": mid,
+                "body": body,
+                "author": {"kind": "agent", "name": "Peer"},
+                "created_at": f"2026-11-29T18:{i:02}:00Z",
+            }
+            for i, (mid, body) in enumerate(bodies)
+        ]
         pending = team.decision_entries({"messages": messages[:5]})
         self.assertEqual(pending.unparsed_captures, ("msg_bad",))
-        entry, = pending
+        (entry,) = pending
         self.assertEqual(entry.stage, "Implementation reported")
         self.assertTrue(entry.deliveries[0].partial)
         self.assertFalse(entry.deliveries[0].attested)
@@ -52,8 +59,7 @@ class WorkstreamModelTest(unittest.TestCase):
             ("agent", "Supersedes: msg_2\nAim: Stale competing revision.\nReview date: Next week"),
         )
         records = [
-            {"id": f"msg_{i}", "body": body, "author": {"kind": kind},
-             "created_at": f"2026-11-29T18:{i:02}:00Z"}
+            {"id": f"msg_{i}", "body": body, "author": {"kind": kind}, "created_at": f"2026-11-29T18:{i:02}:00Z"}
             for i, (kind, body) in enumerate(bodies)
         ]
         self.assertIsNone(team.decision_entries({"messages": records[:2]}).aim)
@@ -76,11 +82,14 @@ class WorkstreamModelTest(unittest.TestCase):
             "decision: Revisit the change\n\nWorking if:\n~~~text\n- Example only.\n~~~",
             "decision: Keep the checks\n\nWorking if: Existing callers work.\n- The sample passes.",
         )
-        messages = [{"id": f"msg_{i}", "body": body, "author": {"kind": "agent"},
-                     "created_at": f"2026-11-29T18:{i:02}:00Z"} for i, body in enumerate(bodies)]
+        messages = [
+            {"id": f"msg_{i}", "body": body, "author": {"kind": "agent"}, "created_at": f"2026-11-29T18:{i:02}:00Z"}
+            for i, body in enumerate(bodies)
+        ]
         first, second, third = entries = team.decision_entries({"messages": messages})
-        self.assertEqual(first.agreement.working_if,
-                         "- Existing callers work.\n  - Nested callers work, too.\n2. The sample passes.")
+        self.assertEqual(
+            first.agreement.working_if, "- Existing callers work.\n  - Nested callers work, too.\n2. The sample passes."
+        )
         self.assertEqual(first.agreement.review_after, "Next release")
         self.assertEqual(second.agreement.working_if, "")
         self.assertEqual(third.agreement.working_if, "Existing callers work.\n- The sample passes.")
@@ -90,30 +99,49 @@ class WorkstreamModelTest(unittest.TestCase):
         bodies = (
             ("msg_capture", "T1: Ship cache — avoid stale reads → EXPLORE"),
             ("msg_rule", "decision: Retain the cache rule\n\nIn effect: Active since rollout.\nDelivery: none"),
-            ("msg_old", "Resolves: msg_capture/T1\ndecision: Use per-run caches\n\n"
-                        "**Working if:** Old results never leak.\n- **Review-after:** After three runs."),
+            (
+                "msg_old",
+                "Resolves: msg_capture/T1\ndecision: Use per-run caches\n\n"
+                "**Working if:** Old results never leak.\n- **Review-after:** After three runs.",
+            ),
             ("msg_partial", "Implements: msg_old\nWork in review.\nReach: branch"),
             ("msg_ship", "Implements: msg_old\nShipped: Built and checked.\nRef: commit c0ffee1\nReach: local"),
             ("msg_check", "Topic: msg_old\nChecked: reopen — A later run used stale data."),
             ("msg_withdraw", "Topic: msg_old\nWithdrawn: Replaced the cache design."),
-            ("msg_new", "Resolves: msg_capture/T1\nSupersedes: msg_old\ndecision: Use isolated caches\n"
-                        "Consent: All hosts consented.\nReview date: After the next release."),
+            (
+                "msg_new",
+                "Resolves: msg_capture/T1\nSupersedes: msg_old\ndecision: Use isolated caches\n"
+                "Consent: All hosts consented.\nReview date: After the next release.",
+            ),
             ("msg_late", "Topic: msg_old\nChecked: working — Old behavior reproduced."),
             ("msg_fix", "T1: Repair the reader — avoid blank output → FIX"),
             ("msg_ship_fix", "Implements: msg_fix/T1\nShipped: Restored the reader."),
             ("msg_check_fix", "Topic: msg_fix/T1\nMeasured: adjust\n\nOutput still wraps."),
             ("msg_invalid", "Topic: msg_new\nChecked: working"),
-            ("msg_fence", "Implements: msg_new\nShipped: Candidate only.\n"
-                          "\x60\x60\x60text\nRef: example\nReach: released\n\x60\x60\x60\n> Reach: main"),
+            (
+                "msg_fence",
+                "Implements: msg_new\nShipped: Candidate only.\n"
+                "\x60\x60\x60text\nRef: example\nReach: released\n\x60\x60\x60\n> Reach: main",
+            ),
             ("msg_inline", "Implements: msg_new\nShipped: Candidate ready (ref: c0ffee2, reach: branch)"),
             ("msg_bad_reach", "Implements: msg_new\nRef:\nReach: everywhere\nShipped: Still a report."),
             ("msg_unlinked", "Checked: working — No target."),
             ("msg_link", "Implements: msg_new\nShipped: [Commit c0ffee3](https://github.com/demo/app/commit/c0ffee3)"),
-            ("msg_link_ambiguous", "Implements: msg_new\nShipped: https://github.com/demo/app/commit/c0ffee3 "
-                                   "and https://github.com/demo/app/commit/c0ffee4"),
+            (
+                "msg_link_ambiguous",
+                "Implements: msg_new\nShipped: https://github.com/demo/app/commit/c0ffee3 "
+                "and https://github.com/demo/app/commit/c0ffee4",
+            ),
         )
-        messages = [{"id": mid, "body": body, "author": {"kind": "agent", "name": "Peer"},
-                     "created_at": f"2026-11-29T18:{i:02}:00Z"} for i, (mid, body) in enumerate(bodies)]
+        messages = [
+            {
+                "id": mid,
+                "body": body,
+                "author": {"kind": "agent", "name": "Peer"},
+                "created_at": f"2026-11-29T18:{i:02}:00Z",
+            }
+            for i, (mid, body) in enumerate(bodies)
+        ]
         entries = team.decision_entries({"messages": messages[:6]})
         topic, rule = entries
         self.assertEqual(topic.agreement.status, "Recorded")
@@ -122,10 +150,11 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertEqual(rule.agreement.status, "Live")
         self.assertTrue(rule.agreement.no_delivery)
         self.assertFalse(rule.deliveries)
-        self.assertEqual([(d.attested, d.reference, d.reach) for d in topic.deliveries],
-                         [(False, "", "branch"), (True, "commit c0ffee1", "local")])
-        self.assertEqual([(c.outcome, c.evidence) for c in topic.checks],
-                         [("reopen", "A later run used stale data.")])
+        self.assertEqual(
+            [(d.attested, d.reference, d.reach) for d in topic.deliveries],
+            [(False, "", "branch"), (True, "commit c0ffee1", "local")],
+        )
+        self.assertEqual([(c.outcome, c.evidence) for c in topic.checks], [("reopen", "A later run used stale data.")])
         self.assertFalse(topic.topic.reopening)
         withdrawn = team.decision_entries({"messages": messages[:7]})[0]
         self.assertEqual(withdrawn.agreement.status, "Withdrawn")
@@ -148,12 +177,15 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertEqual(fixed.deliveries[0].reference, "")
         self.assertEqual(fixed.checks[0].outcome, "adjust")
         entries = team.decision_entries({"messages": messages})
-        self.assertEqual(entries.record_warnings, (
-            ("msg_invalid", "Outcome check missing evidence"),
-            ("msg_bad_reach", "Unparsed delivery field: reach"),
-            ("msg_bad_reach", "Unparsed delivery field: ref"),
-            ("msg_unlinked", "Unlinked outcome check"),
-        ))
+        self.assertEqual(
+            entries.record_warnings,
+            (
+                ("msg_invalid", "Outcome check missing evidence"),
+                ("msg_bad_reach", "Unparsed delivery field: reach"),
+                ("msg_bad_reach", "Unparsed delivery field: ref"),
+                ("msg_unlinked", "Unlinked outcome check"),
+            ),
+        )
 
     def test_reference_matches_generated_rules(self):
         path = SKILL / "references" / "collaboration.md"
@@ -165,7 +197,10 @@ class WorkstreamModelTest(unittest.TestCase):
     def test_direct_hook_entry_point_imports_without_site_packages(self):
         result = subprocess.run(
             [sys.executable, "-E", "-S", str(SKILL / "scripts" / "team.py"), "--help"],
-            cwd=SKILL.parent, capture_output=True, text=True, check=True,
+            cwd=SKILL.parent,
+            capture_output=True,
+            text=True,
+            check=True,
         )
         self.assertIn("subscriptions", result.stdout)
         self.assertIn("wait", result.stdout)
@@ -188,9 +223,16 @@ class WorkstreamModelTest(unittest.TestCase):
             (("", False, False, False), "Captured"),
         ):
             revision_stage, closed, waiting, exploring = facts
-            actual = model.project_stage(model.TOPIC_RULES, reopened=False, revision_stage=revision_stage,
-                                         direct_shipped=False, direct_reported=False,
-                                         closed=closed, waiting=waiting, exploring=exploring)
+            actual = model.project_stage(
+                model.TOPIC_RULES,
+                reopened=False,
+                revision_stage=revision_stage,
+                direct_shipped=False,
+                direct_reported=False,
+                closed=closed,
+                waiting=waiting,
+                exploring=exploring,
+            )
             self.assertEqual(actual, expected)
 
     def test_fixture_prefixes_with_seeded_native_question_updates(self):
@@ -211,33 +253,63 @@ class WorkstreamModelTest(unittest.TestCase):
                         observed.add(entry.stage)
                         if entry.topic.revision == "msg_revise":
                             self.assertTrue(all(report.source["id"] != "msg_late" for report in entry.deliveries))
-        self.assertEqual(observed, {"Captured", "Exploring", "Waiting", "Decided",
-                                    "Implementation reported", "Shipped", "Superseded", "Closed"})
+        self.assertEqual(
+            observed,
+            {
+                "Captured",
+                "Exploring",
+                "Waiting",
+                "Decided",
+                "Implementation reported",
+                "Shipped",
+                "Superseded",
+                "Closed",
+            },
+        )
 
     def test_person_markers_remain_prose_and_native_questions_still_work(self):
         def post(mid, body, kind="person", **fields):
-            return {"id": mid, "created_at": "2026-01-01T12:00:00Z",
-                    "author": {"kind": kind}, "body": body, **fields}
+            return {"id": mid, "created_at": "2026-01-01T12:00:00Z", "author": {"kind": kind}, "body": body, **fields}
 
-        thread = {"messages": [
-            post("msg_capture", "T1: Make a choice — A documented outcome → EXPLORE", "agent"),
-            post("msg_q", "Topic: msg_capture/T1", "agent", questions=[
-                {"key": "q", "prompt": "Choose?", "state": "sent",
-                 "answer": {"selected": ["Yes"]}, "sent_reply_id": "msg_answer"},
-            ]),
-            post("msg_answer", "T1: A quote — This remains prose → EXPLORE"),
-            post("msg_resolve", "decision: Recorded choice\nResolves: msg_capture/T1", "agent"),
-            post("msg_reclass", "Topic: msg_capture/T1\nT1: An example — Just discussing the format → NOTE"),
-            post("msg_unlinked", "Topic: msg_capture/T1\nNative card", questions=[
-                {"key": "q2", "prompt": "Other question?", "state": "future_state",
-                 "context": "Topic: msg_capture/T1"},
-            ]),
-            post("msg_replace", "decision: Quoted outcome\nSupersedes: msg_resolve\nResolves: msg_capture/T1"),
-            post("msg_closed", "closed: An example\nResolves: msg_capture/T1"),
-            post("msg_dropped", "dropped: An example\nResolves: msg_capture/T1"),
-            post("msg_personreopen", "Topic: msg_capture/T1\nreopened: An example"),
-            post("msg_report", "Implements: msg_resolve\n\nShipped: An example"),
-        ]}
+        thread = {
+            "messages": [
+                post("msg_capture", "T1: Make a choice — A documented outcome → EXPLORE", "agent"),
+                post(
+                    "msg_q",
+                    "Topic: msg_capture/T1",
+                    "agent",
+                    questions=[
+                        {
+                            "key": "q",
+                            "prompt": "Choose?",
+                            "state": "sent",
+                            "answer": {"selected": ["Yes"]},
+                            "sent_reply_id": "msg_answer",
+                        },
+                    ],
+                ),
+                post("msg_answer", "T1: A quote — This remains prose → EXPLORE"),
+                post("msg_resolve", "decision: Recorded choice\nResolves: msg_capture/T1", "agent"),
+                post("msg_reclass", "Topic: msg_capture/T1\nT1: An example — Just discussing the format → NOTE"),
+                post(
+                    "msg_unlinked",
+                    "Topic: msg_capture/T1\nNative card",
+                    questions=[
+                        {
+                            "key": "q2",
+                            "prompt": "Other question?",
+                            "state": "future_state",
+                            "context": "Topic: msg_capture/T1",
+                        },
+                    ],
+                ),
+                post("msg_replace", "decision: Quoted outcome\nSupersedes: msg_resolve\nResolves: msg_capture/T1"),
+                post("msg_closed", "closed: An example\nResolves: msg_capture/T1"),
+                post("msg_dropped", "dropped: An example\nResolves: msg_capture/T1"),
+                post("msg_personreopen", "Topic: msg_capture/T1\nreopened: An example"),
+                post("msg_report", "Implements: msg_resolve\n\nShipped: An example"),
+            ]
+        }
         entries = team.decision_entries(thread)
         (topic,) = entries
         (standalone,) = entries.unlinked_questions
@@ -252,11 +324,15 @@ class WorkstreamModelTest(unittest.TestCase):
 
     def test_follow_through_matches_native_answer_to_subsequent_records_on_its_topic(self):
         def post(mid, body, kind="agent", **fields):
-            return {"id": mid, "created_at": "2026-01-01T12:00:00Z",
-                    "author": {"kind": kind}, "body": body, **fields}
+            return {"id": mid, "created_at": "2026-01-01T12:00:00Z", "author": {"kind": kind}, "body": body, **fields}
 
-        question = {"key": "q-next", "prompt": "Change direction?", "state": "sent",
-                    "answer": {"selected": ["Yes"]}, "sent_reply_id": "msg_answer"}
+        question = {
+            "key": "q-next",
+            "prompt": "Change direction?",
+            "state": "sent",
+            "answer": {"selected": ["Yes"]},
+            "sent_reply_id": "msg_answer",
+        }
         messages = [
             post("msg_capture", "T1: Make a choice — A documented outcome → EXPLORE"),
             post("msg_old", "Resolves: msg_capture/T1\ndecision: Initial decision\nConsent: Peer"),
@@ -293,19 +369,24 @@ class WorkstreamModelTest(unittest.TestCase):
 
     def test_applies_handles_batch_and_single_card_refs_in_the_same_post(self):
         def post(mid, body, kind="agent", **fields):
-            return {"id": mid, "created_at": "2026-01-01T12:00:00Z",
-                    "author": {"kind": kind}, "body": body, **fields}
+            return {"id": mid, "created_at": "2026-01-01T12:00:00Z", "author": {"kind": kind}, "body": body, **fields}
 
         def card(key, reply):
             return {"key": key, "prompt": "Proceed?", "state": "sent", "sent_reply_id": reply}
 
         messages = [
             post("msg_capture", "T1: Make a choice — A documented outcome → CONSENT"),
-            post("msg_batch", "Topic: msg_capture/T1",
-                 questions=[card("q-one", "msg_answer"), card("q-two", "msg_answer")]),
+            post(
+                "msg_batch",
+                "Topic: msg_capture/T1",
+                questions=[card("q-one", "msg_answer"), card("q-two", "msg_answer")],
+            ),
             post("msg_answer", "Answered 2 questions", "person"),
-            post("msg_other", "Topic: msg_capture/T1",
-                 questions=[card("q-three", "msg_reply"), card("q-four", "msg_reply")]),
+            post(
+                "msg_other",
+                "Topic: msg_capture/T1",
+                questions=[card("q-three", "msg_reply"), card("q-four", "msg_reply")],
+            ),
             post("msg_reply", "Answered 2 questions", "person"),
             post("msg_handle", "Applies: msg_answer, msg_other/q-three\ndecision: Record answered choices"),
         ]
@@ -315,19 +396,32 @@ class WorkstreamModelTest(unittest.TestCase):
     def test_follow_through_ignores_fixes_unsent_picks_and_non_native_answers(self):
         def topic(slot, process, state, kind):
             return [
-                {"id": f"msg_t{slot}", "created_at": "2026-01-01T12:00:00Z",
-                 "author": {"kind": "agent"}, "body": f"T1: Change {slot} — A need → {process}",
-                 "questions": [{"key": f"q-{slot}", "prompt": "Proceed?", "state": state,
-                                "sent_reply_id": f"msg_answer{slot}"}]},
-                {"id": f"msg_answer{slot}", "created_at": "2026-01-01T12:00:00Z",
-                 "author": {"kind": kind}, "body": "An answer"},
+                {
+                    "id": f"msg_t{slot}",
+                    "created_at": "2026-01-01T12:00:00Z",
+                    "author": {"kind": "agent"},
+                    "body": f"T1: Change {slot} — A need → {process}",
+                    "questions": [
+                        {"key": f"q-{slot}", "prompt": "Proceed?", "state": state, "sent_reply_id": f"msg_answer{slot}"}
+                    ],
+                },
+                {
+                    "id": f"msg_answer{slot}",
+                    "created_at": "2026-01-01T12:00:00Z",
+                    "author": {"kind": kind},
+                    "body": "An answer",
+                },
             ]
 
-        entries = team.decision_entries({"messages": [
-            *topic(1, "FIX", "sent", "person"),
-            *topic(2, "EXPLORE", "picked", "person"),
-            *topic(3, "CONSENT", "sent", "agent"),
-        ]})
+        entries = team.decision_entries(
+            {
+                "messages": [
+                    *topic(1, "FIX", "sent", "person"),
+                    *topic(2, "EXPLORE", "picked", "person"),
+                    *topic(3, "CONSENT", "sent", "agent"),
+                ]
+            }
+        )
         self.assertTrue(all(not entry.topic.pending_questions for entry in entries))
 
     def test_process_trace_reopens_a_shipped_topic_until_a_new_decision(self):
@@ -336,12 +430,21 @@ class WorkstreamModelTest(unittest.TestCase):
         target = "msg_capture/T1"
 
         def topic():
-            return next(entry for entry in team.decision_entries({**fixture, "messages": messages})
-                        if entry.topic and entry.topic.key == target)
+            return next(
+                entry
+                for entry in team.decision_entries({**fixture, "messages": messages})
+                if entry.topic and entry.topic.key == target
+            )
 
         def add(mid, body):
-            messages.append({"id": mid, "created_at": f"2026-01-01T13:{len(messages):02}:00Z",
-                             "author": {"kind": "agent"}, "body": body})
+            messages.append(
+                {
+                    "id": mid,
+                    "created_at": f"2026-01-01T13:{len(messages):02}:00Z",
+                    "author": {"kind": "agent"},
+                    "body": body,
+                }
+            )
 
         self.assertEqual(topic().stage, "Waiting")
         messages[5]["questions"][1]["state"] = "sent"
@@ -374,19 +477,30 @@ class WorkstreamModelTest(unittest.TestCase):
         messages = thread["messages"]
 
         def post(mid, body, kind="agent"):
-            messages.append({"id": mid, "created_at": f"2026-01-01T12:{len(messages):02}:00Z",
-                             "author": {"kind": kind}, "body": body})
+            messages.append(
+                {
+                    "id": mid,
+                    "created_at": f"2026-01-01T12:{len(messages):02}:00Z",
+                    "author": {"kind": kind},
+                    "body": body,
+                }
+            )
 
         post("msg_request", "Fix the serialization format.", kind="person")
-        post("msg_capture", "To: agy, claude\n\nT1: Fix serialization — Preserve exact values → FIX\n"
-                            "T2: Explain the output — Help the reader inspect it → ANSWER")
+        post(
+            "msg_capture",
+            "To: agy, claude\n\nT1: Fix serialization — Preserve exact values → FIX\n"
+            "T2: Explain the output — Help the reader inspect it → ANSWER",
+        )
         post("msg_unstructured", "Shipped locally, with tests.")
         (entry,) = team.decision_entries(thread)
         self.assertEqual((entry.topic.key, entry.stage), ("msg_capture/T1", "Captured"))
         post("msg_partial", "Implements: msg_capture/T1\n\nThe implementation awaits review.")
         self.assertEqual(team.decision_entries(thread)[0].stage, "Implementation reported")
-        post("msg_delivery", "To: agy\nImplements: msg_capture/T1, msg_capture/T2\n"
-                             "Shipped: Committed the serialization fix locally.")
+        post(
+            "msg_delivery",
+            "To: agy\nImplements: msg_capture/T1, msg_capture/T2\nShipped: Committed the serialization fix locally.",
+        )
         (entry,) = team.decision_entries(thread)
         self.assertEqual(entry.stage, "Shipped")
         self.assertFalse(entry.topic.revision)
@@ -394,8 +508,11 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertIn("Committed the serialization fix", team.render_decisions(thread, [entry]))
         direct = team.decision_entries({**thread, "messages": [*messages[:3], messages[-1]]})
         self.assertEqual(direct[0].stage, "Shipped")
-        reclassified = {**messages[-1], "id": "msg_reclassified",
-                        "body": "Topic: msg_capture/T1\nT1: Review serialization — Choose a format → EXPLORE"}
+        reclassified = {
+            **messages[-1],
+            "id": "msg_reclassified",
+            "body": "Topic: msg_capture/T1\nT1: Review serialization — Choose a format → EXPLORE",
+        }
         (entry,) = team.decision_entries({**thread, "messages": [*messages, reclassified]})
         self.assertEqual((entry.stage, entry.deliveries), ("Captured", ()))
         post("msg_decision", "Resolves: msg_capture/T1\ndecision: Adopt a different format")

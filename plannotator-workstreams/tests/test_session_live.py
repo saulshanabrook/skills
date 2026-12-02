@@ -19,11 +19,14 @@ class SessionLiveTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.session = str(uuid4())
-        environment = patch.dict(os.environ, {
-            "CODEX_HOME": str(self.root / "env-codex"),
-            "CLAUDE_CONFIG_DIR": str(self.root / "env-claude"),
-            "ANTIGRAVITY_APP_DATA_DIR": str(self.root / "env-agy"),
-        })
+        environment = patch.dict(
+            os.environ,
+            {
+                "CODEX_HOME": str(self.root / "env-codex"),
+                "CLAUDE_CONFIG_DIR": str(self.root / "env-claude"),
+                "ANTIGRAVITY_APP_DATA_DIR": str(self.root / "env-agy"),
+            },
+        )
         environment.start()
         self.addCleanup(environment.stop)
 
@@ -62,12 +65,21 @@ class SessionLiveTest(unittest.TestCase):
         marker = root / "sessions" / "123.json"
         marker.parent.mkdir(parents=True)
         start = "Sat Nov 28 23:50:00 2026"
-        contents = {"pid": 123, "sessionId": self.session, "kind": "interactive", "pidDomain": "darwin",
-                    "procStart": start}
+        contents = {
+            "pid": 123,
+            "sessionId": self.session,
+            "kind": "interactive",
+            "pidDomain": "darwin",
+            "procStart": start,
+        }
         marker.write_text(json.dumps(contents), encoding="utf-8")
         command = ["/bin/ps", "-ww", "-p", "123", "-o", "lstart=", "-o", "comm="]
-        with patch("session_live.subprocess.run", return_value=subprocess.CompletedProcess(
-                command, 0, stdout=f"{start}    /Custom Root/bin/claude\n", stderr="")) as ps:
+        with patch(
+            "session_live.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                command, 0, stdout=f"{start}    /Custom Root/bin/claude\n", stderr=""
+            ),
+        ) as ps:
             self.assertTrue(is_session_live(registration))
             self.assertEqual(ps.call_args.args[0], command)
             self.assertEqual(ps.call_args.kwargs["env"]["TZ"], "UTC")

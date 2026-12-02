@@ -38,8 +38,7 @@ class WorkspaceTest(unittest.TestCase):
         self.patch(workspace.team, "journal_for", return_value=self.journal)
         self.patch(workspace.shutil, "which", side_effect=lambda host: f"/bin/{host}")
         self.patch(workspace, "is_session_live", return_value=False)
-        self.patch(workspace, "launch_directory",
-                   side_effect=lambda reg: Path(reg["cwd"]) if reg.get("cwd") else None)
+        self.patch(workspace, "launch_directory", side_effect=lambda reg: Path(reg["cwd"]) if reg.get("cwd") else None)
         env = patch.dict(os.environ, XDG_STATE_HOME=str(self.root))
         env.start()
         self.addCleanup(env.stop)
@@ -59,8 +58,13 @@ class WorkspaceTest(unittest.TestCase):
         thread = thread or self.thread
         folder = workspace.team.roster_dir(thread) / host / sid
         folder.mkdir(parents=True)
-        registration = {"host": host, "session": sid, "thread": thread,
-                        "project": str(project or self.root), "journal": str(self.journal)}
+        registration = {
+            "host": host,
+            "session": sid,
+            "thread": thread,
+            "project": str(project or self.root),
+            "journal": str(self.journal),
+        }
         if cwd:
             registration["cwd"] = str(cwd)
         (folder / "registration.json").write_text(json.dumps(registration))
@@ -68,8 +72,16 @@ class WorkspaceTest(unittest.TestCase):
         return sid
 
     def plan(self, action, **kwargs):
-        options = dict(thread=self.thread, project=self.root, host=[], session=[], cwd=[], dry_run=False,
-                       task=None, no_codex_memory=False)
+        options = dict(
+            thread=self.thread,
+            project=self.root,
+            host=[],
+            session=[],
+            cwd=[],
+            dry_run=False,
+            task=None,
+            no_codex_memory=False,
+        )
         return workspace.launch_plan(argparse.Namespace(action=action, **(options | kwargs)))
 
     def test_start_disables_memories_only_for_codex_when_requested(self):
@@ -80,8 +92,8 @@ class WorkspaceTest(unittest.TestCase):
                 if name.endswith(" (codex)"):
                     actual = shlex.split(command)
                     i = actual.index("--disable")
-                    self.assertEqual(actual[i:i + 2], ["--disable", "memories"])
-                    self.assertEqual(actual[:i] + actual[i + 2:], shlex.split(default[name]))
+                    self.assertEqual(actual[i : i + 2], ["--disable", "memories"])
+                    self.assertEqual(actual[:i] + actual[i + 2 :], shlex.split(default[name]))
                 else:
                     self.assertEqual(command, default[name])
 
@@ -101,11 +113,16 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("--prompt-interactive", shlex.split(panes[0][1]))
         self.assertIn(workspace.ORCHESTRATION_PROMPT, shlex.split(panes[0][1]))
         self.assertEqual(config("set", "orchestration", "ask"), "ask")
-        self.assertNotIn(workspace.ORCHESTRATION_PROMPT, shlex.split(self.plan("resume", host=["agy"], dry_run=True)[0][1]))
+        self.assertNotIn(
+            workspace.ORCHESTRATION_PROMPT, shlex.split(self.plan("resume", host=["agy"], dry_run=True)[0][1])
+        )
 
     def test_orchestration_offer_only_on_first_interactive_start(self):
         setting = workspace.team.workstreams_state_dir() / "orchestration.json"
-        with patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True):
+        with (
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(sys.stdout, "isatty", return_value=True),
+        ):
             with patch("builtins.input", return_value="") as ask:
                 self.plan("start", dry_run=True)
                 self.assertFalse(setting.exists())
@@ -126,10 +143,14 @@ class WorkspaceTest(unittest.TestCase):
         for host in workspace.team.HOSTS:
             self.register(host, self.root)
         self.patch(workspace, "is_session_live", return_value=True)
-        send = self.patch(workspace, "send_launcher_message",
-                          return_value={"thread_id": self.thread, "message_id": "msg_delivered"})
-        with (patch("builtins.input") as ask, contextlib.redirect_stdout(io.StringIO()),
-              contextlib.redirect_stderr(io.StringIO())):
+        send = self.patch(
+            workspace, "send_launcher_message", return_value={"thread_id": self.thread, "message_id": "msg_delivered"}
+        )
+        with (
+            patch("builtins.input") as ask,
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             self.assertEqual(self.plan("start", task="Investigate"), [])
         ask.assert_not_called()
         send.assert_called_once()
@@ -137,9 +158,25 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_start_targets_agy_for_focus_without_reordering_panes(self):
         run = self.patch(workspace.subprocess, "run")
-        with patch.object(sys, "argv",
-                          ["workspace", "start", self.title, "--project", str(self.root),
-                           "--layout", "tabs", "--host", "codex", "--host", "agy", "--host", "claude"]):
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "workspace",
+                "start",
+                self.title,
+                "--project",
+                str(self.root),
+                "--layout",
+                "tabs",
+                "--host",
+                "codex",
+                "--host",
+                "agy",
+                "--host",
+                "claude",
+            ],
+        ):
             workspace.main()
         launch = run.call_args.args[0]
         self.assertEqual(launch[3:5], ["tabs", "2"])
@@ -150,21 +187,39 @@ class WorkspaceTest(unittest.TestCase):
         receipts = workspace.team.roster_dir(self.thread) / "startup"
         directory = self.root / "agy project"
         directory.mkdir()
-        failures = iter((subprocess.CalledProcessError(1, ["/usr/bin/osascript"]),
-                         PermissionError(13, "iTerm dispatch denied")))
+        failures = iter(
+            (subprocess.CalledProcessError(1, ["/usr/bin/osascript"]), PermissionError(13, "iTerm dispatch denied"))
+        )
 
         def fail(command, *, check):
             self.assertEqual(command[0], "/usr/bin/osascript")
             self.assertTrue(check)
-            unmarked = [path for path in receipts.glob("*.json")
-                        if "dispatch_failure" not in json.loads(path.read_text())]
+            unmarked = [
+                path for path in receipts.glob("*.json") if "dispatch_failure" not in json.loads(path.read_text())
+            ]
             self.assertEqual(len(unmarked), 1)
             raise next(failures)
 
         run = self.patch(workspace.subprocess, "run", side_effect=fail)
-        with patch.object(sys, "argv", ["workspace", "start", self.thread, "--project", str(self.root),
-                                       "--host", "agy", "--host", "claude", "--cwd", f"agy={directory}",
-                                       "--cwd", f"claude={self.root}"]):
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "workspace",
+                "start",
+                self.thread,
+                "--project",
+                str(self.root),
+                "--host",
+                "agy",
+                "--host",
+                "claude",
+                "--cwd",
+                f"agy={directory}",
+                "--cwd",
+                f"claude={self.root}",
+            ],
+        ):
             for _ in range(2):
                 with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
                     workspace.main()
@@ -180,12 +235,23 @@ class WorkspaceTest(unittest.TestCase):
             self.assertEqual(UUID(path.stem).version, 4)
             self.assertEqual(datetime.fromisoformat(receipt["started_at"]).tzinfo, timezone.utc)
             self.assertEqual(receipt["project"], str(self.root))
-            self.assertEqual(receipt["hosts"], {
-                "agy": {"cwd": str(directory), "resumed_session": None, "expects_hello": True,
-                        "prior_sessions": []},
-                "claude": {"cwd": str(self.root), "resumed_session": None, "expects_hello": True,
-                           "prior_sessions": [prior]},
-            })
+            self.assertEqual(
+                receipt["hosts"],
+                {
+                    "agy": {
+                        "cwd": str(directory),
+                        "resumed_session": None,
+                        "expects_hello": True,
+                        "prior_sessions": [],
+                    },
+                    "claude": {
+                        "cwd": str(self.root),
+                        "resumed_session": None,
+                        "expects_hello": True,
+                        "prior_sessions": [prior],
+                    },
+                },
+            )
         self.assertCountEqual(outcomes, [{"returncode": 1}, {"errno": 13}])
 
     def test_dispatch_error_survives_failure_to_update_the_attempt_receipt(self):
@@ -199,19 +265,30 @@ class WorkspaceTest(unittest.TestCase):
 
         write = self.patch(workspace.team, "save", side_effect=save)
         output = io.StringIO()
-        with patch.object(sys, "argv", ["workspace", "start", self.thread, "--project", str(self.root),
-                                       "--host", "agy"]), contextlib.redirect_stderr(output), self.assertRaises(SystemExit):
+        with (
+            patch.object(
+                sys, "argv", ["workspace", "start", self.thread, "--project", str(self.root), "--host", "agy"]
+            ),
+            contextlib.redirect_stderr(output),
+            self.assertRaises(SystemExit),
+        ):
             workspace.main()
         self.assertEqual(write.call_count, 2)
         self.assertEqual(output.getvalue(), "iTerm dispatch failed\n")
-        path, = (workspace.team.roster_dir(self.thread) / "startup").glob("*.json")
+        (path,) = (workspace.team.roster_dir(self.thread) / "startup").glob("*.json")
         self.assertNotIn("dispatch_failure", json.loads(path.read_text()))
 
     def test_dry_run_previews_hello_without_dispatching_or_recording_attempt(self):
         run = self.patch(workspace.subprocess, "run")
         create = self.patch(workspace, "create_thread")
-        with patch.object(sys, "argv", ["workspace", "start", "New plan", "--project", str(self.root),
-                                       "--host", "agy", "--dry-run"]), contextlib.redirect_stdout(io.StringIO()) as output:
+        with (
+            patch.object(
+                sys,
+                "argv",
+                ["workspace", "start", "New plan", "--project", str(self.root), "--host", "agy", "--dry-run"],
+            ),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
             workspace.main()
         self.assertIn("Would create Inbox thread 'New plan'", output.getvalue())
         self.assertIn("Hello: registered and subscribed", output.getvalue())
@@ -222,11 +299,10 @@ class WorkspaceTest(unittest.TestCase):
     def test_resume_leaves_focus_to_iterm_even_when_opening_agy(self):
         sid = self.register("agy", self.root)
         run = self.patch(workspace.subprocess, "run")
-        with patch.object(sys, "argv",
-                          ["workspace", "resume", self.title, "--project", str(self.root)]):
+        with patch.object(sys, "argv", ["workspace", "resume", self.title, "--project", str(self.root)]):
             workspace.main()
         self.assertEqual(run.call_args.args[0][3:5], ["split", "0"])
-        receipt, = (workspace.team.roster_dir(self.thread) / "startup").glob("*.json")
+        (receipt,) = (workspace.team.roster_dir(self.thread) / "startup").glob("*.json")
         expected = json.loads(receipt.read_text())["hosts"]["agy"]
         self.assertEqual(expected["resumed_session"], sid)
         self.assertFalse(expected["expects_hello"])
@@ -242,17 +318,63 @@ class WorkspaceTest(unittest.TestCase):
         aliased.symlink_to(first_dir)
         agy_id = self.register("agy", aliased)
         plan = self.plan("resume", thread=self.title, cwd=[f"claude={second_dir}"])
-        self.assertEqual([(label, shlex.split(cmd)) for label, cmd in plan], [
-            (f"{self.title} (codex)", ["cd", "--", str(first_dir), "&&", "/bin/codex", "resume",
-                                       "--sandbox", "danger-full-access", "--ask-for-approval", "never",
-                                       "--config", 'model_reasoning_effort="medium"', codex_id]),
-            (f"{self.title} (claude)", ["cd", "--", str(second_dir), "&&", "/bin/claude",
-                                        "--dangerously-skip-permissions", "--effort", "medium",
-                                        "--name", self.title, "--model", "sonnet", "--resume", claude_id]),
-            (f"{self.title} (agy)", ["cd", "--", str(aliased), "&&", "/bin/agy",
-                                     "--dangerously-skip-permissions", "--effort", "medium",
-                                     "--conversation", agy_id]),
-        ])
+        self.assertEqual(
+            [(label, shlex.split(cmd)) for label, cmd in plan],
+            [
+                (
+                    f"{self.title} (codex)",
+                    [
+                        "cd",
+                        "--",
+                        str(first_dir),
+                        "&&",
+                        "/bin/codex",
+                        "resume",
+                        "--sandbox",
+                        "danger-full-access",
+                        "--ask-for-approval",
+                        "never",
+                        "--config",
+                        'model_reasoning_effort="medium"',
+                        codex_id,
+                    ],
+                ),
+                (
+                    f"{self.title} (claude)",
+                    [
+                        "cd",
+                        "--",
+                        str(second_dir),
+                        "&&",
+                        "/bin/claude",
+                        "--dangerously-skip-permissions",
+                        "--effort",
+                        "medium",
+                        "--name",
+                        self.title,
+                        "--model",
+                        "sonnet",
+                        "--resume",
+                        claude_id,
+                    ],
+                ),
+                (
+                    f"{self.title} (agy)",
+                    [
+                        "cd",
+                        "--",
+                        str(aliased),
+                        "&&",
+                        "/bin/agy",
+                        "--dangerously-skip-permissions",
+                        "--effort",
+                        "medium",
+                        "--conversation",
+                        agy_id,
+                    ],
+                ),
+            ],
+        )
 
     def test_ambiguous_session_requires_explicit_selection(self):
         self.register("codex", self.root)
@@ -260,7 +382,7 @@ class WorkspaceTest(unittest.TestCase):
         self.register("claude", self.root)
         with self.assertRaisesRegex(ValueError, "Choose a registered codex"):
             self.plan("resume")
-        (_, cmd), = self.plan("resume", session=[f"codex={chosen}"])
+        ((_, cmd),) = self.plan("resume", session=[f"codex={chosen}"])
         self.assertEqual(shlex.split(cmd)[-1], chosen)
 
     def test_new_agents_receive_join_prompt_and_bypass_permissions(self):
@@ -287,8 +409,12 @@ class WorkspaceTest(unittest.TestCase):
         project = self.root / "saved checkout"
         project.mkdir()
         codex_id, claude_id, agy_id = [str(uuid4()) for _ in range(3)]
-        with patch.dict(os.environ, CODEX_HOME=str(self.root), CLAUDE_CONFIG_DIR=str(self.root),
-                        ANTIGRAVITY_APP_DATA_DIR=str(self.root)):
+        with patch.dict(
+            os.environ,
+            CODEX_HOME=str(self.root),
+            CLAUDE_CONFIG_DIR=str(self.root),
+            ANTIGRAVITY_APP_DATA_DIR=str(self.root),
+        ):
             codex_log = self.root / "sessions/2026/11/28" / f"rollout-{codex_id}.jsonl"
             claude_log = self.root / "projects/example" / f"{claude_id}.jsonl"
             agy_log = self.root / "brain" / agy_id / ".system_generated/logs/transcript.jsonl"
@@ -301,18 +427,18 @@ class WorkspaceTest(unittest.TestCase):
                 path.write_text(json.dumps(row) + "\n")
             with contextlib.closing(sqlite3.connect(self.root / "conversation_summaries.db")) as db:
                 db.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT)")
-                db.execute("INSERT INTO conversation_summaries VALUES (?, ?)",
-                           (agy_id, json.dumps([project.as_uri()])))
+                db.execute("INSERT INTO conversation_summaries VALUES (?, ?)", (agy_id, json.dumps([project.as_uri()])))
                 db.commit()
             selections = [f"codex={codex_id}", f"claude={claude_id}", f"agy={agy_id}"]
             plan = self.plan("start", session=selections)
-            for (_, cmd), sid, flag in zip(plan, [codex_id, claude_id, agy_id],
-                                          ["resume", "--resume", "--conversation"]):
+            for (_, cmd), sid, flag in zip(
+                plan, [codex_id, claude_id, agy_id], ["resume", "--resume", "--conversation"]
+            ):
                 args = shlex.split(cmd)
                 self.assertEqual(args[2], str(project))
                 self.assertIn(flag, args[:-1])
                 suffix = [sid, "--prompt-interactive"] if sid == agy_id else [sid]
-                self.assertEqual(args[-len(suffix) - 1:-1], suffix)
+                self.assertEqual(args[-len(suffix) - 1 : -1], suffix)
                 self.assertIn(f"join Inbox thread {self.thread}", args[-1])
                 self.assertIn("Register this session, subscribe", args[-1])
                 if sid == codex_id:
@@ -331,11 +457,24 @@ class WorkspaceTest(unittest.TestCase):
         primary = self.root / "primary repo"
         linked = self.root / "linked checkout"
         subprocess.run(["git", "init", "-q", str(primary)], check=True)
-        subprocess.run(["git", "-C", str(primary), "-c", "user.name=Test",
-                        "-c", "user.email=test@example.invalid", "commit", "-qm", "Initial",
-                        "--allow-empty", "--no-gpg-sign"], check=True)
-        subprocess.run(["git", "-C", str(primary), "worktree", "add", "-q", "--detach", str(linked)],
-                       check=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(primary),
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "Initial",
+                "--allow-empty",
+                "--no-gpg-sign",
+            ],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(primary), "worktree", "add", "-q", "--detach", str(linked)], check=True)
         local_journal = self.root / "worktree.jsonl"
         local_journal.write_text("")
         self.patch(workspace.Path, "cwd", return_value=linked)
@@ -350,16 +489,15 @@ class WorkspaceTest(unittest.TestCase):
             self.plan("start", project=linked, host=["codex"])
         for lookup in (find_journal, lambda project: self.journal if project == primary else local_journal):
             workspace.team.journal_for.side_effect = lookup
-            (_, command), = self.plan("start", thread=self.title, project=None, host=["codex"])
+            ((_, command),) = self.plan("start", thread=self.title, project=None, host=["codex"])
             self.assertEqual(shlex.split(command)[2], str(linked))
-            self.assertIn(f"join Inbox thread {self.thread} in {shlex.quote(str(primary))}",
-                          shlex.split(command)[-1])
+            self.assertIn(f"join Inbox thread {self.thread} in {shlex.quote(str(primary))}", shlex.split(command)[-1])
         with self.assertRaises(ValueError) as error:
             self.plan("start", thread="msg_missing", project=None, host=["codex"])
         self.assertIn(f"{linked} or its main checkout {primary}", str(error.exception))
         create = self.patch(workspace, "create_thread", return_value=("msg_created", primary))
         with contextlib.redirect_stdout(io.StringIO()):
-            (_, command), = self.plan("start", thread="New worktree task", project=None, host=["codex"])
+            ((_, command),) = self.plan("start", thread="New worktree task", project=None, host=["codex"])
         create.assert_called_once_with("New worktree task", primary)
         self.assertEqual(shlex.split(command)[2], str(linked))
 
@@ -380,16 +518,24 @@ class WorkspaceTest(unittest.TestCase):
         canonical = self.root / "canonical project"
         canonical.mkdir()
         response = json.dumps({"thread_id": "msg_new", "new_thread": True, "project": {"root": str(canonical)}})
-        run = self.patch(workspace.subprocess, "run",
-                         return_value=subprocess.CompletedProcess([], 0, response, ""))
+        run = self.patch(workspace.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, response, ""))
         title = "New plan"
-        with patch.dict(os.environ, CODEX_THREAD_ID="outer-codex", CLAUDE_CODE_SESSION_ID="outer-claude",
-                        ANTIGRAVITY_CONVERSATION_ID="outer-agy", PLANNOTATOR_DATA_DIR=str(self.root)):
+        with patch.dict(
+            os.environ,
+            CODEX_THREAD_ID="outer-codex",
+            CLAUDE_CODE_SESSION_ID="outer-claude",
+            ANTIGRAVITY_CONVERSATION_ID="outer-agy",
+            PLANNOTATOR_DATA_DIR=str(self.root),
+        ):
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 panes = self.plan("start", thread=title)
         self.assertEqual(len(panes), 3)
-        self.assertTrue(all(f"join Inbox thread msg_new in {shlex.quote(str(canonical))}" in shlex.split(cmd)[-1]
-                            for _, cmd in panes))
+        self.assertTrue(
+            all(
+                f"join Inbox thread msg_new in {shlex.quote(str(canonical))}" in shlex.split(cmd)[-1]
+                for _, cmd in panes
+            )
+        )
         self.assertIn("Created Inbox thread 'New plan' (msg_new)", output.getvalue())
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0], ["plannotator", "inbox", "call", "send_message", "-"])
@@ -397,18 +543,20 @@ class WorkspaceTest(unittest.TestCase):
         self.assertTrue(set(workspace.team.HOSTS.values()).isdisjoint(options["env"]))
         self.assertEqual(options["env"]["PLANNOTATOR_DATA_DIR"], str(self.root))
         payload = json.loads(options["input"])
-        self.assertEqual((payload["subject"], payload["thread"], payload["project_path"]),
-                         (title, title, str(self.root)))
+        self.assertEqual(
+            (payload["subject"], payload["thread"], payload["project_path"]), (title, title, str(self.root))
+        )
         prefix, key = payload["idempotency_key"].split("/")
         self.assertEqual(prefix, "workstream-start")
         self.assertEqual(UUID(key).version, 5)
 
     def test_start_posts_task_verbatim_before_agy_joins_and_has_a_stable_retry_key(self):
-        send = self.patch(workspace, "send_launcher_message",
-                          return_value={"thread_id": self.thread, "message_id": "msg_task"})
+        send = self.patch(
+            workspace, "send_launcher_message", return_value={"thread_id": self.thread, "message_id": "msg_task"}
+        )
         task = "Compare the designs.\n\nInclude a table."
         with contextlib.redirect_stdout(io.StringIO()):
-            (_, command), = self.plan("start", host=["agy"], task=task)
+            ((_, command),) = self.plan("start", host=["agy"], task=task)
             self.plan("start", host=["agy"], task=task)
         payload = send.call_args.args[0]
         self.assertEqual(payload["body"], "To: agy\n\n" + task)
@@ -435,12 +583,21 @@ class WorkspaceTest(unittest.TestCase):
 
         def send(payload):
             opener = "thread" in payload
-            record = {"id": "msg_new" if opener else "msg_task", "thread_id": "msg_new",
-                      "thread_name": "New plan", "body": payload["body"], "author": {"kind": "agent"}}
+            record = {
+                "id": "msg_new" if opener else "msg_task",
+                "thread_id": "msg_new",
+                "thread_name": "New plan",
+                "body": payload["body"],
+                "author": {"kind": "agent"},
+            }
             with self.journal.open("a") as stream:
                 stream.write(json.dumps({"seq": 1 if opener else 2, "kind": "message", "record": record}) + "\n")
-            return {"thread_id": "msg_new", "message_id": record["id"], "new_thread": opener,
-                    "project": {"root": str(self.root)}}
+            return {
+                "thread_id": "msg_new",
+                "message_id": record["id"],
+                "new_thread": opener,
+                "project": {"root": str(self.root)},
+            }
 
         self.patch(workspace, "send_launcher_message", side_effect=send)
         cli_args = ["msg_new", "--project", str(self.root), "--host", "agy", "--session", agy_session]
@@ -497,18 +654,33 @@ class WorkspaceTest(unittest.TestCase):
     def test_pause_uses_the_session_selected_by_uuid(self):
         self.register("claude")
         chosen = self.register("claude")
-        self.patch(sys, "argv", ["workspace", "pause", self.title, "--project", str(self.root),
-                                 "--session", f"claude={chosen}"])
+        self.patch(
+            sys,
+            "argv",
+            ["workspace", "pause", self.title, "--project", str(self.root), "--session", f"claude={chosen}"],
+        )
         run = self.patch(workspace.subprocess, "run")
         with contextlib.redirect_stdout(io.StringIO()):
             workspace.main()
-        run.assert_called_once_with([sys.executable, "-B", workspace.team.__file__, "stop", self.thread,
-                                     "--host", "claude", "--session", chosen], check=True)
+        run.assert_called_once_with(
+            [
+                sys.executable,
+                "-B",
+                workspace.team.__file__,
+                "stop",
+                self.thread,
+                "--host",
+                "claude",
+                "--session",
+                chosen,
+            ],
+            check=True,
+        )
 
     def test_resuming_a_paused_session_restores_its_subscription(self):
         sid = self.register("agy", self.root)
         (workspace.team.roster_dir(self.thread) / "agy" / sid / "enabled").unlink()
-        (_, command), = self.plan("resume")
+        ((_, command),) = self.plan("resume")
         args = shlex.split(command)
         self.assertEqual(args[-3:-1], [sid, "--prompt-interactive"])
         self.assertIn(f"rejoin Inbox thread {self.thread}", args[-1])
@@ -551,9 +723,11 @@ class WorkspaceTest(unittest.TestCase):
         run = self.patch(workspace.subprocess, "run")
         with contextlib.redirect_stdout(io.StringIO()):
             workspace.main()
-        run.assert_called_once_with([sys.executable, "-B", workspace.team.__file__, "stop", self.thread,
-                                     "--host", "agy", "--session", sid], check=True)
-        (_, command), = self.plan("resume", thread=self.title, project=None)
+        run.assert_called_once_with(
+            [sys.executable, "-B", workspace.team.__file__, "stop", self.thread, "--host", "agy", "--session", sid],
+            check=True,
+        )
+        ((_, command),) = self.plan("resume", thread=self.title, project=None)
         self.assertIn(f"rejoin Inbox thread {self.thread} in {shlex.quote(str(project))}", shlex.split(command)[-1])
 
     def test_status_uses_the_registered_project_for_a_name_and_accepts_a_bare_id(self):
@@ -577,20 +751,51 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_status_shows_a_bounded_overview_and_can_show_one_record(self):
         author = {"kind": "agent", "name": "Antigravity"}
-        record = {"thread_id": self.thread, "subject": self.title, "messages": [
-            {"id": "msg_question", "created_at": "2026-11-28T01:00:00Z", "author": author,
-             "questions": [{"key": "q-sent", "prompt": "Which option?", "state": "sent",
+        record = {
+            "thread_id": self.thread,
+            "subject": self.title,
+            "messages": [
+                {
+                    "id": "msg_question",
+                    "created_at": "2026-11-28T01:00:00Z",
+                    "author": author,
+                    "questions": [
+                        {
+                            "key": "q-sent",
+                            "prompt": "Which option?",
+                            "state": "sent",
                             "context": "Option A avoids a second store.",
                             "choices": [{"label": "Option A"}, {"label": "Option B"}],
-                            "why": "It is easier to maintain.", "sent_reply_id": "msg_answer",
-                            "answer": {"selected": ["Option A"], "note": "Use it for this stream."}},
-                           {"key": "q-other", "prompt": "Which renderer?", "state": "open",
-                            "context": "This is the renderer context."}]},
-            {"id": "msg_answer", "created_at": "2026-11-28T01:30:00Z", "author": {"kind": "person"},
-             "body": "Option A is my answer.", "reply_to": "msg_question"},
-            {"id": "msg_outcome", "created_at": "2026-11-28T02:00:00Z", "author": author, "reply_to": "msg_question",
-             "body": "decision: " + "Use the Inbox " * 10 + "\n\nWhy: The reasoning is available in details. (msg_answer)"},
-        ]}
+                            "why": "It is easier to maintain.",
+                            "sent_reply_id": "msg_answer",
+                            "answer": {"selected": ["Option A"], "note": "Use it for this stream."},
+                        },
+                        {
+                            "key": "q-other",
+                            "prompt": "Which renderer?",
+                            "state": "open",
+                            "context": "This is the renderer context.",
+                        },
+                    ],
+                },
+                {
+                    "id": "msg_answer",
+                    "created_at": "2026-11-28T01:30:00Z",
+                    "author": {"kind": "person"},
+                    "body": "Option A is my answer.",
+                    "reply_to": "msg_question",
+                },
+                {
+                    "id": "msg_outcome",
+                    "created_at": "2026-11-28T02:00:00Z",
+                    "author": author,
+                    "reply_to": "msg_question",
+                    "body": "decision: "
+                    + "Use the Inbox " * 10
+                    + "\n\nWhy: The reasoning is available in details. (msg_answer)",
+                },
+            ],
+        }
         entries = workspace.team.decision_entries(record)
         overview = workspace.render_decision_overview(record, entries, 80)
         self.assertIn("UPDATED (LOCAL)", overview)
@@ -621,18 +826,34 @@ class WorkspaceTest(unittest.TestCase):
             self.assertNotIn("Which option?", output.getvalue())
 
     def test_status_json_uses_observer_and_has_no_old_command_aliases(self):
-        record = {"thread_id": self.thread, "messages": [{
-            "id": "msg_fix", "created_at": "2026-11-28T01:00:00Z", "author": {"kind": "agent"},
-            "body": "T1: Repair startup — keep the pane responsive → FIX",
-        }]}
+        record = {
+            "thread_id": self.thread,
+            "messages": [
+                {
+                    "id": "msg_fix",
+                    "created_at": "2026-11-28T01:00:00Z",
+                    "author": {"kind": "agent"},
+                    "body": "T1: Repair startup — keep the pane responsive → FIX",
+                }
+            ],
+        }
         self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
         self.patch(workspace.team, "read_window_decisions", return_value=record)
-        native = self.patch(workspace, "observe", return_value={
-            "as_of": "2026-11-28T02:00:00Z", "state": "active", "sessions": [],
-            "idle": "all_idle", "findings": [{"type": "all_idle", "source": "msg_fix"}],
-        })
-        with patch.object(sys, "argv", ["workspace", "status", self.thread, "1", "--json"]), \
-                contextlib.redirect_stdout(io.StringIO()) as out:
+        native = self.patch(
+            workspace,
+            "observe",
+            return_value={
+                "as_of": "2026-11-28T02:00:00Z",
+                "state": "active",
+                "sessions": [],
+                "idle": "all_idle",
+                "findings": [{"type": "all_idle", "source": "msg_fix"}],
+            },
+        )
+        with (
+            patch.object(sys, "argv", ["workspace", "status", self.thread, "1", "--json"]),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
             workspace.main()
         native.assert_called_once_with(record, inspect_native=True)
         payload = json.loads(out.getvalue())
@@ -641,29 +862,49 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(payload["observation"]["findings"][0]["source"], "msg_fix")
 
         for removed in ("health", "decisions"):
-            with self.subTest(removed=removed), patch.object(sys, "argv", ["workspace", removed, self.thread]), \
-                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            with (
+                self.subTest(removed=removed),
+                patch.object(sys, "argv", ["workspace", removed, self.thread]),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as error,
+            ):
                 workspace.main()
             self.assertEqual(error.exception.code, 2)
 
     def test_status_json_counts_open_cards_and_keeps_picked_wait_evidence(self):
-        linked = [{"key": "q-open", "prompt": "Linked open?", "state": "open"},
-                  {"key": "q-picked", "prompt": "Linked picked?", "state": "picked"}]
-        unlinked = [{"key": "q-open", "prompt": "Unlinked open?", "state": "open"},
-                    {"key": "q-closed", "prompt": "Unlinked closed?", "state": "closed"}]
-        record = {"thread_id": self.thread, "messages": [
-            {"id": "msg_fix", "created_at": "2026-11-28T01:00:00Z", "author": {"kind": "agent"},
-             "body": "T1: Repair startup — keep the pane responsive → EXPLORE",
-             "questions": linked},
-            {"id": "msg_question", "created_at": "2026-11-28T01:01:00Z", "author": {"kind": "agent"},
-             "questions": unlinked},
-        ]}
+        linked = [
+            {"key": "q-open", "prompt": "Linked open?", "state": "open"},
+            {"key": "q-picked", "prompt": "Linked picked?", "state": "picked"},
+        ]
+        unlinked = [
+            {"key": "q-open", "prompt": "Unlinked open?", "state": "open"},
+            {"key": "q-closed", "prompt": "Unlinked closed?", "state": "closed"},
+        ]
+        record = {
+            "thread_id": self.thread,
+            "messages": [
+                {
+                    "id": "msg_fix",
+                    "created_at": "2026-11-28T01:00:00Z",
+                    "author": {"kind": "agent"},
+                    "body": "T1: Repair startup — keep the pane responsive → EXPLORE",
+                    "questions": linked,
+                },
+                {
+                    "id": "msg_question",
+                    "created_at": "2026-11-28T01:01:00Z",
+                    "author": {"kind": "agent"},
+                    "questions": unlinked,
+                },
+            ],
+        }
         self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
         self.patch(workspace.team, "read_window_decisions", return_value=record)
         self.patch(sys, "argv", ["workspace", "status", self.thread, "--json"])
-        for count, expected_blockers in ((2, [("msg_fix", "q-open"), ("msg_fix", "q-picked"),
-                                              ("msg_question", "q-open")]),
-                                         (0, [("msg_fix", "q-picked")])):
+        for count, expected_blockers in (
+            (2, [("msg_fix", "q-open"), ("msg_fix", "q-picked"), ("msg_question", "q-open")]),
+            (0, [("msg_fix", "q-picked")]),
+        ):
             with self.subTest(open_cards=count), contextlib.redirect_stdout(io.StringIO()) as out:
                 workspace.main()
             payload = json.loads(out.getvalue())
@@ -673,8 +914,13 @@ class WorkspaceTest(unittest.TestCase):
             self.assertEqual(observation["state"], "waiting")
             self.assertEqual(observation["source"], "msg_fix")
             self.assertEqual(observation["basis"], "msg_fix/T1")
-            self.assertEqual(observation["blockers"], [{"reason": "waiting for person", "source": source,
-                                                         "question": key} for source, key in expected_blockers])
+            self.assertEqual(
+                observation["blockers"],
+                [
+                    {"reason": "waiting for person", "source": source, "question": key}
+                    for source, key in expected_blockers
+                ],
+            )
             linked[0]["state"] = unlinked[0]["state"] = "skipped"
 
     def test_default_status_entry_points_skip_native_reads_and_fit_dumb_terminal(self):
@@ -682,20 +928,35 @@ class WorkspaceTest(unittest.TestCase):
         native = self.root / "native"
         log = native / "sessions" / "2026" / "11" / "28" / f"rollout-{sid}.jsonl"
         log.parent.mkdir(parents=True)
-        log.write_text(json.dumps({"type": "session_meta", "timestamp": "2026-11-28T01:00:00Z",
-                                   "payload": {"id": sid, "source": "cli"}}) + "\n")
+        log.write_text(
+            json.dumps(
+                {"type": "session_meta", "timestamp": "2026-11-28T01:00:00Z", "payload": {"id": sid, "source": "cli"}}
+            )
+            + "\n"
+        )
         marker = native / "thread-writer-locks" / f"{sid}.lock"
         marker.parent.mkdir()
         member = workspace.team.roster_dir(self.thread) / "codex" / sid / "registration.json"
         member.write_text(json.dumps(json.loads(member.read_text()) | {"log": str(log)}))
-        record = {"thread_id": self.thread, "subject": "長い題名" * 40, "messages": [
-            {"id": "msg_fix", "created_at": "2026-11-28T01:00:00Z",
-             "author": {"kind": "agent", "host": "codex", "session": sid},
-             "body": "Aim: " + "長い目的 " * 40 + "\nT1: Repair startup — keep the pane responsive → FIX",
-             "questions": [{"key": "q-one", "prompt": "Is startup fixed?", "state": "open"}]},
-            {"id": "msg_other", "created_at": "2026-11-28T01:09:00Z",
-             "author": {"kind": "agent", "host": "codex", "session": str(uuid4())}, "body": "FYI"},
-        ]}
+        record = {
+            "thread_id": self.thread,
+            "subject": "長い題名" * 40,
+            "messages": [
+                {
+                    "id": "msg_fix",
+                    "created_at": "2026-11-28T01:00:00Z",
+                    "author": {"kind": "agent", "host": "codex", "session": sid},
+                    "body": "Aim: " + "長い目的 " * 40 + "\nT1: Repair startup — keep the pane responsive → FIX",
+                    "questions": [{"key": "q-one", "prompt": "Is startup fixed?", "state": "open"}],
+                },
+                {
+                    "id": "msg_other",
+                    "created_at": "2026-11-28T01:09:00Z",
+                    "author": {"kind": "agent", "host": "codex", "session": str(uuid4())},
+                    "body": "FYI",
+                },
+            ],
+        }
         self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
         self.patch(workspace.team, "read_window_decisions", return_value=record)
         self.patch(sys, "argv", ["workspace", "status", self.thread])
@@ -708,6 +969,7 @@ class WorkspaceTest(unittest.TestCase):
                 if isinstance(path, (str, bytes, os.PathLike)):
                     self.assertNotIn(Path(os.fsdecode(path)).suffix, {".jsonl", ".db", ".sqlite"})
                 return open_path(path, *args, **kwargs)
+
             return checked
 
         async def read_browser(app):
@@ -719,19 +981,27 @@ class WorkspaceTest(unittest.TestCase):
         browser_output = []
         with marker.open("wb") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
-            with patch.dict(os.environ, TERM="dumb", TTY_COMPATIBLE="1", COLUMNS="120"), \
-                    patch("workstream_audit.datetime", wraps=datetime) as clock, \
-                    patch.object(Path, "open", guard(Path.open)), \
-                    patch.object(builtins, "open", guard(builtins.open)), \
-                    patch.object(sqlite3, "connect", side_effect=AssertionError("native database opened")), \
-                    patch.object(DecisionBrowser, "run", autospec=True,
-                                 side_effect=lambda app: browser_output.append(asyncio.run(read_browser(app)))):
+            with (
+                patch.dict(os.environ, TERM="dumb", TTY_COMPATIBLE="1", COLUMNS="120"),
+                patch("workstream_audit.datetime", wraps=datetime) as clock,
+                patch.object(Path, "open", guard(Path.open)),
+                patch.object(builtins, "open", guard(builtins.open)),
+                patch.object(sqlite3, "connect", side_effect=AssertionError("native database opened")),
+                patch.object(
+                    DecisionBrowser,
+                    "run",
+                    autospec=True,
+                    side_effect=lambda app: browser_output.append(asyncio.run(read_browser(app))),
+                ),
+            ):
                 clock.now.return_value = observed
                 for interactive in (False, True):
                     with self.subTest(interactive=interactive):
-                        with contextlib.redirect_stdout(io.StringIO()) as out, \
-                                patch.object(sys.stdin, "isatty", return_value=interactive), \
-                                patch.object(out, "isatty", return_value=interactive):
+                        with (
+                            contextlib.redirect_stdout(io.StringIO()) as out,
+                            patch.object(sys.stdin, "isatty", return_value=interactive),
+                            patch.object(out, "isatty", return_value=interactive),
+                        ):
                             workspace.main()
                         if interactive:
                             self.assertEqual(browser_output, [f"{count_line}\n{host_line}"])
@@ -753,13 +1023,20 @@ class WorkspaceTest(unittest.TestCase):
             ("msg_ship", "Implements: msg_fix/T1\nShipped: Fixed cache invalidation.\nRef: c0ffee1\nReach: branch"),
             ("msg_measure", "Topic: msg_fix/T1\nMeasured: working — Verified on the branch."),
         )
-        messages = [{"id": mid, "created_at": f"2026-11-28T01:0{i}:00Z",
-                     "author": {"kind": "agent", "name": "Agent"}, "body": body}
-                    for i, (mid, body) in enumerate(records)]
+        messages = [
+            {
+                "id": mid,
+                "created_at": f"2026-11-28T01:0{i}:00Z",
+                "author": {"kind": "agent", "name": "Agent"},
+                "body": body,
+            }
+            for i, (mid, body) in enumerate(records)
+        ]
         thread = {"thread_id": self.thread, "messages": messages}
         entries = workspace.decision_rows(workspace.team.decision_entries(thread))
-        self.assertEqual([entry.title for entry in entries],
-                         ["Prevent stale reads", "Explore index changes", "Keep stable keys"])
+        self.assertEqual(
+            [entry.title for entry in entries], ["Prevent stale reads", "Explore index changes", "Keep stable keys"]
+        )
         _, rows, _, select, _, header, _ = workspace.decision_snapshot(thread, entries)
         self.assertIn("Decision", header)
         self.assertEqual(select("1"), 0)
@@ -772,30 +1049,51 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_decision_detail_includes_cited_posts_and_the_request_branch(self):
         def post(mid, parent, author, body):
-            return {"id": mid, "reply_to": parent, "author": author, "body": body,
-                    "created_at": "2026-11-28T01:00:00Z"}
+            return {"id": mid, "reply_to": parent, "author": author, "body": body, "created_at": "2026-11-28T01:00:00Z"}
 
         person = {"kind": "person"}
         agent = {"kind": "agent", "name": "Claude Code"}
-        record = {"thread_id": self.thread, "messages": [
-            post(self.thread, None, person, "Overall workstream goal"),
-            post("msg_unrelated", self.thread, person, "Another task"),
-            post("msg_evidence", self.thread, agent, "Earlier evidence\n\n# Source heading\n\n```md\n# Keep this code\n```"),
-            post("msg_request", self.thread, person, "Find the need"),
-            post("msg_approach1", "msg_request", agent, "To: codex\n\nFirst approach"),
-            post("msg_approach2", "msg_request", agent, "Second approach"),
-            post("msg_feedback", "msg_approach1", person,
-                 "# Feedback on your messages\n\nThe following feedback is on the text of your messages in this thread, "
-                 "one section per message.\n\n## Feedback on your message from 8:00 PM (msg_approach1)\n\n"
-                 "I've reviewed this message and have 1 piece of feedback:\n\n### 1. Feedback on: First approach\n"
-                 "> Keep the source available."),
-            post("msg_close", "msg_approach1", agent, "decision: Use the first approach\nWhy: Evidence (`msg_evidence`).\n\n"
-                 "Keep (msg_unknown) and `copy (msg_evidence)`.\n\n```md\nKeep (msg_evidence)\n```"),
-            post("msg_later", "msg_request", person, "Implements: msg_close\nPerson paste"),
-            post("msg_indented", "msg_close", agent, "    Implements: msg_close\nIndented example"),
-            post("msg_fenced", "msg_close", agent, "```md\nImplements: msg_close\nFenced example\n```"),
-            post("msg_release", self.thread, agent, "To: codex\n\nImplements: `msg_close`\n\nPublished the first approach."),
-        ]}
+        record = {
+            "thread_id": self.thread,
+            "messages": [
+                post(self.thread, None, person, "Overall workstream goal"),
+                post("msg_unrelated", self.thread, person, "Another task"),
+                post(
+                    "msg_evidence",
+                    self.thread,
+                    agent,
+                    "Earlier evidence\n\n# Source heading\n\n```md\n# Keep this code\n```",
+                ),
+                post("msg_request", self.thread, person, "Find the need"),
+                post("msg_approach1", "msg_request", agent, "To: codex\n\nFirst approach"),
+                post("msg_approach2", "msg_request", agent, "Second approach"),
+                post(
+                    "msg_feedback",
+                    "msg_approach1",
+                    person,
+                    "# Feedback on your messages\n\nThe following feedback is on the text of your messages in this thread, "
+                    "one section per message.\n\n## Feedback on your message from 8:00 PM (msg_approach1)\n\n"
+                    "I've reviewed this message and have 1 piece of feedback:\n\n### 1. Feedback on: First approach\n"
+                    "> Keep the source available.",
+                ),
+                post(
+                    "msg_close",
+                    "msg_approach1",
+                    agent,
+                    "decision: Use the first approach\nWhy: Evidence (`msg_evidence`).\n\n"
+                    "Keep (msg_unknown) and `copy (msg_evidence)`.\n\n```md\nKeep (msg_evidence)\n```",
+                ),
+                post("msg_later", "msg_request", person, "Implements: msg_close\nPerson paste"),
+                post("msg_indented", "msg_close", agent, "    Implements: msg_close\nIndented example"),
+                post("msg_fenced", "msg_close", agent, "```md\nImplements: msg_close\nFenced example\n```"),
+                post(
+                    "msg_release",
+                    self.thread,
+                    agent,
+                    "To: codex\n\nImplements: `msg_close`\n\nPublished the first approach.",
+                ),
+            ],
+        }
         entries = workspace.team.decision_entries(record)
         with contextlib.redirect_stdout(io.StringIO()) as output:
             workspace.print_decision_detail(record, entries, entries)
@@ -806,16 +1104,24 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("Why: Evidence (`msg_evidence`).", report)
         self.assertIn("#### Source heading", report)
         self.assertIn("# Keep this code", report)
-        for body in ("Earlier evidence", "Find the need", "First approach", "Second approach", "Published the first approach."):
+        for body in (
+            "Earlier evidence",
+            "Find the need",
+            "First approach",
+            "Second approach",
+            "Published the first approach.",
+        ):
             self.assertIn(body, report)
         for body in ("Overall workstream goal", "Another task", "Person paste", "Indented example", "Fenced example"):
             self.assertNotIn(body, report)
-        (_, body, discussion, sources), = workspace.decision_detail_sections(record, entries, entries, human=True)
+        ((_, body, discussion, sources),) = workspace.decision_detail_sections(record, entries, entries, human=True)
         self.assertIn("Why: Evidence.", body)
         self.assertIn("Keep (msg_unknown) and `copy (msg_evidence)`", body)
         self.assertIn("```md\nKeep (msg_evidence)\n```", body)
-        self.assertEqual([mid for _, _, mid in discussion],
-                         ["msg_feedback", "msg_approach2", "msg_approach1", "msg_request", "msg_evidence"])
+        self.assertEqual(
+            [mid for _, _, mid in discussion],
+            ["msg_feedback", "msg_approach2", "msg_approach1", "msg_request", "msg_evidence"],
+        )
         sources_by_id = {mid: content for _, content, mid in discussion}
         self.assertEqual(sources_by_id["msg_approach1"], "First approach")
         feedback = sources_by_id["msg_feedback"]
@@ -845,8 +1151,10 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(list(rows), list(updated_rows))
         self.assertEqual(select("msg_revise"), 0)
         self.assertEqual(select("msg_capture/T1"), 0)
-        self.assertEqual([entry.topic.key for entry in workspace.match_decision_item(entries, "msg_joint")],
-                         ["msg_capture/T1", "msg_capture/T2"])
+        self.assertEqual(
+            [entry.topic.key for entry in workspace.match_decision_item(entries, "msg_joint")],
+            ["msg_capture/T1", "msg_capture/T2"],
+        )
         self.assertEqual(detail(0)[1], "Decision Recorded · Impl Reported (no ref) · Measure —")
         self.assertIn("## Decision", detail(0)[4])
         self.assertIn("## Implementation", detail(0)[4])
@@ -865,25 +1173,38 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(entries, [])
         self.assertEqual(entries.unparsed_captures, ("msg_capture",))
         self.assertIn("Unparsed topic captures: msg_capture", workspace.render_decision_overview(record, entries, 80))
-        self.assertEqual(workspace.decision_snapshot(record, entries)[4],
-                         "Unparsed topic captures: 1 (IDs in piped status)")
+        self.assertEqual(
+            workspace.decision_snapshot(record, entries)[4], "Unparsed topic captures: 1 (IDs in piped status)"
+        )
 
     def test_pending_follow_through_renders_in_status_and_question_detail(self):
         def post(mid, body, kind="agent", **fields):
-            return {"id": mid, "created_at": "2026-11-30T00:00:00Z",
-                    "author": {"kind": kind}, "body": body, **fields}
+            return {"id": mid, "created_at": "2026-11-30T00:00:00Z", "author": {"kind": kind}, "body": body, **fields}
 
-        record = {"thread_id": "msg_capture", "messages": [
-            post("msg_capture", "T1: A policy change — Need a shared choice → EXPLORE"),
-            post("msg_question", "Topic: msg_capture/T1", questions=[
-                {"key": "q-choice", "prompt": "What do you prefer?", "state": "sent",
-                 "answer": {"selected": ["A"]}, "sent_reply_id": "msg_answer"},
-            ]),
-            post("msg_answer", "Answered 1 question", "person"),
-        ]}
+        record = {
+            "thread_id": "msg_capture",
+            "messages": [
+                post("msg_capture", "T1: A policy change — Need a shared choice → EXPLORE"),
+                post(
+                    "msg_question",
+                    "Topic: msg_capture/T1",
+                    questions=[
+                        {
+                            "key": "q-choice",
+                            "prompt": "What do you prefer?",
+                            "state": "sent",
+                            "answer": {"selected": ["A"]},
+                            "sent_reply_id": "msg_answer",
+                        },
+                    ],
+                ),
+                post("msg_answer", "Answered 1 question", "person"),
+            ],
+        }
         entries = workspace.team.decision_entries(record)
-        self.assertIn("! answer needs follow-through · msg_answer",
-                      workspace.render_decision_overview(record, entries, 100))
+        self.assertIn(
+            "! answer needs follow-through · msg_answer", workspace.render_decision_overview(record, entries, 100)
+        )
         _, _, detail, _, footer, *_ = workspace.decision_snapshot(record, entries)
         self.assertEqual(footer, "")
         self.assertIn("Pending follow-through", detail(0)[4])
@@ -906,7 +1227,7 @@ class WorkspaceTest(unittest.TestCase):
             workspace.main()
         self.assertIn(open_thread, output.getvalue())
         self.assertIn(self.thread, output.getvalue())
-        (_, command), = self.plan("resume", project=None)
+        ((_, command),) = self.plan("resume", project=None)
         self.assertEqual(shlex.split(command)[-1], sid)
 
         self.add_thread(self.thread, self.title, resolved_at=None)
@@ -923,5 +1244,5 @@ class WorkspaceTest(unittest.TestCase):
         sid = self.register("agy", self.root, thread="msg_second", project=project)
         with self.assertRaisesRegex(ValueError, "Use a thread ID or --project"):
             self.plan("resume", thread=self.title, project=None)
-        (_, command), = self.plan("resume", thread="msg_second", project=None)
+        ((_, command),) = self.plan("resume", thread="msg_second", project=None)
         self.assertEqual(shlex.split(command)[-1], sid)

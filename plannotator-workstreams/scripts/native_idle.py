@@ -79,27 +79,45 @@ def session_tree(root, children):
 
 
 def agy_idle(log, session, latest, now):
-    if (log.parent.parts[-4:] != ("brain", session, ".system_generated", "logs") or
-            log.name not in ("transcript.jsonl", "transcript_full.jsonl") or latest is None):
+    if (
+        log.parent.parts[-4:] != ("brain", session, ".system_generated", "logs")
+        or log.name not in ("transcript.jsonl", "transcript_full.jsonl")
+        or latest is None
+    ):
         return None
     with native_database(log.parents[4] / "conversation_summaries.db") as db:
+
         def children(sid):
-            return (row[0] for row in db.execute("""
+            return (
+                row[0]
+                for row in db.execute(
+                    """
                 SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id=?
-                UNION SELECT conversation_id FROM conversation_parents WHERE parent_id=?""", (sid, sid)))
+                UNION SELECT conversation_id FROM conversation_parents WHERE parent_id=?""",
+                    (sid, sid),
+                )
+            )
 
         for sid, parent in session_tree(session, children):
-            rows = db.execute("""
+            rows = db.execute(
+                """
                 SELECT status, not_fully_idle, killed, last_modified_time, last_user_input_time,
                        parent_conversation_id, p.parent_id
                 FROM conversation_summaries AS s LEFT JOIN conversation_parents AS p USING (conversation_id)
-                WHERE s.conversation_id=?""", (sid,)).fetchmany(2)
+                WHERE s.conversation_id=?""",
+                (sid,),
+            ).fetchmany(2)
             if len(rows) != 1 or rows[0][:3] != ("CASCADE_RUN_STATUS_IDLE", 0, 0):
                 return None
-            row, = rows
+            (row,) = rows
             modified, user_input = map(stamp, row[3:5])
-            if (modified is None or user_input is None or not user_input <= modified <= now or
-                    row[5] not in ("", parent or "") or row[6] not in (None, parent)):
+            if (
+                modified is None
+                or user_input is None
+                or not user_input <= modified <= now
+                or row[5] not in ("", parent or "")
+                or row[6] not in (None, parent)
+            ):
                 return None
             if sid == session:
                 if modified < latest:
@@ -113,8 +131,12 @@ def codex_top_level(row, session):
     if not isinstance(row, dict) or row.get("type") != "session_meta":
         return False
     meta = row.get("payload")
-    return (isinstance(meta, dict) and meta.get("id") == session and
-            meta.get("source") in ("cli", "vscode", "exec") and meta.get("thread_source", "user") == "user")
+    return (
+        isinstance(meta, dict)
+        and meta.get("id") == session
+        and meta.get("source") in ("cli", "vscode", "exec")
+        and meta.get("thread_source", "user") == "user"
+    )
 
 
 def codex_terminal(rows, session, parent, now):
@@ -130,8 +152,12 @@ def codex_terminal(rows, session, parent, now):
     else:
         sub = source.get("subagent") if isinstance(source, dict) else None
         spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
-        if (not isinstance(spawn, dict) or spawn.get("parent_thread_id") != parent
-                or meta.get("parent_thread_id", parent) != parent or meta.get("thread_source", "subagent") != "subagent"):
+        if (
+            not isinstance(spawn, dict)
+            or spawn.get("parent_thread_id") != parent
+            or meta.get("parent_thread_id", parent) != parent
+            or meta.get("thread_source", "subagent") != "subagent"
+        ):
             return None
 
     terminal = turn = root_turn = latest = None
@@ -151,8 +177,14 @@ def codex_terminal(rows, session, parent, now):
         turn_id = payload.get("turn_id")
         if event in ("task_complete", "turn_aborted"):
             expected_root = turn_id if parent is None else root_turn
-            if (not isinstance(turn_id, str) or not turn_id or turn not in (None, turn_id) or when < latest or
-                    expected_root is not None and payload.get("root_turn_id", expected_root) != expected_root):
+            if (
+                not isinstance(turn_id, str)
+                or not turn_id
+                or turn not in (None, turn_id)
+                or when < latest
+                or expected_root is not None
+                and payload.get("root_turn_id", expected_root) != expected_root
+            ):
                 return None
             terminal = {"kind": event, "at": when.isoformat()}
             turn = root_turn = None
@@ -178,9 +210,11 @@ def codex_idle(log, session, rows, now, limit):
         return None
     home = session_root("codex", session, log)
     with native_database(home / "state_5.sqlite") as state, native_database(home / "queue_1.sqlite") as queue:
+
         def children(sid):
             for child, status in state.execute(
-                    "SELECT child_thread_id, status FROM thread_spawn_edges WHERE parent_thread_id=?", (sid,)):
+                "SELECT child_thread_id, status FROM thread_spawn_edges WHERE parent_thread_id=?", (sid,)
+            ):
                 if status not in ("open", "closed"):
                     raise ValueError("unknown native edge status")
                 yield child

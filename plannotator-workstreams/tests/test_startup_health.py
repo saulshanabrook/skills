@@ -35,25 +35,47 @@ class StartupHealthTest(unittest.TestCase):
         key = str(uuid4())
         path = self.roster / "startup" / f"{key}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({
-            "attempt_id": key, "started_at": at.isoformat(), "project": str(self.root),
-            "hosts": {"claude": {"cwd": str(self.root), "resumed_session": resumed,
-                                 "expects_hello": expects, "prior_sessions": list(prior)}},
-            **metadata,
-        }))
+        path.write_text(
+            json.dumps(
+                {
+                    "attempt_id": key,
+                    "started_at": at.isoformat(),
+                    "project": str(self.root),
+                    "hosts": {
+                        "claude": {
+                            "cwd": str(self.root),
+                            "resumed_session": resumed,
+                            "expects_hello": expects,
+                            "prior_sessions": list(prior),
+                        }
+                    },
+                    **metadata,
+                }
+            )
+        )
         return path
 
     def register(self, sid, at, **metadata):
         path = self.roster / "claude" / sid / "registration.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"host": "claude", "session": sid, "thread": self.thread["thread_id"],
-                                    "project": str(self.root), **metadata}))
+        path.write_text(
+            json.dumps(
+                {
+                    "host": "claude",
+                    "session": sid,
+                    "thread": self.thread["thread_id"],
+                    "project": str(self.root),
+                    **metadata,
+                }
+            )
+        )
         os.utime(path, (at.timestamp(), at.timestamp()))
         return path
 
     def post(self, sid, *, body=HELLO, at=NOW, kind="agent", **author):
-        self.thread["messages"].append({"body": body, "created_at": at.isoformat(),
-                                        "author": {"kind": kind, "session": sid, **author}})
+        self.thread["messages"].append(
+            {"body": body, "created_at": at.isoformat(), "author": {"kind": kind, "session": sid, **author}}
+        )
 
     def test_latest_attempt_ignores_prior_registration_and_hello(self):
         self.assertEqual(startup_findings(self.thread, NOW), [])
@@ -67,11 +89,21 @@ class StartupHealthTest(unittest.TestCase):
         receipt = self.attempt(prior=[old_session])
         self.register(old_session, NOW)
         self.post(old_session)
-        self.assertEqual(startup_findings(self.thread, NOW), [{
-            "type": "not_started", "host": "claude", "attempt_id": receipt.stem,
-            "started_at": STARTED.isoformat(), "cwd": str(self.root), "resumed_session": None,
-            "elapsed_seconds": 53, "evidence": {"receipt": str(receipt), "registrations": []},
-        }])
+        self.assertEqual(
+            startup_findings(self.thread, NOW),
+            [
+                {
+                    "type": "not_started",
+                    "host": "claude",
+                    "attempt_id": receipt.stem,
+                    "started_at": STARTED.isoformat(),
+                    "cwd": str(self.root),
+                    "resumed_session": None,
+                    "elapsed_seconds": 53,
+                    "evidence": {"receipt": str(receipt), "registrations": []},
+                }
+            ],
+        )
 
     def test_hello_requires_a_current_native_agent_and_a_separate_message(self):
         self.attempt()
@@ -83,7 +115,7 @@ class StartupHealthTest(unittest.TestCase):
         self.post(other, host="claude")
         self.post(sid, body=f"{HELLO}\nI triaged the task.")
         self.post(sid, body=f"> {HELLO}")
-        pending, = startup_findings(self.thread, NOW)
+        (pending,) = startup_findings(self.thread, NOW)
         self.assertEqual((pending["type"], pending["elapsed_seconds"]), ("silent_joiner", 53))
         self.assertEqual(pending["evidence"]["registrations"], [{"session": sid, "path": str(registration)}])
 
@@ -97,9 +129,12 @@ class StartupHealthTest(unittest.TestCase):
         thread = self.thread["thread_id"]
         argv = ["workstream-thread", "post", thread, "--host", "claude", "--session", sid, "--key", "hello"]
         receipt = json.dumps({"thread_id": thread, "message_id": "msg_hello"})
-        with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(f"To: all\n**Claude:** {HELLO}")), \
-                patch("team.subprocess.run", return_value=Mock(stdout=receipt)) as send, \
-                contextlib.redirect_stdout(io.StringIO()):
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(sys, "stdin", io.StringIO(f"To: all\n**Claude:** {HELLO}")),
+            patch("team.subprocess.run", return_value=Mock(stdout=receipt)) as send,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
             team.main()
         self.assertIn(sid, send.call_args.args[0])
         posted = json.loads(send.call_args.kwargs["input"])["body"]
@@ -119,11 +154,11 @@ class StartupHealthTest(unittest.TestCase):
         self.register(other, NOW)
         self.post(other)
         self.register(sid, NOW, project="/different/project")
-        pending, = startup_findings(self.thread, NOW)
+        (pending,) = startup_findings(self.thread, NOW)
         self.assertEqual((pending["type"], pending["resumed_session"]), ("not_started", sid))
 
         self.register(sid, NOW)
-        pending, = startup_findings(self.thread, NOW)
+        (pending,) = startup_findings(self.thread, NOW)
         self.assertEqual(pending["type"], "silent_joiner")
         self.post(sid, body=f"**claude:** {HELLO}")
         self.assertEqual(startup_findings(self.thread, NOW), [])
@@ -134,10 +169,11 @@ class StartupHealthTest(unittest.TestCase):
         self.register(sid, NOW)
         duplicate = self.roster / "codex" / sid / "registration.json"
         duplicate.parent.mkdir(parents=True)
-        duplicate.write_text(json.dumps({"host": "codex", "session": sid, "thread": self.thread["thread_id"],
-                                         "project": str(self.root)}))
+        duplicate.write_text(
+            json.dumps({"host": "codex", "session": sid, "thread": self.thread["thread_id"], "project": str(self.root)})
+        )
         self.post(sid)
-        pending, = startup_findings(self.thread, NOW)
+        (pending,) = startup_findings(self.thread, NOW)
         self.assertEqual(pending["type"], "silent_joiner")
         self.post(sid, host="claude")
         self.assertEqual(startup_findings(self.thread, NOW), [])
@@ -150,13 +186,14 @@ class StartupHealthTest(unittest.TestCase):
     def test_failed_dispatch_remains_visible_until_a_current_hello(self):
         receipt = self.attempt(dispatch_failure={"returncode": 1})
         sid = str(uuid4())
-        pending, = startup_findings(self.thread, NOW)
+        (pending,) = startup_findings(self.thread, NOW)
         self.assertEqual(pending["type"], "launch_failed")
-        self.assertEqual(pending["evidence"], {"dispatch_failure": {"returncode": 1},
-                                              "receipt": str(receipt), "registrations": []})
+        self.assertEqual(
+            pending["evidence"], {"dispatch_failure": {"returncode": 1}, "receipt": str(receipt), "registrations": []}
+        )
 
         registration = self.register(sid, NOW)
-        pending, = startup_findings(self.thread, NOW)
+        (pending,) = startup_findings(self.thread, NOW)
         self.assertEqual(pending["type"], "launch_failed")
         self.assertEqual(pending["evidence"]["registrations"], [{"session": sid, "path": str(registration)}])
 
@@ -167,7 +204,7 @@ class StartupHealthTest(unittest.TestCase):
         sid = str(uuid4())
         self.register(sid, STARTED - timedelta(minutes=1))
         self.attempt(resumed=sid, expects=False, prior=[sid], dispatch_failure={"errno": 13})
-        failed, = startup_findings(self.thread, NOW)
+        (failed,) = startup_findings(self.thread, NOW)
         self.assertEqual((failed["type"], failed["resumed_session"]), ("launch_failed", sid))
         self.assertEqual(failed["evidence"]["dispatch_failure"], {"errno": 13})
 

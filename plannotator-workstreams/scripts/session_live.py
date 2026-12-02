@@ -21,8 +21,11 @@ def session_root(host, session, log):
         if len(log.parts) >= 4 and log.parts[-3] == "projects" and log.name == f"{session}.jsonl":
             return log.parents[2]
         return Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser()
-    if (len(log.parts) >= 6 and log.parts[-5:-1] == ("brain", session, ".system_generated", "logs")
-            and log.name in ("transcript.jsonl", "transcript_full.jsonl")):
+    if (
+        len(log.parts) >= 6
+        and log.parts[-5:-1] == ("brain", session, ".system_generated", "logs")
+        and log.name in ("transcript.jsonl", "transcript_full.jsonl")
+    ):
         return log.parents[4]
     return Path(os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or "~/.gemini/antigravity-cli").expanduser()
 
@@ -38,8 +41,13 @@ def claude_session_live(directory, session):
             record = json.loads(marker.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
             continue
-        if (not isinstance(record, dict) or record.get("sessionId") != session or record.get("pid") != pid
-                or record.get("kind") != "interactive" or record.get("pidDomain") != "darwin"):
+        if (
+            not isinstance(record, dict)
+            or record.get("sessionId") != session
+            or record.get("pid") != pid
+            or record.get("kind") != "interactive"
+            or record.get("pidDomain") != "darwin"
+        ):
             continue
         proc_start = record.get("procStart")
         if not isinstance(proc_start, str) or not proc_start:
@@ -47,11 +55,18 @@ def claude_session_live(directory, session):
         # macOS ps truncates the command field unless it is the last column.
         proc = subprocess.run(
             ["/bin/ps", "-ww", "-p", str(pid), "-o", "lstart=", "-o", "comm="],
-            env=os.environ | {"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, text=True, check=False,
+            env=os.environ | {"LC_ALL": "C", "TZ": "UTC"},
+            capture_output=True,
+            text=True,
+            check=False,
         )
         fields = proc.stdout.split(None, 5)
-        if (proc.returncode == 0 and len(fields) == 6 and Path(fields[5].strip()).name == "claude"
-                and fields[:5] == proc_start.split()):
+        if (
+            proc.returncode == 0
+            and len(fields) == 6
+            and Path(fields[5].strip()).name == "claude"
+            and fields[:5] == proc_start.split()
+        ):
             return True
     return False
 

@@ -16,10 +16,17 @@ class RoutingComplianceTest(unittest.TestCase):
         self.assertTrue(record.canonical)
         self.assertFalse(record.skipped)
         self.assertEqual(record.missing, ())
-        self.assertEqual(record.fields, {
-            "child": "c-123", "leaf": "Deep", "model": "gpt-6.2-sol", "effort": "high",
-            "route-table": TABLE_PIN, "tokens": "42",
-        })
+        self.assertEqual(
+            record.fields,
+            {
+                "child": "c-123",
+                "leaf": "Deep",
+                "model": "gpt-6.2-sol",
+                "effort": "high",
+                "route-table": TABLE_PIN,
+                "tokens": "42",
+            },
+        )
         for value in ("model=sonnet", "model=o3 effort=high", "model=claude-opus-5-5", "tier=inherit"):
             with self.subTest(value=value):
                 record = parse_delegation(f"   **Delegation:** leaf=Bounded {value}; reason=Compare prior runs.")
@@ -29,11 +36,21 @@ class RoutingComplianceTest(unittest.TestCase):
 
     def test_historical_evidence_and_skipped_dispatch(self):
         for line, fields, missing in (
-            ("Delegation: (child=`native-123` leaf=Deep route-table=2026-11-30 tokens=42). Historical assignment.", {
-                "child": "native-123", "leaf": "Deep", "route-table": TABLE_PIN, "tokens": "42",
-            }, ("structured fields", "settings", "reason")),
-            ("Delegation: child=alpha child=beta leaf=Deep leaf=Deep", {"leaf": "Deep"},
-             ("structured fields", "settings", "reason")),
+            (
+                "Delegation: (child=`native-123` leaf=Deep route-table=2026-11-30 tokens=42). Historical assignment.",
+                {
+                    "child": "native-123",
+                    "leaf": "Deep",
+                    "route-table": TABLE_PIN,
+                    "tokens": "42",
+                },
+                ("structured fields", "settings", "reason"),
+            ),
+            (
+                "Delegation: child=alpha child=beta leaf=Deep leaf=Deep",
+                {"leaf": "Deep"},
+                ("structured fields", "settings", "reason"),
+            ),
             ("Delegation: Routing leaf: Bounded because evidence already covers the plan.", {}, ("format",)),
             ("Delegation: leaf=Deep model=gpt-; reason=Check history.", {"leaf": "Deep"}, ("settings",)),
             ("Delegation: leaf=Deep tier=pro effort=max; reason=Check history.", {"leaf": "Deep"}, ("settings",)),
@@ -59,8 +76,7 @@ class RoutingComplianceTest(unittest.TestCase):
             agy = f"`{tier}`"
             if i == 0:
                 agy += f" if offered, otherwise `{FALLBACK['agy'][i]}`"
-            self.assertIn(f"| {leaf.title()} | `{codex[0]}` {codex[1]} | "
-                          f"`{claude[0]}` {claude[1]} | {agy} |", source)
+            self.assertIn(f"| {leaf.title()} | `{codex[0]}` {codex[1]} | `{claude[0]}` {claude[1]} | {agy} |", source)
         for host, section, groups in (
             ("codex", "Codex", ("Mechanical", "Bounded or Deep", "Frontier")),
             ("claude", "Claude Code", tuple(leaf.title() for leaf in LEAVES)),
@@ -105,32 +121,41 @@ class RoutingComplianceTest(unittest.TestCase):
             ("sonnet", "claude-opus-5-5", "high", "unknown"),
         ):
             with self.subTest(requested=requested, observed=observed, effort=effort):
-                node = {"requested_settings": {"model": requested},
-                        "settings": {"model": observed, "effort": effort}}
+                node = {"requested_settings": {"model": requested}, "settings": {"model": observed, "effort": effort}}
                 self.assertEqual(classify_route("claude", "frontier", node, table_pin=TABLE_PIN)["verdict"], expected)
-        node = {"requested_settings": {"model": "fable", "effort": "high"},
-                "settings": {"model": "claude-fable-5-2", "effort": "medium"}}
+        node = {
+            "requested_settings": {"model": "fable", "effort": "high"},
+            "settings": {"model": "claude-fable-5-2", "effort": "medium"},
+        }
         self.assertEqual(classify_route("claude", "frontier", node, table_pin=TABLE_PIN)["verdict"], "unknown")
 
     def test_native_tiers_and_floating_model(self):
         for leaf, tier, verdict in (
-            ("deep", "pro", "indistinguishable"), ("frontier", "pro", "indistinguishable"),
-            ("bounded", "pro", "fallback"), ("mechanical", "flash", "fallback"),
-            ("mechanical", "flash_lite", "primary"), ("frontier", "flash", "below"),
-            ("deep", "inherit", "unknown"), ("deep", None, "unknown"),
+            ("deep", "pro", "indistinguishable"),
+            ("frontier", "pro", "indistinguishable"),
+            ("bounded", "pro", "fallback"),
+            ("mechanical", "flash", "fallback"),
+            ("mechanical", "flash_lite", "primary"),
+            ("frontier", "flash", "below"),
+            ("deep", "inherit", "unknown"),
+            ("deep", None, "unknown"),
         ):
             with self.subTest(leaf=leaf, tier=tier):
-                node = {"requested_settings": {"tier": tier},
-                        "settings": {"model": "gemini-4-hydrogen-tiered-xhigh"}}
+                node = {"requested_settings": {"tier": tier}, "settings": {"model": "gemini-4-hydrogen-tiered-xhigh"}}
                 self.assertEqual(classify_route("agy", leaf, node, table_pin=TABLE_PIN)["verdict"], verdict)
 
     def test_policy_gaps_and_allowlisted_output(self):
         secret = "private settings | [link](https://example.invalid)"
         for host, leaf, pin, node in (
-            (None, None, TABLE_PIN, None), ("codex", None, TABLE_PIN, None),
-            ("codex", "deep", TABLE_PIN, None), ("codex", "deep", None, {}), ("codex", "deep", "2026-11-29", {}),
-            ("codex", "deep", secret, {}), (secret, "deep", TABLE_PIN, {}),
-            ("codex", secret, TABLE_PIN, {}), ("codex", "deep", TABLE_PIN, {"settings": secret}),
+            (None, None, TABLE_PIN, None),
+            ("codex", None, TABLE_PIN, None),
+            ("codex", "deep", TABLE_PIN, None),
+            ("codex", "deep", None, {}),
+            ("codex", "deep", "2026-11-29", {}),
+            ("codex", "deep", secret, {}),
+            (secret, "deep", TABLE_PIN, {}),
+            ("codex", secret, TABLE_PIN, {}),
+            ("codex", "deep", TABLE_PIN, {"settings": secret}),
             ("codex", "deep", TABLE_PIN, {"settings": {"model": secret, "effort": "high"}}),
             ("agy", "deep", TABLE_PIN, {"requested_settings": {"tier": "flash", "model": "pro"}}),
         ):
