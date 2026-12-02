@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
 from pathlib import Path
 from statistics import median
+from time import monotonic
 
 import team
 from handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
@@ -23,6 +24,8 @@ from workstream_model import (
 
 # A refresh reads a bounded tail rather than replaying arbitrary-size native logs.
 NATIVE_LOG_BYTES = 2 * 1024 * 1024
+STATUS_LOG_BYTES = 128 * 1024
+STATUS_NATIVE_SECONDS = 0.025
 ASK = re.compile(r"(claude(?: code)?|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
 CLOSEOUT = re.compile(r"(?:all finished|\*\*all finished\*\*)([.!]?| for \S.*| \([^()]+\)[.!]?)", re.I)
 HOST_NAMES = {"claude-code": "claude", "claude code": "claude", "antigravity": "agy"}
@@ -201,7 +204,22 @@ def codex_turn_event(kind, payload, session):
     return None
 
 
-def native_observations(path, host, session, now=None):
+def native_observations(path, host, session, now=None, *, deadline=None):
+    now = now or datetime.now(UTC)
+    if deadline is not None and host == "agy":
+        try:
+            boundary = agy_idle(
+                path, session, datetime.min.replace(tzinfo=UTC), now, deadline=deadline, observe_working=True
+            )
+            if boundary and monotonic() < deadline:
+                if boundary["kind"] == "CASCADE_RUN_STATUS_RUNNING":
+                    return {"working": True}
+                return {"idle_completion": boundary, "completion": boundary}
+        except OSError, ValueError, sqlite3.Error:
+            pass
+        return {}
+
+    read_limit = STATUS_LOG_BYTES if deadline is not None else NATIVE_LOG_BYTES
     latest = activity = completion = None
     last_work = None
     active_turn = None
@@ -209,9 +227,11 @@ def native_observations(path, host, session, now=None):
     pending_counts_clear = False
     last_pending = None
     initial = file_version(path)
-    rows, tail_only, readable_tail = log_records(path, host, NATIVE_LOG_BYTES)
+    rows, tail_only, readable_tail = log_records(path, host, read_limit)
     top_level = False
     for row in rows:
+        if deadline is not None and monotonic() >= deadline:
+            return {}
         when = stamp(row.get("timestamp") or row.get("created_at"))
         if when and (latest is None or when > latest):
             latest = when
@@ -229,6 +249,9 @@ def native_observations(path, host, session, now=None):
                 completion = last_work = active_turn = None
             if top_level and not row.get("isSidechain"):
                 turn_event = codex_turn_event(kind, payload, session)
+                if deadline is not None and event == "turn_aborted" and turn_event == "work":
+                    last_work = None
+                    turn_event = None
                 if turn_event == "task_complete":
                     if active_turn is None or active_turn == payload.get("turn_id"):
                         end_kind = turn_event
@@ -305,10 +328,9 @@ def native_observations(path, host, session, now=None):
     complete = host == "codex" or not tail_only
     idle = None
     if readable_tail:
-        now = now or datetime.now(UTC)
         try:
             if host == "codex":
-                idle = codex_idle(path, session, rows, now, NATIVE_LOG_BYTES)
+                idle = codex_idle(path, session, rows, now, read_limit, deadline=deadline)
             elif host == "agy":
                 idle = agy_idle(path, session, latest, now)
             elif (
@@ -322,6 +344,11 @@ def native_observations(path, host, session, now=None):
                 idle = None
         except OSError, ValueError, sqlite3.Error:
             idle = None
+    if deadline is not None:
+        if monotonic() >= deadline or not readable_tail or file_version(path) != initial:
+            return {}
+        working = idle is None and completion is None and last_work is not None and latest <= now
+        return {"idle_completion": idle, "completion": idle, "working": working}
     return {
         "latest_record": latest.isoformat() if latest else None,
         "last_activity": activity,
@@ -334,8 +361,9 @@ def native_observations(path, host, session, now=None):
     }
 
 
-def runtime_and_usage(thread, now=None, *, include_native=True):
+def runtime_and_usage(thread, now=None, *, include_native=True, bounded_native=False):
     sessions = []
+    deadline = monotonic() + STATUS_NATIVE_SECONDS if bounded_native else None
     for path in sorted(team.roster_dir(thread["thread_id"]).glob("*/*/registration.json")):
         try:
             registration = json.loads(path.read_text())
@@ -366,11 +394,11 @@ def runtime_and_usage(thread, now=None, *, include_native=True):
         except OSError, ValueError, TypeError, KeyError:
             pass
         observations = None
-        if include_native:
+        if include_native or bounded_native and presence == "live" and monotonic() < deadline:
             try:
                 log = Path(registration["log"]).expanduser()
                 if log.is_absolute():
-                    observations = native_observations(log, host, session, now)
+                    observations = native_observations(log, host, session, now, deadline=deadline)
             except OSError, ValueError, TypeError, KeyError:
                 pass
         pending_children = []
@@ -428,13 +456,26 @@ def handoff_findings(messages, registered, owners, handoffs, now):
             if owner in registered:
                 questions[owner].append((message["id"], message.get("reply_to"), topic_refs(message, question)))
     findings = []
-    open_count = comparable = 0
+    open_count = comparable = stopped_count = 0
     for key, handoff in handoffs.items():
         if handoff.state != "open":
             continue
         open_count += 1
         row = registered.get(handoff.owner)
-        if not row or row["presence"] != "live" or not row["delivery_enabled"]:
+        if not row:
+            continue
+        if row["delivery_enabled"] is False:
+            findings.append(
+                {
+                    "type": "paused_owner",
+                    "handoff": key,
+                    "host": handoff.owner.host,
+                    "session": handoff.owner.session,
+                    "source": handoff.obligation_source,
+                }
+            )
+            continue
+        if row["presence"] != "live":
             continue
         completion = (row["native"] or {}).get("completion")
         source = by_id[handoff.obligation_source]
@@ -453,6 +494,7 @@ def handoff_findings(messages, registered, owners, handoffs, now):
                 for mid, reply, topics in questions[handoff.owner]
             ):
                 continue
+            stopped_count += 1
             findings.append(
                 {
                     "type": "stopped_owing",
@@ -468,7 +510,7 @@ def handoff_findings(messages, registered, owners, handoffs, now):
         "recorded_acceptances": len(handoffs),
         "open_recorded_acceptances": open_count,
         "comparable_open_acceptances": comparable,
-        "observed_stopped_owing": len(findings),
+        "observed_stopped_owing": stopped_count,
     }
 
 

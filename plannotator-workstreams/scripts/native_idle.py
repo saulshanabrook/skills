@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 
 from session_live import session_root
 
@@ -55,20 +56,28 @@ def log_records(path, host, limit):
 
 
 @contextmanager
-def native_database(path):
+def native_database(path, *, deadline=None):
     # A read-only connection cannot change database contents. SQLite may initialize WAL side files.
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
+    with closing(
+        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0 if deadline is not None else 0.1)
+    ) as db:
+        if deadline is not None:
+            if monotonic() >= deadline:
+                raise ValueError("native observation budget exhausted")
+            db.set_progress_handler(lambda: monotonic() >= deadline, 500)
         version = db.execute("PRAGMA data_version").fetchone()
         yield db
         if db.execute("PRAGMA data_version").fetchone() != version:
             raise ValueError("native state changed during observation")
 
 
-def session_tree(root, children):
+def session_tree(root, children, *, deadline=None):
     """Bound per-refresh work and reject cycles or ambiguous ancestry."""
     pending = [(root, None)]
     seen = {root}
     while pending:
+        if deadline is not None and monotonic() >= deadline:
+            raise ValueError("native observation budget exhausted")
         session, parent = pending.pop()
         yield session, parent
         for child in children(session):
@@ -78,14 +87,14 @@ def session_tree(root, children):
             pending.append((child, session))
 
 
-def agy_idle(log, session, latest, now):
+def agy_idle(log, session, latest, now, *, deadline=None, observe_working=False):
     if (
         log.parent.parts[-4:] != ("brain", session, ".system_generated", "logs")
         or log.name not in ("transcript.jsonl", "transcript_full.jsonl")
         or latest is None
     ):
         return None
-    with native_database(log.parents[4] / "conversation_summaries.db") as db:
+    with native_database(log.parents[4] / "conversation_summaries.db", deadline=deadline) as db:
 
         def children(sid):
             return (
@@ -98,7 +107,7 @@ def agy_idle(log, session, latest, now):
                 )
             )
 
-        for sid, parent in session_tree(session, children):
+        for sid, parent in session_tree(session, children, deadline=deadline):
             rows = db.execute(
                 """
                 SELECT status, not_fully_idle, killed, last_modified_time, last_user_input_time,
@@ -107,7 +116,7 @@ def agy_idle(log, session, latest, now):
                 WHERE s.conversation_id=?""",
                 (sid,),
             ).fetchmany(2)
-            if len(rows) != 1 or rows[0][:3] != ("CASCADE_RUN_STATUS_IDLE", 0, 0):
+            if len(rows) != 1:
                 return None
             (row,) = rows
             modified, user_input = map(stamp, row[3:5])
@@ -122,7 +131,11 @@ def agy_idle(log, session, latest, now):
             if sid == session:
                 if modified < latest:
                     return None
+                if observe_working and row[:3] == ("CASCADE_RUN_STATUS_RUNNING", 1, 0):
+                    return {"kind": row[0], "at": modified.isoformat()}
                 root_end = {"kind": "CASCADE_RUN_STATUS_IDLE", "at": modified.isoformat()}
+            if row[:3] != ("CASCADE_RUN_STATUS_IDLE", 0, 0):
+                return None
     return root_end
 
 
@@ -204,12 +217,15 @@ def codex_terminal(rows, session, parent, now):
     return terminal
 
 
-def codex_idle(log, session, rows, now, limit):
+def codex_idle(log, session, rows, now, limit, *, deadline=None):
     root_end = codex_terminal(rows, session, None, now)
     if root_end is None:
         return None
     home = session_root("codex", session, log)
-    with native_database(home / "state_5.sqlite") as state, native_database(home / "queue_1.sqlite") as queue:
+    with (
+        native_database(home / "state_5.sqlite", deadline=deadline) as state,
+        native_database(home / "queue_1.sqlite", deadline=deadline) as queue,
+    ):
 
         def children(sid):
             for child, status in state.execute(
@@ -222,7 +238,7 @@ def codex_idle(log, session, rows, now, limit):
         if state.execute("SELECT 1 FROM thread_spawn_edges WHERE child_thread_id=? LIMIT 1", (session,)).fetchone():
             return None
         logs = {}
-        for sid, parent in session_tree(session, children):
+        for sid, parent in session_tree(session, children, deadline=deadline):
             row = state.execute("SELECT rollout_path FROM threads WHERE id=?", (sid,)).fetchone()
             if not row or not isinstance(row[0], str):
                 return None

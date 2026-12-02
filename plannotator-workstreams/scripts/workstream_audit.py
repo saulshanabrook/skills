@@ -35,10 +35,10 @@ def inbox_interval(thread, after, until):
     return thread | {"messages": messages[:stop]}, messages[start:stop], lower, upper
 
 
-def observe(thread, now=None, *, inspect_native=False):
-    """Live evidence. Default reads no native transcript or child tree."""
+def observe(thread, now=None, *, inspect_native=False, bounded_native=False):
+    """Live evidence, optionally using the status view's bounded native read."""
     now = now or datetime.now(UTC)
-    sessions = runtime_and_usage(thread, now, include_native=inspect_native)
+    sessions = runtime_and_usage(thread, now, include_native=inspect_native, bounded_native=bounded_native)
     snapshot = health_snapshot(thread, now=now, sessions=sessions)
     activity = snapshot["activity"]
     visible = {(row["host"], row["sessions"][0]): row for row in activity.get("hosts", ()) if len(row["sessions"]) == 1}
@@ -58,11 +58,13 @@ def observe(thread, now=None, *, inspect_native=False):
         boundary = visible.get(key, {})
         post = latest.get(key)
         state = boundary.get("state", "unknown")
+        if bounded_native and row["presence"] == "live" and (row["native"] or {}).get("working"):
+            state = "working"
         reason = None
         if state == "unknown":
             if row["presence"] != "live":
                 reason = "offline" if row["presence"] == "offline" else "presence unconfirmed"
-            elif not inspect_native:
+            elif not inspect_native and not bounded_native:
                 reason = "native turn unchecked"
             else:
                 reason = next(iter(boundary.get("reasons", ())), "no verified idle boundary")
@@ -97,7 +99,7 @@ def observe(thread, now=None, *, inspect_native=False):
         "idle": activity.get("idle"),
         "sessions": hosts,
         "findings": findings,
-        "native_checked": inspect_native,
+        "native_checked": inspect_native or bounded_native,
     }
     if inspect_native:
         blocker_fields = ("reason", "source", "question", "handoff", "type", "host", "attempt")

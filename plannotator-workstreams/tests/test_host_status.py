@@ -39,8 +39,8 @@ class HostStatusTests(unittest.TestCase):
         self.assertEqual(
             lines[1:],
             (
-                "codex · live · unknown (native turn unchecked) · Inbox quiet 10m",
-                "claude · live · unknown (native turn unchecked) · delivery paused · Inbox quiet 1s",
+                "codex · live · Inbox quiet 10m",
+                "claude · live · delivery paused · Inbox quiet 1s",
                 "agy · offline · no matched Inbox post",
             ),
         )

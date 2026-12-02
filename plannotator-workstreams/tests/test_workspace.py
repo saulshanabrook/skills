@@ -1,6 +1,5 @@
 import argparse
 import asyncio
-import builtins
 import contextlib
 import fcntl
 import io
@@ -927,7 +926,7 @@ class WorkspaceTest(unittest.TestCase):
             )
             linked[0]["state"] = unlinked[0]["state"] = "skipped"
 
-    def test_default_status_entry_points_skip_native_reads_and_fit_dumb_terminal(self):
+    def test_default_status_entry_points_show_native_work_and_fit_dumb_terminal(self):
         sid = self.register("codex")
         native = self.root / "native"
         log = native / "sessions" / "2026" / "11" / "28" / f"rollout-{sid}.jsonl"
@@ -935,6 +934,14 @@ class WorkspaceTest(unittest.TestCase):
         log.write_text(
             json.dumps(
                 {"type": "session_meta", "timestamp": "2026-11-28T01:00:00Z", "payload": {"id": sid, "source": "cli"}}
+            )
+            + "\n"
+            + json.dumps(
+                {
+                    "type": "event_msg",
+                    "timestamp": "2026-11-28T01:09:00Z",
+                    "payload": {"type": "task_started", "turn_id": "turn-one"},
+                }
             )
             + "\n"
         )
@@ -965,16 +972,8 @@ class WorkspaceTest(unittest.TestCase):
         self.patch(workspace.team, "read_window_decisions", return_value=record)
         self.patch(sys, "argv", ["workspace", "status", self.thread])
         observed = datetime(2026, 11, 28, 1, 10, tzinfo=UTC)
-        host_line = "codex · live · unknown (native turn unchecked) · Inbox quiet 10m"
+        host_line = "codex · live · working · Inbox quiet 10m"
         count_line = "Workstream · waiting · 1 open topic · 1 open card"
-
-        def guard(open_path):
-            def checked(path, *args, **kwargs):
-                if isinstance(path, (str, bytes, os.PathLike)):
-                    self.assertNotIn(Path(os.fsdecode(path)).suffix, {".jsonl", ".db", ".sqlite"})
-                return open_path(path, *args, **kwargs)
-
-            return checked
 
         async def read_browser(app):
             async with app.run_test(size=(120, 24)) as pilot:
@@ -988,8 +987,6 @@ class WorkspaceTest(unittest.TestCase):
             with (
                 patch.dict(os.environ, TERM="dumb", TTY_COMPATIBLE="1", COLUMNS="120"),
                 patch("workstream_audit.datetime", wraps=datetime) as clock,
-                patch.object(Path, "open", guard(Path.open)),
-                patch.object(builtins, "open", guard(builtins.open)),
                 patch.object(sqlite3, "connect", side_effect=AssertionError("native database opened")),
                 patch.object(
                     DecisionBrowser,

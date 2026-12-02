@@ -672,9 +672,8 @@ def status_header(entries, observation):
             state = row["presence"]
             if state == "live":
                 turn = row["idle"]
-                if turn == "unknown":
-                    turn += f" ({row['state_reason']})"
-                state += f" · {turn}"
+                if turn != "unknown":
+                    state += f" · {turn}"
             elif state == "unknown":
                 state += f" ({row['state_reason']})"
             if not row["delivery_enabled"]:
@@ -696,6 +695,7 @@ def status_header(entries, observation):
         "launch_failed": "launch failed",
         "stopped_owing": "stopped with an open handoff",
         "all_idle": "active with all expected hosts idle",
+        "paused_owner": "delivery paused with an open handoff",
         "apply_answer": "answer needs follow-through",
     }
     findings = observation["findings"]
@@ -752,7 +752,7 @@ def render_decision_overview(thread, entries, columns, observation=None):
         capture_warning = "Unparsed topic captures: " + ", ".join(entries.unparsed_captures)
     record_warnings = "\n".join(f"{warning}: {mid}" for mid, warning in entries.record_warnings)
     aim = status_aim(entries.aim)
-    header = status_header(entries, observation if observation is not None else observe(thread))
+    header = status_header(entries, observation if observation is not None else observe(thread, bounded_native=True))
     console = Console(width=columns, highlight=False)
     table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
     table.add_column("#", justify="right", width=len(str(len(entries))), no_wrap=True)
@@ -1232,7 +1232,7 @@ def browse_workstreams(thread=None, project=None, item=None):
                 entries = decision_rows(team.decision_entries(clean_record))
                 snapshot = decision_snapshot(clean_record, entries)
                 previous = record
-            next_display = (*snapshot, status_header(entries, observe(record)))
+            next_display = (*snapshot, status_header(entries, observe(record, bounded_native=True)))
             if displayed != next_display:
                 displayed = next_display
             return displayed

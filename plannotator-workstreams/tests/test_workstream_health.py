@@ -1,10 +1,13 @@
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from unittest.mock import patch
 from uuid import UUID
 
@@ -189,7 +192,23 @@ class HealthReplayTest(unittest.TestCase):
             self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
             presence.return_value = True
             (root / "claude" / claude / "enabled").unlink()
-            self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
+            presence.return_value = False
+            before = disk_state()
+            paused = health_snapshot(thread, NOW)
+            self.assertEqual(disk_state(), before)
+            self.assertEqual(
+                paused["coordination"],
+                [
+                    {
+                        "type": "paused_owner",
+                        "handoff": "review",
+                        "host": "claude",
+                        "session": claude,
+                        "source": "msg_take",
+                    }
+                ],
+            )
+            self.assertEqual(paused["handoff_coverage"]["observed_stopped_owing"], 0)
             (root / "claude" / claude / "registration.json").unlink()
             self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
 
@@ -729,6 +748,38 @@ class ActiveIdleTest(unittest.TestCase):
         with log.open("a") as stream:
             stream.write(json.dumps(good | {"type": "user"}) + "\n")
         self.assertIsNone(native_observations(log, "claude", sid)["idle_completion"])
+
+    def test_bounded_native_observation_uses_agy_state_and_respects_deadline(self):
+        sid = self.codex["session"]
+        home = self.roster
+        log = home / "brain" / sid / ".system_generated/logs/transcript.jsonl"
+        db_path = home / "conversation_summaries.db"
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.executescript(
+                """
+                CREATE TABLE conversation_summaries(
+                    conversation_id PRIMARY KEY, status, not_fully_idle, killed,
+                    last_modified_time, last_user_input_time, parent_conversation_id
+                );
+                CREATE TABLE conversation_parents(conversation_id, parent_id);
+                """
+            )
+            db.execute(
+                "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_RUNNING', 1, 0, ?, ?, '')",
+                (sid, self.boundary["at"], self.boundary["at"]),
+            )
+
+        def observe():
+            return native_observations(log, "agy", sid, NOW, deadline=monotonic() + 1)
+
+        self.assertEqual(observe(), {"working": True})
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE'")
+        self.assertEqual(observe(), {})
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("UPDATE conversation_summaries SET not_fully_idle=0")
+        self.assertEqual(observe()["idle_completion"]["kind"], "CASCADE_RUN_STATUS_IDLE")
+        self.assertEqual(native_observations(log, "agy", sid, NOW, deadline=monotonic() - 1), {})
 
     def test_step_done_and_root_completion_alone_never_witness_idle(self):
         log = self.roster / "test.jsonl"
