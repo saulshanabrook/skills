@@ -1,0 +1,207 @@
+"""Read-only native evidence for a registered session and its descendants."""
+
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sqlite3
+
+from session_live import session_root
+
+
+def stamp(value):
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                return parsed.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            pass
+    return None
+
+
+def file_version(path):
+    # An observation spans several reads. Access time can change from our own reads.
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def log_records(path, host, limit):
+    """Read a bounded tail and, for Codex, the header that identifies its owner."""
+    with path.open("rb") as stream:
+        size = stream.seek(0, 2)
+        offset = max(0, size - limit)
+        header = []
+        if offset and host == "codex":
+            stream.seek(0)
+            header.append(stream.readline(limit))
+        stream.seek(max(0, offset - 1))
+        if offset and stream.read(1) != b"\n":
+            stream.readline(limit)
+        tail = stream.read(max(0, size - stream.tell()))
+    rows = []
+    readable = True
+    for line in header + tail.splitlines(keepends=True):
+        try:
+            if not line.endswith(b"\n"):
+                raise ValueError("partial record")
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError("invalid record")
+            rows.append(row)
+        except (ValueError, RecursionError):
+            readable = False
+    return rows, bool(offset), readable
+
+
+@contextmanager
+def native_database(path):
+    # A read-only connection cannot change database contents. SQLite may initialize WAL side files.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
+        version = db.execute("PRAGMA data_version").fetchone()
+        yield db
+        if db.execute("PRAGMA data_version").fetchone() != version:
+            raise ValueError("native state changed during observation")
+
+
+def session_tree(root, children):
+    """Bound per-refresh work and reject cycles or ambiguous ancestry."""
+    pending = [(root, None)]
+    seen = {root}
+    while pending:
+        session, parent = pending.pop()
+        yield session, parent
+        for child in children(session):
+            if not isinstance(child, str) or not child or child in seen or len(seen) >= 64:
+                raise ValueError("incomplete native session tree")
+            seen.add(child)
+            pending.append((child, session))
+
+
+def agy_idle(log, session, latest, now):
+    if (log.parent.parts[-4:] != ("brain", session, ".system_generated", "logs") or
+            log.name not in ("transcript.jsonl", "transcript_full.jsonl") or latest is None):
+        return None
+    with native_database(log.parents[4] / "conversation_summaries.db") as db:
+        def children(sid):
+            return (row[0] for row in db.execute("""
+                SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id=?
+                UNION SELECT conversation_id FROM conversation_parents WHERE parent_id=?""", (sid, sid)))
+
+        for sid, parent in session_tree(session, children):
+            rows = db.execute("""
+                SELECT status, not_fully_idle, killed, last_modified_time, last_user_input_time,
+                       parent_conversation_id, p.parent_id
+                FROM conversation_summaries AS s LEFT JOIN conversation_parents AS p USING (conversation_id)
+                WHERE s.conversation_id=?""", (sid,)).fetchmany(2)
+            if len(rows) != 1 or rows[0][:3] != ("CASCADE_RUN_STATUS_IDLE", 0, 0):
+                return None
+            row, = rows
+            modified, user_input = map(stamp, row[3:5])
+            if (modified is None or user_input is None or not user_input <= modified <= now or
+                    row[5] not in ("", parent or "") or row[6] not in (None, parent)):
+                return None
+            if sid == session:
+                if modified < latest:
+                    return None
+                root_end = {"kind": "CASCADE_RUN_STATUS_IDLE", "at": modified.isoformat()}
+    return root_end
+
+
+def codex_top_level(row, session):
+    """Rollout events inherit their session identity from the native header."""
+    if not isinstance(row, dict) or row.get("type") != "session_meta":
+        return False
+    meta = row.get("payload")
+    return (isinstance(meta, dict) and meta.get("id") == session and
+            meta.get("source") in ("cli", "vscode", "exec") and meta.get("thread_source", "user") == "user")
+
+
+def codex_terminal(rows, session, parent, now):
+    if not rows or rows[0].get("type") != "session_meta":
+        return None
+    meta = rows[0].get("payload")
+    if not isinstance(meta, dict) or meta.get("id") != session:
+        return None
+    source = meta.get("source")
+    if parent is None:
+        if not codex_top_level(rows[0], session) or meta.get("parent_thread_id") is not None:
+            return None
+    else:
+        sub = source.get("subagent") if isinstance(source, dict) else None
+        spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
+        if (not isinstance(spawn, dict) or spawn.get("parent_thread_id") != parent
+                or meta.get("parent_thread_id", parent) != parent or meta.get("thread_source", "subagent") != "subagent"):
+            return None
+
+    terminal = turn = root_turn = latest = None
+    for row in rows[1:]:
+        kind, payload = row.get("type"), row.get("payload")
+        if kind == "session_meta" or row.get("isSidechain") or not isinstance(payload, dict):
+            return None
+        if payload.get("thread_id", session) != session:
+            return None
+        event = payload.get("type") if kind == "event_msg" else None
+        if kind == "token_usage_record" or event == "token_count":
+            continue
+        when = stamp(row.get("timestamp"))
+        if when is None or when > now:
+            return None
+        latest = max(latest, when) if latest else when
+        turn_id = payload.get("turn_id")
+        if event in ("task_complete", "turn_aborted"):
+            expected_root = turn_id if parent is None else root_turn
+            if (not isinstance(turn_id, str) or not turn_id or turn not in (None, turn_id) or when < latest or
+                    expected_root is not None and payload.get("root_turn_id", expected_root) != expected_root):
+                return None
+            terminal = {"kind": event, "at": when.isoformat()}
+            turn = root_turn = None
+        else:
+            terminal = None
+            if event == "task_started" or kind == "turn_context":
+                if not isinstance(turn_id, str) or not turn_id:
+                    return None
+                turn = turn_id
+                root_turn = payload.get("root_turn_id")
+                if parent is None and root_turn not in (None, turn_id):
+                    return None
+            elif turn_id is not None:
+                if turn is not None and turn_id != turn:
+                    return None
+                turn = turn_id
+    return terminal
+
+
+def codex_idle(log, session, rows, now, limit):
+    root_end = codex_terminal(rows, session, None, now)
+    if root_end is None:
+        return None
+    home = session_root("codex", session, log)
+    with native_database(home / "state_5.sqlite") as state, native_database(home / "queue_1.sqlite") as queue:
+        def children(sid):
+            for child, status in state.execute(
+                    "SELECT child_thread_id, status FROM thread_spawn_edges WHERE parent_thread_id=?", (sid,)):
+                if status not in ("open", "closed"):
+                    raise ValueError("unknown native edge status")
+                yield child
+
+        if state.execute("SELECT 1 FROM thread_spawn_edges WHERE child_thread_id=? LIMIT 1", (session,)).fetchone():
+            return None
+        logs = {}
+        for sid, parent in session_tree(session, children):
+            row = state.execute("SELECT rollout_path FROM threads WHERE id=?", (sid,)).fetchone()
+            if not row or not isinstance(row[0], str):
+                return None
+            path = Path(row[0])
+            if not path.is_absolute() or parent is None and path != log:
+                return None
+            if queue.execute("SELECT 1 FROM queued_items WHERE thread_id=? LIMIT 1", (sid,)).fetchone():
+                return None
+            if parent is not None:
+                logs[path] = file_version(path)
+                child_rows, _, readable = log_records(path, "codex", limit)
+                if not readable or not codex_terminal(child_rows, sid, parent, now):
+                    return None
+        if any(file_version(path) != initial for path, initial in logs.items()):
+            return None
+    return root_end

@@ -294,3 +294,254 @@ class HealthReplayTest(unittest.TestCase):
         usage = dict(health_sections(snapshot))["Usage"]
         self.assertIn("Token data for 2 of 3 registered sessions.", usage)
         self.assertIn("See --json for session counters and which logs are partial.", usage)
+
+
+class ActiveIdleTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        state = patch.dict(os.environ, XDG_STATE_HOME=temp.name)
+        state.start()
+        self.addCleanup(state.stop)
+        self.roster = Path(temp.name) / "plannotator-workstreams" / THREAD
+        launch = self.roster / "startup" / "first.json"
+        launch.parent.mkdir(parents=True)
+        self.launch = launch
+        self.members = {}
+        self.sessions = []
+        self.boundary = {"kind": "injected idle witness", "at": "2026-11-30T12:15:00Z"}
+        for number, host in enumerate(("agy", "claude", "codex"), 1):
+            self.members[host] = {"cwd": temp.name, "resumed_session": None, "prior_sessions": [], "expects_hello": True}
+            self.sessions.append({"host": host, "session": str(UUID(int=number)), "project": temp.name,
+                                  "presence": "live", "delivery_enabled": True, "delivery_batch_pending": False,
+                                  "project_cursor_bytes_behind": 0, "pending_children": [],
+                                  "native": {"idle_completion": self.boundary}})
+        self.receipt = {"attempt_id": launch.stem, "project": temp.name, "started_at": "2026-11-30T10:00:00Z",
+                        "hosts": self.members}
+        launch.write_text(json.dumps(self.receipt))
+        self.codex = {"kind": "agent", "host": "codex", "session": self.sessions[2]["session"]}
+        self.topic = record("topic", "12:00", "T1: Display policy — Need → EXPLORE", author=self.codex)
+        self.messages = [self.topic]
+
+    def snapshot(self):
+        thread = {"thread_id": THREAD, "messages": self.messages}
+        with patch("workstream_health.runtime_and_usage", return_value=self.sessions), \
+                patch("workstream_health.startup_findings", return_value=[]):
+            return health_snapshot(thread, NOW)
+
+    def test_unanimous_idle_after_relevant_input_with_injected_witnesses(self):
+        self.messages.append(record("quiet", "12:12", "Topic: msg_topic/T1\nIndependent piece", author=self.codex))
+        result = self.snapshot()
+        self.assertEqual(result["coordination"], [{"type": "all_idle", "source": "msg_topic"}])
+        self.assertEqual([(row["state"], row["source"]) for row in result["activity"]["hosts"]],
+                         [("idle", "msg_topic"), ("idle", "msg_topic"), ("idle", "msg_quiet")])
+        self.assertIn("Active work with all expected hosts idle", "\n".join(dict(health_sections(result))["Runtime"]))
+        self.messages.append(record("wakeup", "12:35", "To: agy\nTopic: msg_topic/T1\nReview that piece", author=self.codex))
+        self.sessions[2]["native"] = {"idle_completion": self.boundary | {"at": "2026-11-30T12:36:00Z"}}
+        result = self.snapshot()
+        self.assertEqual(result["coordination"], [])
+        agy, claude, codex = result["activity"]["hosts"]
+        self.assertEqual((agy["source"], agy["state"], claude["state"], codex["state"]),
+                         ("msg_wakeup", "unknown", "idle", "idle"))
+        self.assertIn("agy (no idle boundary after input)", "\n".join(dict(health_sections(result))["Runtime"]))
+
+    def test_pending_delivery_child_or_unconfirmed_host_never_shrinks_quorum(self):
+        first = self.sessions[0]
+        for replacement in ({"delivery_batch_pending": True}, {"project_cursor_bytes_behind": 7},
+                            {"delivery_batch_pending": None}, {"pending_children": ["designer"]},
+                            {"pending_children": None}, {"presence": "offline"}, {"presence": "unknown"},
+                            {"delivery_enabled": False}, {"native": {"completion": self.boundary}},
+                            {"project": "/different"}):
+            with self.subTest(replacement=replacement):
+                self.sessions[0] = first | replacement
+                self.assertEqual(self.snapshot()["activity"]["idle"], "unknown")
+        self.sessions[0] = first
+        self.sessions.append(first | {"session": str(UUID(int=4))})
+        self.assertEqual(self.snapshot()["activity"]["hosts"][0]["reasons"], ["ambiguous registration"])
+        self.sessions.pop()
+        self.sessions.remove(first)
+        self.assertEqual(self.snapshot()["activity"]["hosts"][0]["reasons"], ["missing registration"])
+        self.sessions.insert(0, first)
+        self.members["agy"]["prior_sessions"].append(first["session"])
+        self.launch.write_text(json.dumps(self.receipt))
+        self.assertIn("launch registration unconfirmed", self.snapshot()["activity"]["hosts"][0]["reasons"])
+        self.launch.unlink()
+        result = self.snapshot()
+        self.assertFalse(result["activity"]["roster_known"])
+        self.assertEqual(result["coordination"], [])
+
+    def test_done_new_person_steering_and_wait_are_ordered(self):
+        self.messages.append(record("done", "12:04", "**All finished**", author=self.codex))
+        self.assertEqual(self.snapshot()["activity"]["state"], "settled")
+        self.messages.append(record("person", "12:06", "Add a keyboard control.", author={"kind": "person"}))
+        result = self.snapshot()
+        self.assertEqual((result["activity"]["state"], result["activity"]["source"]), ("active", "msg_person"))
+        self.assertEqual(result["coordination"], [])
+        self.messages.append(record("ack", "12:10", "I’ll check the shortcut.", author=self.codex, reply_to="msg_person"))
+        self.assertEqual(self.snapshot()["activity"]["idle"], "all_idle")
+        self.messages.append(record("ask", "12:11", "Which shortcut?", author=self.codex, questions=[
+            {"key": "q-shortcut", "prompt": "Which shortcut?", "state": "picked"}]))
+        self.assertEqual(self.snapshot()["activity"]["state"], "waiting")
+        self.assertEqual(self.snapshot()["coordination"], [])
+        self.messages[-1]["questions"][0]["state"] = "sent"
+        self.messages.append(record("accept", "12:12", "Handoff: review accept Test it", author=self.codex))
+        self.messages.append(record("wait", "12:13", "Handoff: review wait OS approval", author=self.codex))
+        self.assertEqual(self.snapshot()["activity"]["blockers"][0]["dependency"], "OS approval")
+        self.assertEqual(self.snapshot()["coordination"], [])
+
+    def test_documented_closeouts_exclude_examples_and_reopen_on_new_work(self):
+        for body in ("> All finished.", "- All finished.", "    All finished.", "```text\nAll finished.\n```"):
+            self.messages = [self.topic, record("example", "12:04", body, author=self.codex)]
+            self.assertEqual(self.snapshot()["activity"]["state"], "active")
+        self.messages += [record("decision", "12:04", "Resolves: msg_topic/T1\ndecision: Use a file", author=self.codex),
+                          record("close", "12:05", "Review complete.\n\n**All finished.**", author=self.codex)]
+        self.assertEqual(self.snapshot()["activity"]["state"], "settled")
+        self.messages.append(record("reopen", "12:06", "Topic: msg_topic/T1\nreopened: assess keyboard usage",
+                                    author=self.codex))
+        self.assertEqual(self.snapshot()["activity"]["source"], "msg_reopen")
+
+    def test_older_shipment_does_not_settle_a_new_answer_attached_to_the_same_topic(self):
+        self.messages = [record("topic", "12:01", "T1: Fix menu — Need → FIX", author=self.codex),
+                         record("ship", "12:02", "Implements: msg_topic/T1\nShipped: Menu fixed.", author=self.codex),
+                         record("ask", "12:03", "Topic: msg_topic/T1\nImprove the shortcut?", author=self.codex,
+                                questions=[{"key": "q-choice", "state": "sent", "prompt": "Improve the shortcut?",
+                                            "sent_reply_id": "msg_person"}]),
+                         record("person", "12:04", "Yes, please.", author={"kind": "person"}, reply_to="msg_ask")]
+        result = self.snapshot()
+        self.assertEqual((result["activity"]["state"], result["activity"]["source"]), ("active", "msg_person"))
+        self.assertEqual(result["coordination"], [])
+
+    def test_latest_ask_and_work_after_done(self):
+        self.messages.append(record("done", "12:03", "All finished.", author=self.codex))
+        self.messages.append(record("new", "12:04", "T1: New fix — Need → FIX", author=self.codex))
+        self.messages.append(record("ask", "12:05", "Asks: claude (Inspect logs)", author=self.codex))
+        result = self.snapshot()
+        self.assertEqual((result["activity"]["state"], result["activity"]["source"]), ("active", "msg_new"))
+        self.assertEqual(result["coordination"], [])
+        self.messages.append(record("reply", "12:06", "Inspected.", author={"kind": "agent", "host": "claude"},
+                                    reply_to="msg_ask"))
+        self.assertEqual(self.snapshot()["activity"]["idle"], "all_idle")
+        self.messages.append(record("ship", "12:07", "Implements: msg_new/T1\nShipped: Fix.", author=self.codex))
+        self.assertEqual(self.snapshot()["activity"]["state"], "settled")
+        self.assertEqual(self.snapshot()["coordination"], [])
+
+    def test_real_claude_idle_requires_no_pending_children_and_complete_native_record(self):
+        row = self.sessions[1]
+        session = row["session"]
+        member = self.roster / "claude" / session
+        member.mkdir(parents=True)
+        log, journal = member / "log.jsonl", member / "test-journal"
+        journal.touch()
+        (member / "registration.json").write_text(json.dumps(row | {"log": str(log), "journal": str(journal)}))
+        (member / "enabled").touch()
+        (member / "cursor.json").write_text(json.dumps({"offset": 0, "inode": journal.stat().st_ino}))
+        self.receipt["hosts"] = {"claude": self.members["claude"]}
+        self.launch.write_text(json.dumps(self.receipt))
+        boundary = {"type": "system", "subtype": "turn_duration", "sessionId": session,
+                    "timestamp": self.boundary["at"], "isSidechain": False}
+        thread = {"thread_id": THREAD, "messages": [self.topic | {"author": {"kind": "agent", "host": "claude",
+                                                                            "session": session}}]}
+        with patch("workstream_health.is_session_live", return_value=True), \
+                patch("workstream_health.startup_findings", return_value=[]):
+            for pending, expected in ((1, "unknown"), (0, "all_idle")):
+                log.write_text(json.dumps(boundary | {"pendingBackgroundAgentCount": pending}) + "\n")
+                self.assertEqual(health_snapshot(thread, NOW)["activity"]["idle"], expected)
+            (member / "handoffs").mkdir()
+            (member / "handoffs" / "design.json").write_text(json.dumps({"child_id": "child"}))
+            self.assertEqual(health_snapshot(thread, NOW)["activity"]["idle"], "unknown")
+            (member / "handoffs" / "design.child.done").touch()
+            self.assertEqual(health_snapshot(thread, NOW)["activity"]["idle"], "all_idle")
+            with log.open("a") as stream:
+                stream.write('{"type": "user"')
+            self.assertEqual(health_snapshot(thread, NOW)["activity"]["idle"], "unknown")
+
+    def test_only_unscoped_closeout_can_end_other_work(self):
+        self.messages.extend([record("fix", "12:01", "T1: Fix menu — Need → FIX", author=self.codex),
+                              record("ship", "12:02", "Implements: msg_fix/T1\nShipped: Menu.", author=self.codex)])
+        for line in ("All finished for the menu.", "**All finished (menu).**"):
+            with self.subTest(line=line):
+                self.messages.append(record("close", "12:03", f"Topic: msg_fix/T1\n{line}", author=self.codex))
+                activity = self.snapshot()["activity"]
+                self.assertEqual((activity["state"], activity["source"]), ("active", "msg_topic"))
+                self.messages.pop()
+        self.messages.pop(0)
+        self.messages.append(record("audit", "12:04", "Handoff: audit accept Verify the shipment", author=self.codex))
+        self.messages.append(record("close", "12:05", "Topic: msg_fix/T1\n**All finished** for the menu.", author=self.codex))
+        self.assertEqual(self.snapshot()["activity"]["source"], "msg_audit")
+        self.messages.append(record("done", "12:06", "Handoff: audit deliver\nVerified.", author=self.codex))
+        self.assertEqual(self.snapshot()["activity"]["state"], "settled")
+
+    def test_new_partial_and_adopted_replacement_after_shipment(self):
+        self.messages.extend([record("choose", "12:01", "Resolves: msg_topic/T1\ndecision: Use a file", author=self.codex),
+                              record("ship", "12:02", "Implements: msg_choose\nShipped: File.", author=self.codex),
+                              record("done", "12:03", "All finished.", author=self.codex)])
+        for link in ("Implements: msg_choose", "Topic: msg_topic/T1"):
+            self.messages.append(record("partial", "12:04", f"{link}\nPartial: Prepare the audit.", author=self.codex))
+            activity = self.snapshot()["activity"]
+            self.assertEqual((activity["state"], activity["source"]), ("active", "msg_partial"))
+            self.messages.pop()
+        self.messages.extend([record("reopen", "12:04", "Topic: msg_topic/T1\nreopened: Need controls", author=self.codex),
+                              record("replace", "12:05", "Resolves: msg_topic/T1\nSupersedes: msg_choose\n"
+                                     "decision: Add a keyboard control", author=self.codex)])
+        activity = self.snapshot()["activity"]
+        self.assertEqual((activity["state"], activity["source"]), ("active", "msg_replace"))
+        self.messages.append(record("shipped", "12:06", "Implements: msg_replace\nShipped: Added controls.", author=self.codex))
+        self.assertEqual(self.snapshot()["activity"]["state"], "settled")
+
+    def test_bad_question_records_leave_other_cards_and_the_health_report_available(self):
+        real = {"key": "q-real", "state": "open", "prompt": "Which option?"}
+        for bad in ({"key": "q-test"}, {"state": "open"}, None, "invalid", {"key": [], "state": "open"},
+                    real | {"kind": []}, real | {"answered_in_reply": []}, real | {"context": 3}):
+            with self.subTest(card=bad):
+                self.messages = [self.topic, record("ask", "12:05", "Topic: msg_topic/T1", author=self.codex,
+                                                    questions=[real, bad])]
+                result = self.snapshot()
+                self.assertEqual(result["activity"]["state"], "waiting")
+                self.assertIn("Runtime", dict(health_sections(result)))
+                self.assertEqual(result["coordination"], [])
+        self.messages[-1]["questions"] = {"key": "q-unknown"}
+        activity = self.snapshot()["activity"]
+        self.assertIn({"reason": "malformed native question", "source": "msg_ask"}, activity["blockers"])
+        self.assertEqual(activity["idle"], "unknown")
+        for unrecognized in ({"state": "open", "prompt": "Missing key"},
+                             {"key": "q-new", "state": "future", "prompt": "Unknown state"}):
+            with self.subTest(card=unrecognized):
+                self.messages[-1]["questions"] = [unrecognized]
+                result = self.snapshot()
+                self.assertIn({"reason": "malformed native question", "source": "msg_ask"},
+                              result["activity"]["blockers"])
+                self.assertEqual(result["activity"]["idle"], "unknown")
+                self.assertFalse(result["coordination"])
+
+    def test_all_reported_claude_pending_counts_gate_idle_only(self):
+        sid = self.sessions[1]["session"]
+        log = self.roster / "test.jsonl"
+        boundary = {"type": "system", "subtype": "turn_duration", "sessionId": sid,
+                    "timestamp": self.boundary["at"], "isSidechain": False}
+        for value in (1, -1, None, False, "0", 0.0):
+            log.write_text(json.dumps(boundary | {"pendingWorkflowCount": value}) + "\n")
+            observation = native_observations(log, "claude", sid)
+            self.assertEqual(observation["completion"]["kind"], "turn_duration")
+            self.assertIsNone(observation["idle_completion"])
+        good = boundary | {"pendingBackgroundAgentCount": 0, "pendingWorkflowCount": 0, "pendingOtherCount": 0}
+        log.write_text(json.dumps(good) + "\n")
+        observation = native_observations(log, "claude", sid)
+        self.assertEqual(observation["idle_completion"], observation["completion"])
+        with log.open("a") as stream:
+            stream.write(json.dumps(good | {"type": "user"}) + "\n")
+        self.assertIsNone(native_observations(log, "claude", sid)["idle_completion"])
+
+    def test_step_done_and_root_completion_alone_never_witness_idle(self):
+        log = self.roster / "test.jsonl"
+        sid = self.codex["session"]
+        cases = {
+            "agy": [{"type": "PLANNER_RESPONSE", "status": "DONE", "timestamp": self.boundary["at"]}] * 43,
+            "codex": [{"type": "session_meta", "payload": {"id": sid, "source": "cli"}},
+                      {"type": "event_msg", "timestamp": self.boundary["at"], "payload": {"type": "task_complete"}}],
+        }
+        for host, rows in cases.items():
+            log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            observation = native_observations(log, host, sid)
+            self.assertIsNone(observation["idle_completion"])
+            if host == "codex":
+                self.assertEqual(observation["completion"]["kind"], "task_complete")

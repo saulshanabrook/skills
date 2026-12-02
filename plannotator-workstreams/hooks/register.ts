@@ -55,7 +55,7 @@ export const register: Register = on => {
     if (runner) {
       await subscribe($, running, runner)
     } else if (event.isInteractive) {
-      $.ui.log('Workstreams: install workstream-thread with uv tool install -e ~/.agents/skills/plannotator-workstreams, then restart or reload the plugin.')
+      $.ui.log('Workstreams: install workstream-thread with uv tool install -e ~/.agents/skills/plannotator-workstreams --managed-python --python 3.15.2, then restart or reload the plugin.')
     }
     return started
   })

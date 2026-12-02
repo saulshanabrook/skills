@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local macOS Plannotator thread subscriptions. Run with Python 3.9+."""
+"""Local macOS Plannotator thread subscriptions. Run with uv-managed Python 3.15."""
 import argparse
 import contextlib
 from dataclasses import dataclass, field, replace
