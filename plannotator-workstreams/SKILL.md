@@ -14,7 +14,7 @@ Use one Inbox thread per workstream on the same Mac and OS account, identified b
 For a manual join, set `PROJECT="$PWD"` (dir path, defaults to cwd—not a short name), `THREAD_ID` (`msg_…`) and `HOST` (`codex`, `claude`, `agy`).
 
 ```sh
-# workstream: list | status [ROW] [--json] | start | resume | pause | config
+# workstream: list | status [ROW] [--json] | quota [--host HOST] | start | resume | pause | config
 # workstream-thread: threads | join | start | status | catch-up | history --json (NDJSON) | post/piece | pull/release | decisions | usage | audit/export
 workstream-thread threads --project "$PROJECT"
 workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"

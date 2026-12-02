@@ -108,6 +108,49 @@ Use `workstream-thread lint --body-file message.md` to check record syntax befor
 
 ---
 
+## Inspect provider quota
+
+```sh
+workstream quota
+workstream quota --host codex --host agy --json
+workstream quota --host claude --claude-cache "$CACHE" --json
+```
+
+Quota is an on-demand snapshot for the current provider logins. The default covers all three hosts. Repeat `--host` to choose which providers to read. Codex uses the app-server's rate-limit read and keeps the provider's limit names and window lengths. agy uses `agy usage --json` and reports provider buckets in percent remaining. An untouched agy bucket has an unknown percentage and reset time. Each live read has a three-second timeout plus a short subprocess cleanup. Status and monitor have independent data sources.
+
+JSON includes the provider source, window details, and sample time and age when known. For live reads, the sample time is when Workstreams received the response. For Claude, it is the cache capture time. Unknown values appear as null with an explanation where available. Usage velocity requires measurements across multiple samples. This command reports a single snapshot.
+
+### Optional Claude status line cache
+
+Claude quota requires a file supplied explicitly with `--claude-cache`. The file is a JSON object with `captured_at` in Unix seconds and a `rate_limits` object containing either or both of the native `five_hour` and `seven_day` objects. Each window uses `used_percentage` and `resets_at` in Unix seconds. A sample older than five minutes or a window past its reset is shown as unknown. [Claude Code status line fields](https://code.claude.com/docs/en/statusline#rate-limit-usage)
+
+To opt in with an existing status line script, keep its settings and output and add this optional `jq` step where the script already has the native input JSON in `input`. Set `CACHE` to a file in a private directory you own. The step saves only the quota fields, replaces the file atomically, and leaves the capture time alone on identical redraws.
+
+```sh
+(
+  umask 077
+  quota_tmp=$(mktemp "${CACHE}.XXXXXX") || exit
+  if printf '%s' "$input" | jq -e '
+    .rate_limits // {}
+    | {five_hour, seven_day}
+    | with_entries(
+        select(.value | type == "object")
+        | .value |= {used_percentage, resets_at}
+        | select((.value.used_percentage | type) == "number" and (.value.resets_at | type) == "number")
+      )
+    | select(length > 0)
+    | {captured_at: (now | floor), rate_limits: .}
+  ' >"$quota_tmp"; then
+    if ! jq -es '.[0].rate_limits == .[1].rate_limits' "$CACHE" "$quota_tmp" >/dev/null 2>&1; then
+      mv -f "$quota_tmp" "$CACHE"
+    fi
+  fi
+  rm -f "$quota_tmp"
+)
+```
+
+---
+
 ## How it fits together
 
 Workstreams keeps [Plannotator](https://plannotator.ai) Inbox as the single shared record—no separate status file and no extra status-only chat posts. Three layers keep responsibilities clear:

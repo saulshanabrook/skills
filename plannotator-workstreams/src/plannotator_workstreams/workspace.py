@@ -35,6 +35,7 @@ from .workstream_monitor import monitor
 from .workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, QueueSnapshot, with_coordination
 from .workstream_projection import project as project_status
 from .workstream_queue import registrations as queue_registrations
+from .workstream_quota import show_quota
 
 ITERM = """
 on run launchArgs
@@ -1458,7 +1459,7 @@ def browse_workstreams(thread=None, project=None, item=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("list", "status", "monitor", "start", "resume", "pause", "config"))
+    parser.add_argument("action", choices=("list", "status", "monitor", "quota", "start", "resume", "pause", "config"))
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name, or config operation get/set")
     parser.add_argument("item", nargs="?", help="Decision row/message ID or config key")
     parser.add_argument("value", nargs="?", help="Value for config set")
@@ -1470,7 +1471,7 @@ def main():
         choices=team.HOSTS,
         action="append",
         default=[],
-        help="Repeat to select hosts (start defaults to installed, unregistered hosts)",
+        help="Repeat to select hosts (quota defaults to all hosts, start to installed, unregistered hosts)",
     )
     parser.add_argument(
         "--session",
@@ -1494,7 +1495,10 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Preview thread creation and commands without launching")
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
     parser.add_argument(
-        "--json", action="store_true", help="Print Status and explicitly inspect native findings as JSON"
+        "--json", action="store_true", help="Print status with native findings or provider quota as JSON"
+    )
+    parser.add_argument(
+        "--claude-cache", type=Path, metavar="FILE", help="Read an opt-in Claude quota cache with quota"
     )
     parser.add_argument("--view", choices=LANE_LABELS, help="List the rows counted in one status lane")
     parser.add_argument("--plain", "--no-tui", action="store_true", help="Print status without opening the TUI")
@@ -1510,8 +1514,10 @@ def main():
             parser.error("--interval and --samples apply only to monitor")
         if args.task is not None and args.action != "start":
             parser.error("--task applies only to start")
-        if args.json and args.action != "status":
-            parser.error("--json applies only to status")
+        if args.json and args.action not in ("status", "quota"):
+            parser.error("--json applies only to status and quota")
+        if args.claude_cache is not None and args.action != "quota":
+            parser.error("--claude-cache applies only to quota")
         if args.view and (args.action != "status" or args.item):
             parser.error("--view applies to status without an item")
         if args.plain and args.action != "status":
@@ -1520,6 +1526,25 @@ def main():
             parser.error("--aim applies to status without an item, --view, or --json")
         if args.no_codex_memory and args.action != "start":
             parser.error("--no-codex-memory applies only to start")
+        if args.action == "quota":
+            if any(
+                (
+                    args.thread,
+                    args.item,
+                    args.value,
+                    args.project,
+                    args.session,
+                    args.cwd,
+                    args.layout,
+                    args.dry_run,
+                    args.all,
+                )
+            ):
+                parser.error("Use quota [--host HOST] [--claude-cache FILE] [--json]")
+            if args.claude_cache is not None and args.host and "claude" not in args.host:
+                parser.error("--claude-cache requires selecting the claude host")
+            show_quota(args.host, args.claude_cache, as_json=args.json)
+            return
         if args.action == "config":
             if args.project or args.host or args.session or args.cwd or args.layout or args.dry_run or args.all:
                 parser.error("config accepts no launch or project options")
