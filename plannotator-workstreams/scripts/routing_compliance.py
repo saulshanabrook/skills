@@ -1,0 +1,161 @@
+"""Compare an identified child's settings to an explicitly pinned dispatch policy."""
+
+from dataclasses import dataclass
+import re
+
+
+# Snapshot of references/model-routing.md. Its normative rows, fallbacks and
+# host review dates are checked together in test_routing_compliance.
+TABLE_PIN = "2026-11-30"
+LEAVES = ("mechanical", "bounded", "deep", "frontier")
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+PRIMARY = {
+    "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"),
+              ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "medium")),
+    "claude": (("haiku", "medium"), ("sonnet", "medium"), ("opus", "high"), ("fable", "high")),
+    "agy": ("flash_lite", "flash", "pro", "pro"),
+}
+FALLBACK = {
+    "codex": (("gpt-6.2-sol", "medium"), ("gpt-6.2-astra", "medium"),
+              ("gpt-6.2-astra", "medium"), ("gpt-6.2-sol", "xhigh")),
+    "claude": (("sonnet", "medium"), ("opus", "medium"), ("sonnet", "high"), ("opus", "high")),
+    "agy": ("flash", "pro", None, None),
+}
+
+# Only recognize the Claude resolutions named by the dated policy.
+CLAUDE_MODEL = re.compile(r"claude-(?:(haiku|sonnet|opus)-5-5|(fable)-5-2)(?:-[0-9]{8})?")
+NATIVE_MODEL = {
+    "codex": re.compile(r"(?:gpt-[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}|o[134](?:-[a-zA-Z0-9][a-zA-Z0-9._-]{0,79})?)"),
+    "claude": re.compile(r"claude-[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}"),
+}
+DISPATCH_LINE = re.compile(r" {0,3}(?P<bold>\*\*)?Delegation( skipped)?:(?(bold)\*\*)[ \t]*(.*)", re.IGNORECASE)
+CHILD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+LEGACY_DISPATCH_FIELD = re.compile(
+    rf"(?:^|[ (\t])(?P<key>child|tokens|leaf|route-table)=[ \t]*"
+    rf"`?(?P<value>{CHILD_ID.pattern})`?(?=$|[ \t,;.)])", re.IGNORECASE
+)
+DISPATCH_KEYS = frozenset(("child", "leaf", "model", "effort", "tier", "route-table", "tokens"))
+CLAUDE_ALIASES = {model for model, _ in PRIMARY["claude"]}
+AGY_TIERS = {*PRIMARY["agy"], "inherit"}
+
+
+@dataclass(frozen=True)
+class Delegation:
+    skipped: bool
+    fields: dict[str, str]
+    canonical: bool
+    missing: tuple[str, ...] = ()
+
+
+def parse_delegation(line: str) -> Delegation | None:
+    """Read one top-level dispatch line, preserving allowlisted historical fields."""
+    match = DISPATCH_LINE.fullmatch(line)
+    if not match:
+        return None
+    _, skipped, value = match.groups()
+    prefix, separator, rationale = value.partition(";")
+    reason_key, assignment, reason = rationale.strip().partition("=")
+    fields = {}
+    malformed = False
+    for token in prefix.split():
+        key, equals, field = token.partition("=")
+        key = key.casefold()
+        if not equals or not field or key not in DISPATCH_KEYS or key in fields:
+            malformed = True
+        else:
+            fields[key] = field
+
+    missing = []
+    for key, pattern in (("child", CHILD_ID), ("route-table", r"[0-9]{4}-[0-9]{2}-[0-9]{2}"),
+                         ("tokens", r"[0-9]{1,15}")):
+        if key in fields and not re.fullmatch(pattern, fields[key]):
+            malformed = True
+    if malformed:
+        missing.append("structured fields")
+    if fields.get("leaf", "").casefold() not in LEAVES:
+        missing.append("leaf")
+    model = fields.get("model", "")
+    native_model = model in CLAUDE_ALIASES or any(pattern.fullmatch(model) for pattern in NATIVE_MODEL.values())
+    if "tier" in fields:
+        usable = fields["tier"] in AGY_TIERS and "model" not in fields and "effort" not in fields
+    else:
+        usable = native_model and ("effort" not in fields or fields["effort"] in EFFORTS)
+    if not usable:
+        missing.append("settings")
+    first_word, field_assignment, _ = reason.strip().partition("=")
+    explicit_reason = bool(separator and reason_key.casefold() == "reason" and assignment)
+    if (not explicit_reason
+            or not any(char.isalnum() for char in reason)
+            or (field_assignment and first_word.rstrip().casefold() in DISPATCH_KEYS)):
+        missing.append("reason")
+    if not skipped and not missing:
+        return Delegation(False, fields, True)
+    if not fields and not explicit_reason:
+        missing = ["format"]
+
+    historical = {}
+    for field in LEGACY_DISPATCH_FIELD.finditer(value):
+        historical.setdefault(field["key"].casefold(), set()).add(field["value"])
+    # A duplicate spelling is harmless historically; conflicting values supply no evidence.
+    fields = {key: next(iter(values)) for key, values in historical.items() if len(values) == 1}
+    return Delegation(bool(skipped), fields, False, tuple(missing))
+
+
+def classify_route(host, leaf, node, *, table_pin=None):
+    """Return advisory metadata only. The caller supplies the stable dispatch/child join."""
+    pin = TABLE_PIN if table_pin == TABLE_PIN else None
+
+    def result(verdict, reason):
+        return {"verdict": verdict, "reason": reason, "table_pin": pin}
+
+    if pin is None:
+        return result("unknown", "unverified_table_pin")
+    if not isinstance(host, str) or host not in PRIMARY:
+        return result("unknown", "unknown_host")
+    if not isinstance(leaf, str) or leaf.lower() not in LEAVES:
+        return result("unknown", "unknown_leaf")
+    index = LEAVES.index(leaf.lower())
+    primary = PRIMARY[host]
+    expected = primary[index]
+    if not isinstance(node, dict):
+        return result("unknown", "missing_settings")
+    requested = node.get("requested_settings", {})
+    observed = node.get("settings", {})
+    if not isinstance(requested, dict) or not isinstance(observed, dict):
+        return result("unknown", "missing_settings")
+    if requested.get("ambiguous"):
+        return result("unknown", "conflicting_settings")
+    if host == "agy":
+        tier = requested.get("tier") or node.get("requested_tier") or requested.get("model")
+        if tier not in primary:
+            return result("unknown", "unverified_native_tier")
+        for value in (requested.get("tier"), node.get("requested_tier"), requested.get("model")):
+            if value is not None and value != tier:
+                return result("unknown", "conflicting_settings")
+        if expected == tier == "pro":
+            return result("indistinguishable", "deep_frontier_share_tier")
+        actual = tier
+    else:
+        model, effort = observed.get("model"), observed.get("effort")
+        if not isinstance(model, str) or effort not in EFFORTS:
+            return result("unknown", "missing_observed_settings")
+        if not NATIVE_MODEL[host].fullmatch(model):
+            return result("unknown", "unverified_native_model")
+        family = model
+        if host == "claude" and (match := CLAUDE_MODEL.fullmatch(model)):
+            family = match[1] or match[2]
+        model_request = requested.get("model")
+        if model_request not in (None, model, family) or requested.get("effort") not in (None, effort):
+            return result("unknown", "conflicting_settings")
+        actual = (family, effort)
+    if actual == expected:
+        return result("primary", "matches_primary")
+    if actual == FALLBACK[host][index]:
+        return result("fallback", "matches_fallback")
+    if actual in primary:
+        direction = "above" if primary.index(actual) > index else "below"
+        return result(direction, "other_leaf_primary")
+    if host != "agy" and actual[0] == expected[0]:
+        direction = "above" if EFFORTS.index(actual[1]) > EFFORTS.index(expected[1]) else "below"
+        return result(direction, "same_model_effort")
+    return result("off-table", "no_applicable_setting")

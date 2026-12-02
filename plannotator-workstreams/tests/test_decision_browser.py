@@ -7,7 +7,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Markdown, OptionList, Static
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from decision_browser import AimScreen, DecisionBrowser, DiscussionSource, HealthScreen, IndexScreen, ReaderScreen, WorkstreamsScreen
+from decision_browser import AimScreen, DecisionBrowser, DiscussionSource, IndexScreen, ReaderScreen, WorkstreamsScreen
 
 
 def read_detail(index):
@@ -33,31 +33,42 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
         app.apply_snapshot(("Workstream", {}, None, None, ""), index)
         self.assertIsNone(app.snapshot)
 
-    async def test_health_toggles_without_losing_status_selection(self):
-        from workstream_health import health_snapshot
-
-        health = health_snapshot({"thread_id": "msg_healthtest", "messages": []})
-        loads = []
-
-        def load_health(thread, project):
-            loads.append((thread, project))
-            return health
-
-        app = DecisionBrowser("Workstream", lambda: snapshot(["First", "Second"]),
-                              load_health=load_health, health_target=("msg_healthtest", None))
+    async def test_unified_index_header_keeps_topics_visible_and_selected(self):
+        decision = (*snapshot(["First", "Second"]), "Updated  Topic", "Aim · " + "long aim " * 20)
+        lines = (
+            "State · Active · 2 topics · 1 decision",
+            "codex live · " + "long host detail " * 10,
+            "claude idle",
+            "agy offline",
+            "Findings · 1 unresolved",
+        )
+        app = DecisionBrowser("Workstream", lambda: (*decision, lines))
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             index = app.screen
             await pilot.press("down", "h")
-            await app.workers.wait_for_complete()
-            self.assertIsInstance(app.screen, HealthScreen)
-            self.assertIn("Follow-through", [str(widget.content) for widget in app.screen.query(".health-heading")])
+            self.assertIs(app.screen, index)
+            self.assertFalse(any(b.key == "h" for b in IndexScreen.BINDINGS))
+            summary = index.query_one("#index-summary", Static)
+            columns = index.query_one("#index-columns", Static)
+            choices = index.query_one(OptionList)
+            for width in (80, 120):
+                await pilot.resize_terminal(width, 24)
+                await pilot.pause()
+                self.assertEqual(summary.content, "\n".join(lines))
+                self.assertEqual(summary.size.height, 5)
+                self.assertEqual(columns.region.y - index.query_one("#index-aim").region.y, 6)
+                self.assertGreater(choices.size.height, 2)
+                self.assertEqual(choices.highlighted, 1)
+                self.assertIn("…", summary.render_line(1).text)
+                self.assertIn("Findings", summary.render_line(4).text)
+
+            lines = lines[:-1]
             await pilot.press("r")
             await app.workers.wait_for_complete()
-            await pilot.press("h")
-            self.assertIs(app.screen, index)
-            self.assertEqual(index.query_one(OptionList).highlighted, 1)
-            self.assertEqual(loads, [("msg_healthtest", None), ("msg_healthtest", None)])
+            await pilot.pause()
+            self.assertEqual(summary.size.height, 4)
+            self.assertEqual(choices.highlighted, 1)
 
     async def test_hub_retraces_navigation_and_keeps_selection_by_thread_id(self):
         first = ("2026-11-30 09:10", "Same title", "/project/first", "agy (paused)", "msg_first")
@@ -96,23 +107,23 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_host_status_updates_without_refreshing_open_reader(self):
         decision = (*snapshot(["Recorded choice"]), "Status", "")
-        host_summary = "Hosts (last post) · codex live, 0m ago"
-        app = DecisionBrowser("Workstream", lambda: (*decision, host_summary))
+        summary = ("State · Active", "codex live, 0m ago")
+        app = DecisionBrowser("Workstream", lambda: (*decision, summary))
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.pause()
             index = app.screen
-            self.assertEqual(index.query_one("#index-hosts", Static).content, host_summary)
+            self.assertEqual(index.query_one("#index-summary", Static).content, "\n".join(summary))
             await pilot.press("enter")
             reader = app.screen
             self.assertIsInstance(reader, ReaderScreen)
             with patch.object(reader, "refresh_decision", wraps=reader.refresh_decision) as refresh:
-                host_summary = "Hosts (last post) · codex offline, 1m ago"
+                summary = ("State · Active", "codex offline, 1m ago")
                 app.request_refresh()
                 await app.workers.wait_for_complete()
                 await pilot.pause()
                 refresh.assert_not_called()
-            self.assertEqual(index.query_one("#index-hosts", Static).content, host_summary)
+            self.assertEqual(index.query_one("#index-summary", Static).content, "\n".join(summary))
 
     async def test_long_aim_can_be_opened_without_moving_the_selection(self):
         aim = "Aim · " + "See the work and steer it without interruptions. " * 60 + "End of aim."

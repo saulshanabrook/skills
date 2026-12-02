@@ -265,7 +265,7 @@ def native_observations(path, host, session, now=None):
     }
 
 
-def runtime_and_usage(thread, now=None):
+def runtime_and_usage(thread, now=None, *, include_native=True):
     sessions = []
     for path in sorted(team.roster_dir(thread["thread_id"]).glob("*/*/registration.json")):
         try:
@@ -293,12 +293,13 @@ def runtime_and_usage(thread, now=None):
         except (OSError, ValueError, TypeError, KeyError):
             pass
         observations = None
-        try:
-            log = Path(registration["log"]).expanduser()
-            if log.is_absolute():
-                observations = native_observations(log, host, session, now)
-        except (OSError, ValueError, TypeError, KeyError):
-            pass
+        if include_native:
+            try:
+                log = Path(registration["log"]).expanduser()
+                if log.is_absolute():
+                    observations = native_observations(log, host, session, now)
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
         pending_children = []
         for receipt in (path.parent / "handoffs").glob("*.json"):
             try:
@@ -648,14 +649,15 @@ def health_question_records(thread):
     return thread | {"messages": posts}, list(dict.fromkeys(unknown))
 
 
-def health_snapshot(thread, now=None):
+def health_snapshot(thread, now=None, *, sessions=None):
     now = now or datetime.now(timezone.utc)
     thread, unknown_questions = health_question_records(thread)
     entries = team.decision_entries(thread)
     flow, governance = flow_and_outcomes(thread, entries, now)
     asks = asks_without_reply(thread["messages"])
     governance.extend(asks)
-    sessions = runtime_and_usage(thread, now)
+    if sessions is None:
+        sessions = runtime_and_usage(thread, now)
     registered = {native_owner(row["host"], row["session"]): row for row in sessions}
     owners = registered_by_session(registered)
     handoffs = project_handoffs(thread["messages"], registered_sessions=owners)
@@ -683,101 +685,3 @@ def age(seconds):
     if seconds >= 60:
         return f"{seconds / 60:.0f}m"
     return f"{seconds:g}s"
-
-
-def health_sections(snapshot):
-    follow_through = snapshot["follow_through"]
-    action_counts = Counter(item["type"] for item in follow_through)
-    actions = {
-        "remeasure": "Adjustments delivered since the last measurement",
-        "outcome_needs_follow_through": "Outcomes requesting follow-through",
-        "apply_answer": "Answers awaiting an Applies record",
-        "review_due": "Calendar reviews with no matching measurement",
-        "unlinked_delivery": "Unlinked delivery reports",
-        "ask_without_direct_reply": "Asks with no direct reply",
-    }
-    governance = []
-    for kind, label in actions.items():
-        count = action_counts[kind]
-        if count:
-            sample = next(item for item in reversed(follow_through) if item["type"] == kind)
-            governance.append(f"{label} · {count}\n  Source {sample['source']}")
-    if not governance:
-        governance.append("No follow-through signals in the current records.")
-    if action_counts["ask_without_direct_reply"]:
-        governance.append("Check the source for replies posted separately.")
-    if action_counts["review_term_manual"]:
-        governance.append(f"{action_counts['review_term_manual']} free-text review terms · see --json")
-    governance.append("Review of shipped revisions needs source inspection.")
-
-    flow = snapshot["flow"]
-    topics = flow["topics"]
-    open_topics = [topic for topic in topics if topic["state"] not in COMPLETED_STAGES]
-    flow_lines = [f"{len(topics)} topics · {len(open_topics)} open · {len(topics) - len(open_topics)} settled",
-                  f"{sum(topic['direct_fix'] for topic in topics)} direct fixes · "
-                  f"{sum(max(0, topic['revisions'] - 1) for topic in topics)} revisions"]
-    oldest = max((topic for topic in open_topics if topic["open_age_seconds"] is not None),
-                 key=lambda topic: topic["open_age_seconds"], default=None)
-    if oldest:
-        flow_lines.append(f"Oldest open · {age(oldest['open_age_seconds'])}\n  {oldest['id']}")
-    for label, clock in zip(("Capture → decision", "Decision → delivery", "Delivery → measurement"),
-                            flow["clocks"].values()):
-        middle = clock["median_seconds"]
-        flow_lines.append(f"{label} · {age(middle) + ' median' if middle is not None else '—'}"
-                          f" · n={clock['samples']}")
-
-    sessions = snapshot["sessions"]
-    covered = sum(bool(row["native"] and row["native"].get("tokens")) for row in sessions)
-    usage = [f"Token data for {covered} of {len(sessions)} registered sessions.",
-             "See --json for session counters and which logs are partial."]
-    runtime = []
-    for row in sessions:
-        native = row["native"] or {}
-        activity = native.get("last_activity") or "native activity unavailable"
-        delivery = " · delivery paused" if not row["delivery_enabled"] else ""
-        lag = interval(stamp(native.get("latest_record")), stamp(snapshot["as_of"]))
-        fresh = f" · last log {age(lag)} ago" if lag is not None else ""
-        runtime.append(f"{row['host']} · {row['presence']}{delivery} · {activity}{fresh}")
-        if row.get("delivery_batch_pending"):
-            runtime.append("  Delivery batch awaiting acknowledgment")
-        elif row.get("project_cursor_bytes_behind"):
-            runtime.append(f"  Project journal cursor {row['project_cursor_bytes_behind']:,} bytes behind")
-    if not sessions:
-        runtime.append("No registered sessions.")
-    activity = snapshot["activity"]
-    runtime.append(f"Workstream {activity['state']}" + (f" · source {activity['source']}" if activity['source'] else ""))
-    if activity["state"] == "waiting":
-        runtime.extend(f"  {item['reason']} · source {item['source']}" for item in activity["blockers"] if "reason" in item)
-    if activity.get("idle") == "unknown":
-        unknown = [f"{host['host']} ({', '.join(host['reasons'])})"
-                   for host in activity["hosts"] if host["state"] == "unknown"]
-        if not activity["roster_known"]:
-            unknown.append("expected roster unknown")
-        unknown.extend(item.get("reason") or item["type"] for item in activity["blockers"])
-        runtime.append("All-host idle unknown · " + ", ".join(unknown))
-    for finding in snapshot["coordination"]:
-        kind = finding["type"]
-        if kind == "stopped_owing":
-            end = finding["completion"]
-            runtime.append(f"{finding['host']}/{finding['session'][:8]} · stopped owing {finding['handoff']}"
-                           f"\n  {end['kind']} at {end['at']} · source {finding['source']}")
-        elif kind == "all_idle":
-            runtime.append(f"Active work with all expected hosts idle · source {finding['source']}")
-        elif kind == "launch_failed":
-            failure = finding["evidence"]["dispatch_failure"]
-            result = (f"osascript exit {failure['returncode']}" if "returncode" in failure else
-                      f"process error {failure['errno']}" if failure.get("errno") is not None else "process error")
-            runtime.append(f"{finding['host']} · launcher reported a failure · {age(finding['elapsed_seconds'])} since launch"
-                           f"\n  Attempt {finding['attempt_id']} · {result}")
-        else:
-            status = "not yet registered" if kind == "not_started" else "registered, no hello"
-            runtime.append(f"{finding['host']} · {status} · {age(finding['elapsed_seconds'])} since launch"
-                           f"\n  Attempt {finding['attempt_id']}")
-    coverage = snapshot["handoff_coverage"]
-    runtime.append(f"Observed stopped owing for {coverage['observed_stopped_owing']} of "
-                   f"{coverage['open_recorded_acceptances']} open recorded handoffs "
-                   f"({coverage['recorded_acceptances']} acceptances total).")
-    runtime.append(f"{coverage['comparable_open_acceptances']} open handoffs have a dated obligation and "
-                   "a witnessed completion for a live, unpaused owner. Unmarked obligations are unknown.")
-    return [("Follow-through", governance), ("Flow", flow_lines), ("Runtime", runtime),
-            ("Usage", usage)]

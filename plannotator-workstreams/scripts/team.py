@@ -20,6 +20,7 @@ import time
 from typing import Optional
 from uuid import UUID
 
+from routing_compliance import parse_delegation
 import workstream_model as model
 
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID",
@@ -67,8 +68,8 @@ def journal_for(project):
     raise ProjectJournalMissing(f"No Inbox project journal for {project}. Create the thread or use --project DIR.")
 
 
-def project_history(journal, thread=None):
-    """Use first append order and latest record for each logical message."""
+def project_history(journal, thread=None, *, until=None):
+    """Use first append order, applying revisions only through the requested cutoff."""
     rows = {}
     with journal.open("rb") as stream:
         for line in stream:
@@ -83,6 +84,8 @@ def project_history(journal, thread=None):
             mid = record["id"]
             first = rows[mid][0] if mid in rows else event["seq"]
             rows[mid] = first, record
+            if mid == until:
+                break
     return rows
 
 
@@ -205,6 +208,8 @@ def scan(journal, state, thread, initial=False, limit=16):
 ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
 ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"},
                    "agy": {"agy", "antigravity"}}
+ADDRESS_RECIPIENTS = {"all"}.union(*ADDRESS_ALIASES.values())
+ADDRESS_CANDIDATE = re.compile(r" {0,3}To[ \t]*:", re.IGNORECASE)
 DECISION_LINE = re.compile(
     rf"^(?:{model.DECISION}:|`{model.DECISION}:`|`{model.DECISION}`:)[ \t]+(.+)$", re.IGNORECASE,
 )
@@ -219,6 +224,22 @@ CAPTURE_CANDIDATE = re.compile(r" {0,3}T[1-9][0-9]*:[ \t]+\S.*?" + CAPTURE_END, 
 LOCAL_TOPIC = re.compile(r"T[1-9][0-9]*", re.IGNORECASE)
 CAPTURE_SLOT = re.compile(r"T[1-9][0-9]*:", re.IGNORECASE)
 CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
+CAPTURE_LINT_SLOT = re.compile(r"T[0-9]+[: \t]", re.IGNORECASE)
+CAPTURE_CLASS_TAIL = re.compile(
+    rf"[ \t](?:→|⇒|->|=>)[ \t]+(?:{'|'.join(model.CAPTURE_CLASSES)})$", re.IGNORECASE,
+)
+CAPTURE_LINT_FORM = re.compile(r"[ \t][—–-][ \t].*?(?:→|⇒|->|=>)")
+# Lint runs before send. Cap both the scan and the input to shared record regexes.
+POST_LINT_BODY_LIMIT = 8192
+POST_LINT_LINE_LIMIT = 512
+NATIVE_CARD_START = re.compile(rf" {{0,3}}:::[ \t]*(?:question|{'|'.join(sorted(model.OPERATIONAL_CARDS))})\b")
+DELEGATION_DIAGNOSTICS = {
+    "format": "Use Delegation: leaf=<leaf> model=<model> or tier=<tier>, followed by ; reason=<reason>.",
+    "structured fields": "Use one set of valid key=value fields in each Delegation record.",
+    "leaf": "Name the routing leaf with leaf= in the Delegation record.",
+    "settings": "Give a usable model= or Antigravity tier= in the Delegation record.",
+    "reason": "End the Delegation record with ; reason= followed by the routing reason.",
+}
 RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
 PARTIAL_SUMMARY = re.compile(rf"{model.PARTIAL}:[ \t]+\S", re.IGNORECASE)
@@ -372,9 +393,10 @@ def record_headers(body):
     return headers, outcome, closure, reopening, ""
 
 
-def unfenced_lines(body):
-    """Yield unfenced text and signal fence boundaries with None."""
+def unfenced_lines(body, *, skip_cards=False):
+    """Yield unfenced text and use None for fences and skipped card content."""
     fence = None
+    card = False
     for line in body.splitlines():
         if marker := re.match(r"^ {0,3}([`]{3,}|~{3,})(.*)$", line):
             delimiter, rest = marker.groups()
@@ -384,7 +406,11 @@ def unfenced_lines(body):
                 fence = None
             yield None
         elif fence is None:
-            yield line
+            if skip_cards and (card or NATIVE_CARD_START.match(line)):
+                card = line.strip() != ":::"
+                yield None
+            else:
+                yield line
 
 
 def record_metadata(body):
@@ -414,6 +440,118 @@ def record_metadata(body):
         else:
             criteria = None
     return fields
+
+
+def delivery_fields(body, summary):
+    fields = record_metadata(body)
+    if inline := INLINE_DELIVERY.search(summary):
+        for part in (inline[1] + ":" + inline[2]).split(","):
+            name, _, value = part.partition(":")
+            name = name.strip().lower()
+            if name in ("ref", "reach"):
+                fields.setdefault(name, value.strip())
+    return fields
+
+
+def post_lint(body: str) -> list[str]:
+    """Advise on explicit record syntax in a post after its host label is applied."""
+    from handoffs import MARKER as HANDOFF_MARKER
+
+    if len(body) > POST_LINT_BODY_LIMIT or any(len(line) > POST_LINT_LINE_LIMIT for line in body.splitlines()):
+        return []
+    diagnostics = []
+    first = body.partition("\n")[0].removesuffix("\r")
+    if ADDRESS_CANDIDATE.match(first):
+        address = ADDRESS_LINE.fullmatch(first)
+        if not address or any(recipient.strip().casefold() not in ADDRESS_RECIPIENTS
+                              for recipient in address[1].split(",")):
+            diagnostics.append("To must name comma-separated Workstreams hosts or all on the first line.")
+
+    content = message_content(body)
+    if HOST_LABEL.match(content):
+        # Keep the text attributed to a second host opaque to lint.
+        return diagnostics
+    content_lines = unfenced_lines(content, skip_cards=True)
+    if content == body:
+        next(content_lines, None)  # The first line was checked above.
+    if any(line and ADDRESS_CANDIDATE.match(line) for line in content_lines):
+        diagnostics.append("Put To on the first line, before the host label.")
+
+    headers, _, closure, reopening, details = record_headers(content)
+    if closure and not headers.get("resolves"):
+        diagnostics.append("Add a valid leading Resolves header to a closed or dropped record.")
+    if reopening and not (headers.get("topic") or headers.get("resolves")):
+        diagnostics.append("Add a valid leading Topic or Resolves header to a reopened record.")
+    opening = capture_block = delivery_block = True
+    saw_ask = misplaced_ask = False
+    shipped = partial = ""
+    for index, line in enumerate(unfenced_lines(details, skip_cards=True)):
+        if line is None:
+            opening = capture_block = delivery_block = False
+            continue
+        if not line.strip():
+            continue
+        line = line.rstrip()
+        candidate = line.lstrip(" ")
+        if len(line) - len(candidate) > 3:
+            opening = capture_block = delivery_block = False
+            continue
+
+        capture_tail = CAPTURE_LINT_SLOT.match(candidate) and CAPTURE_CLASS_TAIL.search(candidate)
+        capture = capture_tail and CAPTURE_LINE.fullmatch(line)
+        capture_like = capture_tail or (capture_block and CAPTURE_SLOT.match(candidate)) or (
+            CAPTURE_LINT_SLOT.match(candidate) and CAPTURE_LINT_FORM.search(candidate))
+        if capture_like and not capture:
+            diagnostics.append("Use an unindented Tn capture in the form Tn: Title — Need → CLASS.")
+        elif capture and not capture_block:
+            diagnostics.append("Put Tn captures in the leading block before prose.")
+        if not capture:
+            capture_block = False
+
+        handoff = HANDOFF_MARKER.fullmatch(candidate)
+        if handoff and (index or candidate != line):
+            diagnostics.append("Put Handoff at the start of the body after any leading headers.")
+        if header := RECORD_HEADER.fullmatch(line):
+            name = header[1].lower()
+            if name in ("topic", "resolves", "implements"):
+                diagnostics.append(f"Put {name.title()} in the leading header block before the body.")
+        if (delegation := parse_delegation(line)) and not (delegation.skipped or delegation.canonical):
+            diagnostics.extend(DELEGATION_DIAGNOSTICS[missing] for missing in delegation.missing)
+        shipped_marker = SHIPPED_SUMMARY.match(line)
+        partial_marker = PARTIAL_SUMMARY.match(line)
+        metadata = METADATA_LINE.fullmatch(line)
+        if shipped_marker and not shipped:
+            shipped = line
+        if delivery_block and partial_marker and not partial:
+            partial = line
+        if not (shipped_marker or partial_marker or (metadata and metadata[1].lower() in ("ref", "reach"))):
+            delivery_block = False
+        if candidate.startswith("Asks: "):
+            misplaced_ask |= not opening or candidate != line
+            saw_ask = True
+        elif (capture or handoff or shipped_marker or partial_marker or metadata
+              or ((opening or saw_ask) and not record_headers(line)[-1])):
+            misplaced_ask |= saw_ask
+        else:
+            opening = False
+
+    if misplaced_ask:
+        diagnostics.append("Put Asks after leading structured fields and before prose.")
+    fields = delivery_fields(details, shipped or partial)
+    if "reach" in fields and fields["reach"].lower() not in model.DELIVERY_REACHES:
+        diagnostics.append("Reach must be local, branch, main, or released.")
+    if partial and not headers.get("implements"):
+        diagnostics.append("Add a valid leading Implements header to a Partial report.")
+    if shipped:
+        if not headers.get("implements"):
+            diagnostics.append("Add a valid leading Implements header to a Shipped report.")
+        if not fields.get("ref"):
+            diagnostics.append("Add a Ref to a Shipped report.")
+        if "reach" not in fields:
+            diagnostics.append("Add a Reach to a Shipped report.")
+        if partial:
+            diagnostics.append("Use only one of Shipped and Partial in a report.")
+    return list(dict.fromkeys(diagnostics))
 
 
 def question_entry(message, name, question):
@@ -624,7 +762,6 @@ def decision_entries(thread):
                 topic = topics.get(target)
                 if target in decisions or (topic and topic.process == "FIX" and not topic.revision and not topic.closure):
                     if delivery is None:
-                        fields = record_metadata(details)
                         # Optional field lines can precede the attestation, but a
                         # quoted or fenced attestation is still ordinary prose.
                         summaries = []
@@ -642,12 +779,7 @@ def decision_entries(thread):
                         if attested and partial:
                             warnings.append((mid, "Conflicting Partial and Shipped markers"))
                             attested = partial = False
-                        if (attested or partial) and (inline := INLINE_DELIVERY.search(summary)):
-                            inline_parts = (inline[1] + ":" + inline[2]).split(",")
-                            for part in inline_parts:
-                                field_name, _, value = part.partition(":")
-                                if field_name.strip().lower() in ("ref", "reach"):
-                                    fields.setdefault(field_name.strip().lower(), value.strip())
+                        fields = delivery_fields(details, summary if attested or partial else "")
                         reach = fields.get("reach", "").lower()
                         if "reach" in fields and reach not in model.DELIVERY_REACHES:
                             warnings.append((mid, "Unparsed delivery field: reach"))
@@ -1004,11 +1136,15 @@ def deliver(host, session, batch):
 def main():
     post_usage = "workstream-thread post THREAD --host HOST --key KEY < message.md"
     p = argparse.ArgumentParser(description=__doc__, epilog=f"Post a body from stdin: {post_usage}")
-    p.add_argument("action", choices=["join", "subscriptions", "post", "threads", "history", "decisions", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log", "handoff-dispatch", "handoff-complete"])
+    p.add_argument("action", choices=["join", "subscriptions", "post", "threads", "history", "decisions", "usage", "audit", "catch-up", "start", "serve", "wait", "ack", "stop", "status", "peer-log", "handoff-dispatch", "handoff-complete"])
     p.add_argument("thread", nargs="?")
-    p.add_argument("--after", help="Exclusive Inbox message ID or numeric cursor")
+    p.add_argument("--after", help="Exclusive Inbox message ID, or numeric cursor for history")
+    p.add_argument("--until", metavar="MSG_ID", help="Inclusive Inbox cutoff for usage or audit")
+    p.add_argument("--topic", metavar="REF", help="Filter usage links or audit records to a topic")
+    p.add_argument("--journal", type=Path, help="Read usage or audit Inbox evidence from a saved journal")
+    p.add_argument("--ready", action="store_true", help="Print a one-line usage summary")
     p.add_argument("--limit", type=int)
-    p.add_argument("--json", action="store_true", help="Full records as JSON Lines")
+    p.add_argument("--json", action="store_true", help="Structured JSON (JSON Lines for history)")
     p.add_argument("--mark-read", action="store_true", help="Save the last printed catch-up cursor")
     p.add_argument("--all", action="store_true", help="History across all project threads")
     p.add_argument("--key", help="Stable retry key for one logical post")
@@ -1027,6 +1163,50 @@ def main():
     if extra:
         hint = f" (post reads its body from stdin: {post_usage})" if a.action == "post" else ""
         p.error(f"unrecognized arguments: {' '.join(extra)}{hint}")
+    if a.action in ("usage", "audit"):
+        from workstream_audit import report, report_markdown, usage_coverage
+
+        allowed = {"action", "thread", "project", "after", "until", "topic", "journal", "json", "ready"}
+        if (not a.thread or not THREAD_ID.fullmatch(a.thread)
+                or any(value is not None and value is not False for key, value in vars(a).items()
+                       if key not in allowed)):
+            p.error(f"Use {a.action} THREAD_ID [--project DIR] [--journal FILE] "
+                    "[--topic REF | --after ID --until ID] [--json]")
+        if a.ready and (a.action != "usage" or a.json):
+            p.error("--ready applies only to usage without --json")
+        try:
+            journal = a.journal or journal_for(a.project.resolve(strict=True))
+            rows = project_history(journal.expanduser(), a.thread, until=a.until)
+            if a.thread not in rows:
+                raise ValueError("Thread was not found in the selected journal")
+            thread = {"thread_id": a.thread, "messages": [post for _, post in rows.values()]}
+            data = report(thread, after=a.after, until=a.until, topic=a.topic,
+                          audit=a.action == "audit", offline=a.journal is not None)
+            if a.json:
+                print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
+            elif a.ready:
+                totals = data["totals"]
+                meter = []
+                for host, counts in sorted(totals["tokens"].items()):
+                    if counts and {"input_tokens", "output_tokens"} <= counts.keys():
+                        fields = ", ".join(f"{name}={value}" for name, value in sorted(counts.items()))
+                        meter.append(f"{host} {fields}")
+                    else:
+                        meter.append(f"{host} unknown")
+                bounds = data["interval"]
+                print(f"Native usage: {totals['nodes_with_tokens']}/{totals['nodes']} nodes metered · "
+                      f"{', '.join(meter) or 'tokens unknown'} (provider token fields) · {data['scope']} · "
+                      f"{usage_coverage(data)} · after {bounds['after'] or 'start'} through "
+                      f"{data['observed_through']} · as of {data['as_of']}")
+            else:
+                print(report_markdown(data))
+        except (KeyError, TypeError, AttributeError):
+            p.exit(1, "Invalid Inbox journal record\n")
+        except (OSError, ValueError) as exc:
+            p.exit(1, f"{exc}\n")
+        return
+    if a.until is not None or a.topic is not None or a.journal is not None or a.ready:
+        p.error("--until, --topic, --journal and --ready apply only to usage or audit")
     if a.action == "decisions":
         if not a.thread or any(value is not None and value is not False for key, value in vars(a).items()
                                if key not in {"action", "thread", "project"}):
@@ -1127,6 +1307,12 @@ def main():
         if not a.key or (not body.strip() and not ADDRESS_LINE.fullmatch(source)):
             raise ValueError("Provide a message on stdin and a stable --key")
         body = prefix + body
+        # Keep the send path available even if lint or stderr fails.
+        with contextlib.suppress(Exception):
+            stderr = sys.stderr
+            if stderr is not None and not stderr.closed:
+                for diagnostic in post_lint(body):
+                    print(f"workstream-thread post: {diagnostic}", file=stderr)
         payload = {"project_path": reg["project"], "reply_to": a.thread,
                    "body": body, "idempotency_key": f"team/{session}/{a.key}"}
         sent = subprocess.run(["plannotator", "inbox", "call", "--session", session, "send_message", "-"],

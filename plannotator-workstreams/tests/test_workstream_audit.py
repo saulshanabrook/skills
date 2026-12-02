@@ -1,0 +1,267 @@
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+import io
+import json
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL / "scripts"))
+import team
+import workspace
+import workstream_audit as audit
+import workstream_health as health
+
+
+ROOT = "53d1df66-19b0-4bb7-bb41-923d26fbaf83"
+CHILD = "acb60f78-91d6-4b55-ab63-ba94035a637f"
+LATER = "97bd2295-5323-4159-b8fa-84047025dc37"
+OBSERVED = datetime(2026, 12, 1, 5, tzinfo=timezone.utc)
+THREAD = "msg_thread"
+
+
+def post(mid, hour, body, *, person=False, **extra):
+    return {"id": mid, "thread_id": THREAD, "created_at": f"2026-12-01T0{hour}:00:00Z",
+            "body": body, "author": {"kind": "person", "name": "private person"} if person else
+            {"kind": "agent", "name": "private agent", "session": ROOT}, **extra}
+
+
+def node(session, *, child=False, host="codex"):
+    return {"id": f"{host}:{session}", "host": host, "session": session,
+            "root_id": f"{host}:{ROOT}", "parent_id": f"{host}:{ROOT}" if child else None,
+            "tokens": {"input_tokens": 0}, "coverage": "observed",
+            "settings": {"model": "gpt-6.2-sol", "effort": "high"}}
+
+
+class WorkstreamAuditTest(unittest.TestCase):
+    def setUp(self):
+        self.thread = {"thread_id": THREAD, "subject": "private subject", "messages": [
+            post(THREAD, 1, "private opening", person=True),
+            post("msg_first", 2, "T1: A tracked title — A need → FIX\n\nprivate internal note"),
+            post("msg_dispatch", 3, f"To: claude\nTopic: msg_first/T1\n\n"
+                 f"Delegation: (child={CHILD} leaf=Deep route-table=2026-11-30 tokens=42). private scope\n"
+                 "Delegation: child=privateUnmatchedIdentifier. private unresolved\n"
+                 "Delegation: the child: PRIVATE_FILE is discussed.\n"
+                 f"```\nDelegation: child={CHILD}\n```"),
+            post("msg_later", 4, "private subsequent message", person=True),
+        ]}
+        self.usage = {"nodes": [node(ROOT), node(CHILD, child=True), node(CHILD, child=True, host="agy")],
+                      "totals": {}}
+
+    def test_historical_audit_is_deterministic_and_excludes_future_or_private_fields(self):
+        with patch.object(audit, "usage_snapshot", return_value=self.usage) as collect, \
+                patch.object(audit, "health_snapshot") as live:
+            result = audit.report(self.thread, after="msg_first", until="msg_dispatch", as_of=OBSERVED, audit=True)
+            self.assertEqual(result, audit.report(
+                self.thread, after="msg_first", until="msg_dispatch", as_of=OBSERVED, audit=True))
+        collected, = collect.call_args.args
+        self.assertEqual([p["id"] for p in collected["messages"]], [THREAD, "msg_first", "msg_dispatch"])
+        self.assertEqual(collect.call_args.kwargs["until"].hour, 3)
+        self.assertEqual(collect.call_args.kwargs["after"].hour, 2)
+        live.assert_not_called()
+        self.assertIsNone(result["observation"])
+        self.assertEqual([p["id"] for p in result["timeline"]], ["msg_dispatch"])
+        self.assertEqual(result["timeline"][0]["author"], {"kind": "agent", "host": "codex", "session": ROOT})
+        self.assertEqual(result["timeline"][0]["to"], ["claude"])
+        self.assertEqual(result["topics"][0]["id"], "msg_first/T1")
+        links = result["delegation"]
+        self.assertEqual([r["native_id"] for r in links["records"]], [f"codex:{CHILD}", None, None])
+        self.assertEqual([r["evidence"] for r in links["records"]], ["legacy"] * 3)
+        self.assertEqual(links["records"][0]["claimed_tokens"], 42)
+        self.assertEqual(links["records"][0]["routing"]["verdict"], "primary")
+        self.assertEqual(links["records"][1]["routing"]["verdict"], "unknown")
+        self.assertEqual(links["unmatched_native_children"], [f"agy:{CHILD}"])
+        for private in ("private", "PRIVATE_FILE", "tracked title", "msg_later"):
+            self.assertNotIn(private, json.dumps(result))
+
+    def test_audit_and_lint_share_the_structured_delegation_format(self):
+        body = (f"Delegation: child={CHILD} leaf=Deep model=gpt-6.2-sol "
+                "effort=high route-table=2026-11-30; reason=private RAW_REASON.\n"
+                "Delegation: leaf=Bounded tier=inherit; reason=ongoing RAW_REASON.\n"
+                ":::question\nDelegation: leaf=Deep tier=pro; reason=Example in card.\n:::")
+        self.assertEqual(team.post_lint(body), [])
+        self.thread["messages"][2]["body"] = body
+        with patch.object(audit, "usage_snapshot", return_value=self.usage):
+            result = audit.report(self.thread, until="msg_dispatch", as_of=OBSERVED, audit=True)
+        linked, pending = result["delegation"]["records"]
+        self.assertEqual(linked["evidence"], "canonical")
+        self.assertEqual(linked["native_id"], f"codex:{CHILD}")
+        self.assertEqual(linked["routing"]["verdict"], "primary")
+        self.assertEqual(pending["evidence"], "canonical")
+        self.assertFalse(pending["explicit_child"])
+        self.assertIsNone(pending["native_id"])
+        self.assertEqual(pending["routing"]["verdict"], "unknown")
+        self.assertNotIn("RAW_REASON", json.dumps(result))
+
+    def test_interval_rejects_unknown_or_reversed_bounds_and_accepts_empty_slice(self):
+        with self.assertRaisesRegex(ValueError, "outside this thread"):
+            audit.inbox_interval(self.thread, None, "msg_unknown")
+        with self.assertRaisesRegex(ValueError, "must not come after"):
+            audit.inbox_interval(self.thread, "msg_later", "msg_first")
+        self.assertEqual(audit.inbox_interval(self.thread, "msg_first", "msg_first")[1], [])
+
+    def test_cli_saved_journal_excludes_later_records_and_edits(self):
+        messages = self.thread["messages"]
+        cutoff = "msg_dispatch"
+        future_edit = messages[2] | {"body": "future edit"}
+        with tempfile.TemporaryDirectory() as path:
+            journal = Path(path) / "messages.jsonl"
+            journal.write_text("".join(json.dumps({"seq": i + 1, "kind": "message", "record": item}) + "\n"
+                                       for i, item in enumerate([*messages, future_edit])))
+            for action in ("usage", "audit"):
+                out = io.StringIO()
+                with self.subTest(action=action), patch.object(sys, "argv", [
+                        "workstream-thread", action, THREAD, "--journal", str(journal), "--until", cutoff,
+                        "--json"]), patch.object(team, "read_decision_thread") as moving_reader, \
+                        patch.object(audit, "usage_snapshot", return_value=self.usage), redirect_stdout(out):
+                    team.main()
+                    moving_reader.assert_not_called()
+                    payload = json.loads(out.getvalue())
+                    self.assertEqual(payload["delegation"]["records"][0]["native_id"], f"codex:{CHILD}")
+                    if action == "audit":
+                        self.assertEqual(payload["timeline"][-1]["id"], cutoff)
+                        self.assertIsNone(payload["observation"])
+
+    def test_observation_never_opens_native_transcripts_or_databases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            roster = Path(directory)
+            member = roster / "codex" / ROOT
+            member.mkdir(parents=True)
+            log = roster / "native.jsonl"
+            log.write_text(json.dumps({
+                "type": "session_meta", "timestamp": OBSERVED.isoformat(),
+                "payload": {"id": ROOT, "source": "cli"},
+            }) + "\n")
+            (member / "registration.json").write_text(json.dumps({
+                "host": "codex", "session": ROOT, "thread": THREAD, "project": directory,
+                "log": str(log),
+            }))
+            (member / "enabled").touch()
+            seen = []
+            original_open = Path.open
+
+            def guarded_open(path, *args, **kwargs):
+                seen.append(path.name)
+                self.assertNotIn(path.suffix, {".jsonl", ".db", ".sqlite"})
+                return original_open(path, *args, **kwargs)
+
+            with patch.object(audit.team, "roster_dir", return_value=roster), \
+                    patch.object(health, "is_session_live", return_value=True), \
+                    patch.object(Path, "open", guarded_open), \
+                    patch.object(sqlite3, "connect", side_effect=AssertionError("native database opened")):
+                result = audit.observe(self.thread, OBSERVED)
+        self.assertIn("registration.json", seen)
+        self.assertEqual(result["sessions"], [{"host": "codex", "session": ROOT, "presence": "live",
+                                              "delivery_enabled": True, "idle": "unknown",
+                                              "state_reason": "native turn unchecked",
+                                              "last_post": {"at": "2026-12-01T03:00:00+00:00",
+                                                            "source": "msg_dispatch"}}])
+        self.assertFalse(result["native_checked"])
+        self.assertNotIn("blockers", result)
+        self.assertNotIn(directory, json.dumps(result))
+
+    def test_live_audit_does_not_export_subject_cards_or_invalid_reply_values(self):
+        self.thread["messages"][1]["reply_to"] = "/private/path"
+        self.thread["messages"][1]["questions"] = [{
+            "key": "q-123", "state": "open", "prompt": "private card prompt",
+            "context": "private card context", "options": ["private card option"],
+        }]
+        with patch.object(audit, "usage_snapshot", return_value=self.usage), \
+                patch.object(audit, "observe", return_value=None):
+            result = audit.report(self.thread, as_of=OBSERVED, audit=True)
+        self.assertNotIn("private", json.dumps(result))
+
+    def test_audit_digest_ignores_only_observation_clock(self):
+        def meter(thread, *, as_of, after, until):
+            through = (until or as_of).isoformat()
+            return self.usage | {"as_of": as_of.isoformat(), "observed_through": through,
+                                 "interval": {"until": through}}
+        with patch.object(audit, "usage_snapshot", side_effect=meter), \
+                patch.object(audit, "observe", side_effect=lambda thread, now: {"as_of": now.isoformat()}):
+            first = audit.report(self.thread, as_of=OBSERVED, audit=True)
+            later = audit.report(self.thread, as_of=OBSERVED + timedelta(seconds=1), audit=True)
+            bounded = audit.report(self.thread, until="msg_dispatch", as_of=OBSERVED, audit=True)
+        self.assertNotEqual(first["as_of"], later["as_of"])
+        self.assertEqual(first["evidence_digest"], later["evidence_digest"])
+        self.assertNotEqual(first["evidence_digest"], bounded["evidence_digest"])
+
+    def test_cli_rejects_malformed_journal_without_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Path(directory) / "input.jsonl"
+            for invalid in ({"author": None}, {"body": ["private input"]}):
+                journal.write_text(json.dumps({
+                    "kind": "message", "seq": 1, "record": self.thread["messages"][0] | invalid,
+                }) + "\n")
+                err = io.StringIO()
+                with patch.object(sys, "argv", [
+                        "workstream-thread", "audit", THREAD, "--journal", str(journal), "--json",
+                ]), redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+                    team.main()
+                self.assertEqual(raised.exception.code, 1)
+                self.assertEqual(err.getvalue(), "Invalid Inbox message metadata in journal\n")
+
+    def test_topic_filters_inbox_without_narrowing_native_scope(self):
+        with patch.object(audit, "usage_snapshot", return_value=self.usage) as collect, \
+                patch.object(audit, "observe", return_value=None):
+            result = audit.report(self.thread, topic="msg_first/T1", as_of=OBSERVED, audit=True)
+        self.assertEqual([row["id"] for row in result["timeline"]], ["msg_first", "msg_dispatch"])
+        self.assertIsNone(collect.call_args.kwargs["after"])
+        self.assertIsNone(collect.call_args.kwargs["until"])
+        self.assertIn("topic selects Inbox", result["interval"]["native_attribution"])
+
+    def test_ready_labels_provider_fields_cutoff_and_coverage(self):
+        example = {
+            "as_of": "2026-12-01T05:00:00+00:00", "observed_through": "2026-12-01T04:00:00+00:00",
+            "interval": {"after": "2026-12-01T03:00:00+00:00"},
+            "scope": "native_session_window", "coverage": "incomplete", "node_limit_per_root": 64,
+            "reasons": ["node_limit"], "totals": {"nodes": 1, "nodes_with_tokens": 1, "tokens": {
+                "codex": {"input_tokens": 55, "cached_input_tokens": 25, "output_tokens": 3}, "agy": None,
+            }},
+        }
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["workstream-thread", "usage", THREAD, "--journal", "saved", "--ready"]), \
+                patch.object(team, "project_history", return_value={THREAD: (1, self.thread["messages"][0])}), \
+                patch.object(audit, "report", return_value=example), redirect_stdout(out):
+            team.main()
+        line = out.getvalue()
+        for part in ("cached_input_tokens=25", "provider token fields", "agy unknown",
+                     "cap 64 nodes per root", "03:00:00", "04:00:00", "05:00:00"):
+            self.assertIn(part, line)
+        self.assertEqual(len(line.splitlines()), 1)
+
+    def test_native_metric_labels_keep_counters_and_planner_calls_separate(self):
+        nodes = [
+            node(CHILD, child=True, host="claude") | {"subagent_tokens": 267318},
+            node(ROOT, host="agy") | {"planner_tool_calls": 0},
+            node(CHILD, child=True, host="agy"),
+        ]
+        for row in nodes:
+            row.update(observed_span_seconds=None, reasons=[])
+        table = audit.report_markdown({"as_of": "now", "scope": "window", "coverage": "complete",
+                                       "nodes": nodes, "reasons": []})
+        self.assertIn("Native token counters | Other native metrics", table)
+        self.assertIn("input_tokens 0 | Parent-recorded completion tokens (Claude harness): 267318", table)
+        self.assertIn("Planner-emitted tool calls: 0", table)
+        self.assertIn("Planner-emitted tool calls: unknown", table)
+
+    def test_documented_subcommands_exist(self):
+        docs = (SKILL / "SKILL.md", SKILL / "README.md", *sorted((SKILL / "references").glob("*.md")))
+        for program, main in (("workstream", workspace.main), ("workstream-thread", team.main)):
+            output = io.StringIO()
+            with patch.object(sys, "argv", [program, "--help"]), redirect_stdout(output), \
+                    self.assertRaises(SystemExit) as exit_status:
+                main()
+            self.assertEqual(exit_status.exception.code, 0)
+            match = re.search(r"\{([a-z,-]+)\}\s+\[thread\]", output.getvalue())
+            self.assertIsNotNone(match, f"Cannot find {program} subcommands in --help")
+            actions = set(match[1].split(","))
+            for source in docs:
+                text = source.read_text()
+                commands = set(re.findall(rf"`{program}[ \t]+([a-z][a-z-]*)(?=[ \t`])", text))
+                with self.subTest(program=program, source=str(source.relative_to(SKILL))):
+                    self.assertEqual(sorted(commands - actions), [])

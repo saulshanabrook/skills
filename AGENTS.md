@@ -15,3 +15,6 @@
   publishes earlier local commits on the branch; account for those in the task.
 - Use normal pushes. If a push is rejected, retain the local commit and report
   or reconcile the actual conflict; do not reset or force-push to hide it.
+- No public users or versioned releases — remove replaced subcommands, flags,
+  or aliases directly and update all internal callers, docs, and tests in the
+  same commit instead of keeping deprecation aliases.

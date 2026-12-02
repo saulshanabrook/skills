@@ -49,7 +49,9 @@ class QuestionFollowThroughTest(unittest.TestCase):
                          ["Open", "Pending (unsent pick)", "Answered", "Answered (in reply)", "Answered (in reply)"])
         self.assertIn("msg_person", entry.topic.sources)
         self.assertNotIn("msg_closure", entry.topic.sources)
-        self.assertIn("Pending follow-through: 3 answered questions", render_decision_overview(thread, entries, 100))
+        overview = render_decision_overview(thread, entries, 100)
+        self.assertIn("! answer needs follow-through", overview)
+        self.assertIn("+2 more", overview)
 
         (detail,) = decision_detail_sections(thread, entries, entries, human=True)
         _, body, discussion, sources = detail

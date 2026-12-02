@@ -1,0 +1,513 @@
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from uuid import UUID
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import native_usage as usage
+
+NOW = datetime(2026, 12, 1, 15, tzinfo=timezone.utc)
+AT = "2026-12-01T12:00:00Z"
+LATER = "2026-12-01T13:00:00Z"
+CUTOFF = datetime.fromisoformat("2026-12-01T12:30:00+00:00")
+ROOT, CHILD, GRANDCHILD = (str(UUID(int=n)) for n in (1, 2, 3))
+
+
+class NativeUsageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.roster = self.home / "roster"
+        p = patch.object(usage.team, "roster_dir", return_value=self.roster)
+        p.start()
+        self.addCleanup(p.stop)
+        self.thread = {"thread_id": "msg_Test", "messages": []}
+
+    def register(self, host, path, sid=ROOT):
+        dest = self.roster / host / sid / "registration.json"
+        dest.parent.mkdir(parents=True)
+        dest.write_text(json.dumps({"host": host, "session": sid, "log": str(path),
+                                    "thread": self.thread["thread_id"]}))
+        os.utime(dest, (0, 0))
+        return dest
+
+    def log(self, path, *rows):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return path
+
+    def snapshot(self, **opts):
+        result = usage.usage_snapshot(self.thread, as_of=NOW, **opts)
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        return result
+
+    def test_claude_dedup_tree_cost_and_historical_nodes(self):
+        root = self.home / "projects/proj" / (ROOT + ".jsonl")
+        agent = "a012345678"
+        self.register("claude", root)
+        msg = {"type": "assistant", "sessionId": ROOT, "timestamp": AT, "isSidechain": False,
+               "effort": "high", "message": {"id": "m", "model": "claude-fable-5-2",
+               "usage": {"input_tokens": 10, "output_tokens": 2}, "content": "PRIVATE"}}
+        child = dict(msg, agentId=agent, isSidechain=True, timestamp=LATER,
+                     message=dict(msg["message"], id="child", usage={"input_tokens": 8, "output_tokens": 1}))
+        self.log(root, msg, dict(msg, message=dict(msg["message"], usage={"output_tokens": 3})), child,
+                 {"type": "system", "subtype": "api_error", "sessionId": ROOT, "timestamp": AT,
+                  "error": {"message": "PRIVATE"}},
+                 {"type": "cost-state", "sessionId": ROOT, "totalCostUSD": 2.25, "hasUnknownModelCost": False})
+        self.log(root.parent / ROOT / "subagents" / ("agent-" + agent + ".jsonl"), child, child)
+        result = self.snapshot()
+        self.assertEqual(result["totals"]["tokens"]["claude"], {"input_tokens": 18, "output_tokens": 4})
+        self.assertEqual(result["totals"]["cost_usd"], 2.25)
+        parent, kid = result["nodes"]
+        self.assertEqual(kid["parent_id"], parent["id"])
+        self.assertEqual(parent["errors"], {"api_error": 1})
+        self.assertEqual(kid["metered_records"], 1)
+        self.assertEqual(parent["settings"], {"model": "claude-fable-5-2", "effort": "high"})
+        old = self.snapshot(until=CUTOFF)
+        self.assertEqual(len(old["nodes"]), 1)
+        self.assertEqual(old["totals"]["tokens"]["claude"], parent["tokens"])
+        self.assertIsNone(old["totals"]["reported_cost_usd"])
+
+    def test_claude_completion_is_parent_scoped_and_independent_of_request_totals(self):
+        root = self.home / "projects/proj" / (ROOT + ".jsonl")
+        self.register("claude", root)
+        agent = "a012345678"
+        msg = {"type": "assistant", "sessionId": ROOT, "timestamp": AT, "message": {
+            "id": "root-request", "usage": {"input_tokens": 3, "output_tokens": 1}}}
+        child = dict(msg, agentId=agent, isSidechain=True,
+                     message=dict(msg["message"], id="child-request"))
+        self.log(root.parent / ROOT / "subagents" / ("agent-" + agent + ".jsonl"), child)
+
+        def notification(count, when=LATER, **changes):
+            text = (f"<task-notification><task-id>{agent}</task-id><status>completed</status>"
+                    "<result>PRIVATE <usage><subagent_tokens>9999</subagent_tokens></usage></result>"
+                    f"<usage><subagent_tokens>{count}</subagent_tokens><tool_uses>5</tool_uses>"
+                    "<duration_ms>1200</duration_ms></usage></task-notification>")
+            return {"type": "user", "sessionId": ROOT, "timestamp": when, "isSidechain": False,
+                    "origin": {"kind": "task-notification", "producer": "session-task"},
+                    "message": {"role": "user", "content": text}} | changes
+
+        notice = notification(42)
+        self.log(root, msg, notification(99, AT, origin=None), notice, notice,
+                 notification(500, NOW.isoformat()), notification(100, AT, sessionId=CHILD))
+        self.assertIsNone(self.snapshot(until=CUTOFF)["nodes"][1]["subagent_tokens"])
+        snapshot = self.snapshot(after=CUTOFF, until=datetime.fromisoformat(LATER))
+        kid = snapshot["nodes"][1]
+        self.assertEqual(kid["subagent_tokens"], 42)
+        self.assertEqual(kid["subagent_tokens_source"], {
+            "node_id": f"claude:{ROOT}", "line": 3, "at": datetime.fromisoformat(LATER).isoformat()})
+        self.assertIsNone(self.snapshot()["nodes"][1]["subagent_tokens"])
+        self.log(root, msg, notice)
+        self.assertEqual(self.snapshot()["totals"]["tokens"]["claude"], {"input_tokens": 6, "output_tokens": 2})
+
+    def test_agy_counts_dated_planner_lists_without_disclosing_tool_data(self):
+        path = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
+        self.register("agy", path)
+        call = {"name": "PRIVATE_TOOL", "args": "PRIVATE_ARGUMENT"}
+        row = {"type": "PLANNER_RESPONSE", "created_at": AT, "input_tokens": 2, "output_tokens": 1}
+        first = dict(row, step_index=1, tool_calls=[call])
+        revised = dict(first, tool_calls=[call, call])
+        absent = dict(row, step_index=2)
+        late = dict(row, step_index=3, created_at=LATER, tool_calls=[call])
+        zero = dict(row, step_index=3, created_at=LATER, tool_calls=[])
+        self.log(path, first, revised, absent, late)
+        node = self.snapshot(until=CUTOFF)["nodes"][0]
+        self.assertEqual(node["planner_tool_calls"], 2)
+        self.assertEqual(node["planner_tool_calls_source"]["lines"], [2, 2])
+        self.assertIsNone(node["errors"])
+        self.log(path, first, revised, absent, zero)
+        self.assertEqual(self.snapshot(after=CUTOFF)["nodes"][0]["planner_tool_calls"], 0)
+        self.log(path, first, dict(revised, created_at=LATER))
+        self.assertIsNone(self.snapshot(after=CUTOFF)["nodes"][0]["planner_tool_calls"])
+        self.log(path, first, dict(revised, tool_calls={}))
+        self.assertIsNone(self.snapshot()["nodes"][0]["planner_tool_calls"])
+        self.log(path, absent)
+        self.assertIsNone(self.snapshot()["nodes"][0]["planner_tool_calls"])
+
+    def test_stale_report_and_overlapping_claude_request(self):
+        root = self.home / "projects/proj" / (ROOT + ".jsonl")
+        self.register("claude", root)
+        agent = "a1111111"
+        message = {"type": "assistant", "timestamp": AT, "sessionId": ROOT, "message":
+                   {"id": "mirrored", "usage": {"input_tokens": 7, "output_tokens": 2}}}
+        self.log(root, {"type": "cost-state", "sessionId": ROOT, "totalCostUSD": 0,
+                        "hasUnknownModelCost": False}, message)
+        self.log(root.parent / ROOT / "subagents" / ("agent-" + agent + ".jsonl"),
+                 dict(message, agentId=agent, isSidechain=True))
+        result = self.snapshot()
+        self.assertEqual(result["totals"]["reported_cost_usd"], 0)
+        self.assertIsNone(result["totals"]["cost_usd"])
+        self.assertIsNone(result["totals"]["tokens"]["claude"])
+        for node in result["nodes"]:
+            self.assertIn("overlapping_request_ids", node["reasons"])
+            self.assertIsNone(node["tokens"])
+
+    def test_codex_thread_identity_and_snapshot_only_counters(self):
+        root = self.home / "sessions/2026/12/01" / ("rollout-" + ROOT + ".jsonl")
+        child = root.with_name("rollout-" + CHILD + ".jsonl")
+        self.register("codex", root)
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+            db.executescript("CREATE TABLE threads(id, rollout_path, tokens_used);"
+                             "CREATE TABLE thread_spawn_edges(parent_thread_id, child_thread_id);")
+            db.executemany("INSERT INTO threads VALUES (?,?,9999)", [(ROOT, str(root)), (CHILD, str(child))])
+            db.execute("INSERT INTO thread_spawn_edges VALUES (?,?)", (ROOT, CHILD))
+        def record(sid, number, at=AT):
+            return {"type": "token_usage_record", "timestamp": at, "payload":
+                    {"thread_id": sid, "thread_token_usage": {"input_tokens": number, "output_tokens": 0}}}
+        self.log(root, {"type": "session_meta", "timestamp": AT, "payload": {"id": ROOT, "source": "cli"}},
+                 record(ROOT, 9), record(CHILD, 1000), record(ROOT, 12, LATER))
+        self.log(child, {"type": "session_meta", "timestamp": LATER, "payload": {"id": CHILD,
+                 "source": {"subagent": {"thread_spawn": {"parent_thread_id": ROOT,
+                                                        "private_hint": {"body": "PRIVATE_SOURCE_SENTINEL"}}}}}},
+                 record(CHILD, 4, LATER))
+        self.assertEqual(self.snapshot()["totals"]["tokens"]["codex"], {"input_tokens": 16, "output_tokens": 0})
+        old = self.snapshot(until=CUTOFF)
+        self.assertEqual(len(old["nodes"]), 1)
+        self.assertEqual(old["nodes"][0]["tokens"], {"input_tokens": 9, "output_tokens": 0})
+        self.log(child, {"type": "session_meta", "timestamp": LATER, "payload": {"id": CHILD, "source": "cli"}},
+                 record(CHILD, 4, LATER))
+        damaged = self.snapshot()
+        self.assertIsNone(damaged["totals"]["tokens"]["codex"])
+        self.assertEqual(damaged["nodes"][1]["reasons"], ["unreadable_native_log"])
+
+    def test_agy_parent_sources_unknown_vs_zero_and_node_cap(self):
+        def transcript(sid, value):
+            r = {"created_at": AT, "type": "PLANNER_RESPONSE", "step_index": 4, "content": "PRIVATE"}
+            if value is not None:
+                r.update(input_tokens=value, output_tokens=0)
+            return self.log(self.home / "brain" / sid / ".system_generated/logs/transcript.jsonl", r, r)
+        self.register("agy", transcript(ROOT, 0))
+        transcript(CHILD, 4)
+        transcript(GRANDCHILD, None)
+        with closing(sqlite3.connect(self.home / "conversation_summaries.db")) as db, db:
+            db.executescript("CREATE TABLE conversation_summaries(conversation_id,parent_conversation_id);"
+                             "CREATE TABLE conversation_parents(conversation_id,parent_id);")
+            db.execute("INSERT INTO conversation_summaries VALUES (?,?)", (CHILD, ROOT))
+            db.execute("INSERT INTO conversation_parents VALUES (?,?)", (GRANDCHILD, CHILD))
+        result = self.snapshot()
+        parent, child, grandchild = result["nodes"]
+        self.assertEqual(parent["tokens"]["input_tokens"], 0)
+        self.assertEqual(child["tokens"]["input_tokens"], 4)
+        self.assertEqual(grandchild["parent_id"], child["id"])
+        self.assertIn("missing_request_counters", grandchild["reasons"])
+        self.assertIsNone(result["totals"]["tokens"]["agy"])
+        with patch.object(usage, "NODE_LIMIT", 2):
+            cap = self.snapshot()
+        self.assertEqual(len(cap["nodes"]), 2)
+        self.assertIn("node_limit", cap["reasons"])
+        self.assertEqual(cap["coverage"], "incomplete")
+
+    def test_bad_registration_isolated_and_future_registration_omitted(self):
+        root = self.home / (ROOT + ".jsonl")
+        self.register("claude", root)
+        self.log(root, {"type": "assistant", "timestamp": AT, "sessionId": ROOT, "message":
+                        {"id": "one", "usage": {"input_tokens": 0, "output_tokens": 0}}})
+        bad = self.register("codex", root)
+        bad.write_text("PRIVATE")
+        os.utime(bad, (0, 0))
+        result = self.snapshot()
+        self.assertEqual(result["totals"]["tokens"]["claude"]["input_tokens"], 0)
+        self.assertIsNone(result["totals"]["tokens"]["codex"])
+        os.utime(bad, (NOW.timestamp(), NOW.timestamp()))
+        self.assertEqual(len(self.snapshot(until=CUTOFF)["nodes"]), 1)
+
+    def codex_log(self, *records):
+        path = self.home / "sessions/2026/12/01" / ("rollout-" + ROOT + ".jsonl")
+        self.register("codex", path)
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+            db.executescript("CREATE TABLE threads(id, rollout_path);"
+                             "CREATE TABLE thread_spawn_edges(parent_thread_id, child_thread_id);")
+        return self.log(path, {"type": "session_meta", "timestamp": AT, "payload": {"id": ROOT, "source": "cli"}},
+                        *records)
+
+    @staticmethod
+    def counter(at, inputs, outputs):
+        return {"type": "token_usage_record", "timestamp": at, "payload": {"thread_id": ROOT,
+                "thread_token_usage": {"input_tokens": inputs, "output_tokens": outputs},
+                "subtree_token_usage": {"input_tokens": 999, "output_tokens": 999}}}
+
+    def test_disjoint_windows_add_for_all_sources(self):
+        start = datetime.fromisoformat(AT)
+        mid = datetime.fromisoformat(LATER)
+        self.codex_log(self.counter(AT, 4, 3), self.counter(LATER, 9, 5), self.counter(NOW.isoformat(), 17, 8))
+        claude = self.home / "projects/proj" / (ROOT + ".jsonl")
+        agy = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
+        self.register("claude", claude)
+        self.register("agy", agy)
+        with closing(sqlite3.connect(self.home / "conversation_summaries.db")) as db, db:
+            db.executescript("CREATE TABLE conversation_summaries(conversation_id,parent_conversation_id);"
+                             "CREATE TABLE conversation_parents(conversation_id,parent_id);")
+        steps, messages = [], []
+        for n, (when, inputs, outputs) in enumerate(((AT, 100, 100), (LATER, 5, 2), (NOW.isoformat(), 8, 3))):
+            fields = {"input_tokens": inputs, "output_tokens": outputs}
+            steps.append(dict(type="PLANNER_RESPONSE", step_index=n, created_at=when, **fields))
+            messages.append({"type": "assistant", "sessionId": ROOT, "timestamp": when,
+                             "message": {"id": str(n), "usage": fields}})
+        self.log(agy, steps[0], steps[1], steps[1], steps[2])
+        self.log(claude, messages[0], messages[1], messages[1], messages[2])
+        left = self.snapshot(after=start, until=mid)
+        right = self.snapshot(after=mid, until=NOW)
+        whole = self.snapshot(after=start, until=NOW)
+        for host in ("codex", "claude", "agy"):
+            self.assertEqual(left["totals"]["tokens"][host], {"input_tokens": 5, "output_tokens": 2})
+            self.assertEqual(right["totals"]["tokens"][host], {"input_tokens": 8, "output_tokens": 3})
+            self.assertEqual(whole["totals"]["tokens"][host], {"input_tokens": 13, "output_tokens": 5})
+        self.assertEqual(whole["scope"], "native_session_window")
+        node = next(n for n in whole["nodes"] if n["host"] == "codex")
+        self.assertEqual(node["meter_bounds"], {"from": start.isoformat(), "through": NOW.isoformat()})
+        self.assertEqual(node["meter_scope"], "observed_counter_delta")
+
+    def test_codex_missing_reset_and_ambiguous_endpoints(self):
+        start, mid = datetime.fromisoformat(AT), datetime.fromisoformat(LATER)
+        path = self.codex_log(self.counter(LATER, 10, 2))
+        header = json.loads(path.read_text().splitlines()[0])
+        for records, reason in (
+                ([self.counter(AT, 9, 2)], "missing_counter_endpoint"),
+                ([self.counter(LATER, 10, 2)], "missing_counter_endpoint"),
+                ([self.counter(AT, 9, 2), self.counter(LATER, 8, 3)], "counter_discontinuity"),
+                ([self.counter(AT, 9, 2), self.counter(AT, 10, 3), self.counter(LATER, 12, 4)],
+                 "ambiguous_counter_boundary"),
+                ([self.counter(AT, 9, 2), self.counter(LATER, 10, 3), self.counter(LATER, 12, 4)],
+                 "ambiguous_counter_boundary")):
+            with self.subTest(reason=reason):
+                self.log(path, header, *records)
+                report = self.snapshot(after=start, until=mid)
+                self.assertIsNone(report["totals"]["tokens"]["codex"])
+                self.assertIn(reason, report["nodes"][0]["reasons"])
+
+    def test_cross_boundary_request_settings_tools_and_history_gap(self):
+        path = self.home / "projects/proj" / (ROOT + ".jsonl")
+        self.register("claude", path)
+        msg = {"type": "assistant", "sessionId": ROOT, "timestamp": AT, "message": {"id": "PRIVATE",
+               "model": "claude-opus-4", "usage": {"input_tokens": 10, "output_tokens": 2}}}
+        observed = dict(msg, timestamp=LATER, effort="high", message=dict(msg["message"], model="claude-sonnet-4",
+                        content=[{"type": "tool_use", "name": "PRIVATE", "input": "PRIVATE", "id": "PRIVATE"}]))
+        last = dict(observed, effort="low", message=dict(observed["message"], id="unique", model="claude-haiku-4"))
+        self.log(path, msg, observed, last)
+        result = self.snapshot(after=CUTOFF)
+        node = result["nodes"][0]
+        self.assertIn("request_crosses_boundary", node["reasons"])
+        self.assertIsNone(node["tokens"])
+        self.assertEqual(node["tool_calls"], 1)
+        self.assertEqual(node["settings"], {})
+        self.log(path, msg, dict(last, timestamp=None))
+        self.assertIsNone(self.snapshot(after=CUTOFF)["nodes"][0]["tokens"])
+
+    def test_frozen_window_ignores_future_changes(self):
+        mid = datetime.fromisoformat(LATER)
+        path = self.codex_log(self.counter(AT, 4, 3), self.counter(LATER, 9, 5))
+        frozen = self.snapshot(after=CUTOFF, until=mid)
+        with path.open("a") as f:
+            for r in (self.counter(NOW.isoformat(), 0, 0), {"type": "session_meta", "timestamp": NOW.isoformat()}):
+                f.write(json.dumps(r) + "\n")
+        child = path.with_name("rollout-" + CHILD + ".jsonl")
+        self.log(child, {"type": "session_meta", "timestamp": NOW.isoformat(), "payload": {"source": "PRIVATE"}})
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+            db.execute("INSERT INTO threads VALUES (?,?)", (CHILD, str(child)))
+            db.execute("INSERT INTO thread_spawn_edges VALUES (?,?)", (ROOT, CHILD))
+        registration = self.register("claude", child)
+        os.utime(registration, (NOW.timestamp(), NOW.timestamp()))
+        self.thread["messages"].append({"created_at": NOW.isoformat(), "author": {"kind": "agent", "host": "claude", "session": ROOT}})
+        self.assertEqual(frozen, self.snapshot(after=CUTOFF, until=mid))
+
+    def test_rejoin_does_not_erase_historical_root(self):
+        path = self.home / "projects/PRIVATE" / (ROOT + ".jsonl")
+        entry = self.register("claude", path)
+        self.log(path, {"type": "assistant", "sessionId": ROOT, "timestamp": AT, "message":
+                       {"id": "one", "usage": {"input_tokens": 4, "output_tokens": 2}}})
+        frozen = self.snapshot(until=CUTOFF)
+        entry.write_text(entry.read_text())
+        os.utime(entry, (NOW.timestamp(), NOW.timestamp()))
+        self.assertEqual(frozen, self.snapshot(until=CUTOFF))
+        self.assertEqual(frozen["coverage"], "complete")
+        self.assertEqual(frozen["inventory_scope"], "dated_evidence_from_current_inventory")
+        path.unlink()
+        self.thread["messages"].append({"created_at": AT, "author":
+                                      {"kind": "agent", "host": "claude-code", "session": ROOT}})
+        missing = self.snapshot(until=CUTOFF)
+        self.assertEqual(missing["nodes"][0]["reasons"], ["unreadable_native_log"])
+        self.assertIsNone(missing["totals"]["tokens"]["claude"])
+        entry.write_text("PRIVATE")
+        self.assertEqual(self.snapshot(until=CUTOFF)["nodes"][0]["reasons"], ["invalid_registration"])
+
+    def test_hostless_author_witnesses_only_a_unique_registered_root(self):
+        path = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
+        entry = self.register("agy", path)
+        author = {"kind": "agent", "host": None, "session": ROOT, "name": None}
+        self.thread["messages"] = [{"created_at": AT, "author": author}]
+        snapshot = self.snapshot(until=CUTOFF)
+        self.assertEqual([node["id"] for node in snapshot["nodes"]], [f"agy:{ROOT}"])
+        self.assertEqual(snapshot["nodes"][0]["reasons"], ["unreadable_native_log"])
+        self.assertIsNone(snapshot["totals"]["tokens"]["agy"])
+
+        entry.write_text("PRIVATE invalid registration")
+        self.assertEqual(self.snapshot(until=CUTOFF)["nodes"][0]["reasons"], ["invalid_registration"])
+        self.register("codex", path)
+        self.assertEqual(self.snapshot(until=CUTOFF)["nodes"], [])
+
+    def test_frozen_window_ignores_undated_current_topology(self):
+        self.codex_log(self.counter(AT, 3, 1))
+        agy = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
+        self.register("agy", agy)
+        self.log(agy, dict(type="PLANNER_RESPONSE", created_at=AT, step_index=1, input_tokens=4, output_tokens=1))
+        with closing(sqlite3.connect(self.home / "conversation_summaries.db")) as db, db:
+            db.executescript("CREATE TABLE conversation_summaries(conversation_id,parent_conversation_id);"
+                             "CREATE TABLE conversation_parents(conversation_id,parent_id);")
+        claude = self.home / "projects/PRIVATE" / (ROOT + ".jsonl")
+        self.register("claude", claude)
+        self.log(claude, {"type": "assistant", "timestamp": AT, "sessionId": ROOT, "message":
+                         {"id": "one", "usage": {"input_tokens": 1, "output_tokens": 1}}})
+        frozen = self.snapshot(until=CUTOFF)
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+            for child, path in ((CHILD, None), (GRANDCHILD, str(self.home / "PRIVATE")),
+                                ("PRIVATE-malformed-id", None)):
+                db.execute("INSERT INTO threads VALUES (?,?)", (child, path))
+                db.execute("INSERT INTO thread_spawn_edges VALUES (?,?)", (ROOT, child))
+                db.commit()
+                self.assertEqual(self.snapshot(until=CUTOFF), frozen)
+        with closing(sqlite3.connect(self.home / "conversation_summaries.db")) as db, db:
+            db.execute("INSERT INTO conversation_parents VALUES (?,?)", (CHILD, ROOT))
+        self.assertEqual(self.snapshot(until=CUTOFF), frozen)
+        self.log(claude.parent / ROOT / "subagents/agent-PRIVATE.jsonl", {"timestamp": LATER})
+        self.assertEqual(self.snapshot(until=CUTOFF), frozen)
+
+    def test_cap_preserves_included_request_ownership_and_requested_ambiguity(self):
+        path = self.home / "projects/proj" / (ROOT + ".jsonl")
+        self.register("claude", path)
+        msg = {"type": "assistant", "timestamp": AT, "sessionId": ROOT, "requestedModel": "opus",
+               "requestedEffort": "high", "message": {"id": "root", "usage": {"input_tokens": 3, "output_tokens": 0}}}
+        self.log(path, msg, dict(msg, requestedModel="haiku", requestedEffort="medium"))
+        for index in range(1, usage.NODE_LIMIT + 1):
+            agent = f"a{index:06x}"
+            key = "root" if index == usage.NODE_LIMIT else agent
+            self.log(path.parent / ROOT / "subagents" / ("agent-" + agent + ".jsonl"),
+                     dict(msg, agentId=agent, isSidechain=True, message=dict(msg["message"], id=key)))
+        report = self.snapshot()
+        self.assertEqual(len(report["nodes"]), usage.NODE_LIMIT)
+        root, child = report["nodes"][:2]
+        self.assertEqual(report["reasons"], ["node_limit"])
+        self.assertEqual(root["tokens"]["input_tokens"], 3)
+        self.assertEqual(root["requested_settings"], {"model": None, "effort": None, "ambiguous": True})
+        self.assertEqual(child["requested_settings"], {"model": "opus", "effort": "high"})
+
+    def test_codex_nested_private_metadata_and_model_shape(self):
+        path = self.codex_log(self.counter(AT, 2, 1))
+        header, counter = map(json.loads, path.read_text().splitlines())
+        header["payload"].update(cwd="/PRIVATE", originator="PRIVATE", instructions={"raw": "PRIVATE"})
+        context = {"type": "turn_context", "timestamp": AT, "payload":
+                   {"model": "gpt-PRIVATE", "effort": "PRIVATE", "cwd": "/PRIVATE",
+                    "source": {"raw_response": ["PRIVATE"]}}}
+        err = {"type": "event_msg", "timestamp": AT, "payload":
+               {"type": "error", "message": "PRIVATE", "details": {"path": "/PRIVATE"}}}
+        self.log(path, header, context, counter, err)
+        node = self.snapshot()["nodes"][0]
+        self.assertEqual(node["settings"], {})
+        self.assertEqual(node["errors"], {"error": 1})
+        self.assertEqual(node["tokens"]["input_tokens"], 2)
+
+    def test_agy_straddling_revised_request_has_no_known_delta(self):
+        path = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
+        self.register("agy", path)
+        with closing(sqlite3.connect(self.home / "conversation_summaries.db")) as db, db:
+            db.executescript("CREATE TABLE conversation_summaries(conversation_id,parent_conversation_id);"
+                             "CREATE TABLE conversation_parents(conversation_id,parent_id);")
+        r = dict(type="PLANNER_RESPONSE", created_at=AT, step_index=7, input_tokens=3, output_tokens=1)
+        for rows in ((r, dict(r, created_at=LATER, output_tokens=4)),
+                     (dict(r, created_at=LATER, output_tokens=4), r)):
+            self.log(path, *rows)
+            node = self.snapshot(after=CUTOFF)["nodes"][0]
+            self.assertEqual(node["reasons"], ["request_crosses_boundary"])
+            self.assertIsNone(node["tokens"])
+
+    def test_codex_all_node_window_addition_and_missing_evidence(self):
+        start, mid = datetime.fromisoformat(AT), datetime.fromisoformat(LATER)
+        root = self.codex_log(self.counter(AT, 4, 1), self.counter(LATER, 9, 3),
+                              self.counter(NOW.isoformat(), 17, 6))
+        def child_rows(sid, at, first_input, end_input):
+            header = {"type": "session_meta", "timestamp": at, "payload": {"id": sid,
+                      "source": {"subagent": {"thread_spawn": {"parent_thread_id": ROOT}}}}}
+            first = self.counter(at, first_input, 0)
+            last = self.counter(LATER if sid == GRANDCHILD else at, end_input, 0)
+            for row in (first, last):
+                row["payload"]["thread_id"] = sid
+            stop = {"type": "event_msg", "timestamp": last["timestamp"], "payload":
+                    {"type": "task_complete", "turn_id": "child-turn", "thread_id": sid}}
+            return header, first, last, stop
+        old_time = "2026-12-01T10:00:00Z"
+        born = CUTOFF.isoformat()
+        children = {CHILD: child_rows(CHILD, old_time, 2, 2),
+                    GRANDCHILD: child_rows(GRANDCHILD, born, 0, 6)}
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+            for sid, rows in children.items():
+                path = root.with_name("rollout-" + sid + ".jsonl")
+                self.log(path, *rows)
+                db.execute("INSERT INTO threads VALUES (?,?)", (sid, str(path)))
+                db.execute("INSERT INTO thread_spawn_edges VALUES (?,?)", (ROOT, sid))
+        left = self.snapshot(after=start, until=mid)
+        right = self.snapshot(after=mid, until=NOW)
+        whole = self.snapshot(after=start, until=NOW)
+        for report, expected in ((left, [5, 0, 6]), (right, [8, 0, 0]), (whole, [13, 0, 6])):
+            self.assertEqual([node["tokens"]["input_tokens"] for node in report["nodes"]], expected)
+            self.assertEqual(report["totals"]["tokens"]["codex"]["input_tokens"], sum(expected))
+            self.assertEqual(report["coverage"], "complete")
+        path = root.with_name("rollout-" + GRANDCHILD + ".jsonl")
+        self.log(path, *child_rows(GRANDCHILD, born, 2, 6))
+        self.assertIn("missing_counter_endpoint", self.snapshot(after=start)["nodes"][2]["reasons"])
+        self.assertIsNone(self.snapshot(after=start)["totals"]["tokens"]["codex"])
+        self.log(path, *children[GRANDCHILD])
+        path = root.with_name("rollout-" + CHILD + ".jsonl")
+        header, first, last, stop = children[CHILD]
+        for rows in ((header,), (header, first, last), (header, first, last, stop, last),
+                     (header, first, last, stop, {"type": "turn_context", "timestamp": born,
+                                                 "payload": {"thread_id": CHILD, "turn_id": "resumed"}})):
+            self.log(path, *rows)
+            self.assertIsNone(self.snapshot(after=start)["nodes"][1]["tokens"])
+
+    def test_preexisting_claude_and_agy_children_need_full_dated_request_counters(self):
+        claude = self.home / "projects/proj" / (ROOT + ".jsonl")
+        self.register("claude", claude)
+        msg = {"type": "assistant", "sessionId": ROOT, "timestamp": LATER,
+               "message": {"id": "root", "usage": {"input_tokens": 3, "output_tokens": 2}}}
+        self.log(claude, msg)
+        agent = "a1111111"
+        child = dict(msg, timestamp=AT, isSidechain=True, agentId=agent,
+                     message=dict(msg["message"], id="child"))
+        claude_path = claude.parent / ROOT / "subagents" / ("agent-" + agent + ".jsonl")
+        self.log(claude_path, child)
+        agy = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
+        agy_path = self.home / "brain" / CHILD / ".system_generated/logs/transcript.jsonl"
+        self.register("agy", agy)
+        step = dict(type="PLANNER_RESPONSE", created_at=AT, step_index=1, input_tokens=4, output_tokens=1)
+        self.log(agy, dict(step, created_at=LATER, model="gemini-4-neon-medium"))
+        self.log(agy_path, step)
+        with closing(sqlite3.connect(self.home / "conversation_summaries.db")) as db, db:
+            db.executescript("CREATE TABLE conversation_summaries(conversation_id,parent_conversation_id);"
+                             "CREATE TABLE conversation_parents(conversation_id,parent_id);")
+            db.execute("INSERT INTO conversation_parents VALUES (?,?)", (CHILD, ROOT))
+        nodes = self.snapshot(after=CUTOFF)["nodes"]
+        self.assertEqual(nodes[0]["settings"], {"model": "gemini-4-neon-medium"})
+        for node in nodes:
+            if node["parent_id"]:
+                self.assertEqual(node["tokens"], {"input_tokens": 0, "output_tokens": 0})
+                self.assertEqual(node["metered_records"], 0)
+        del step["output_tokens"]
+        self.log(agy_path, step)
+        self.log(claude_path, child, dict(child, timestamp=None))
+        for node in self.snapshot(after=CUTOFF)["nodes"]:
+            if node["parent_id"]:
+                self.assertIsNone(node["tokens"])
+
+    def test_bound_validation(self):
+        for kwargs in ({"after": NOW.replace(tzinfo=None)}, {"until": "bad"}, {"after": NOW, "until": CUTOFF}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.snapshot(**kwargs)
+        with self.assertRaises(ValueError):
+            usage.usage_snapshot(self.thread, as_of=datetime(2026, 1, 1))

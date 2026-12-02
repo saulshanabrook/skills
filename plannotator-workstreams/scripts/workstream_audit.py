@@ -1,0 +1,281 @@
+"""Cursor-neutral metadata reports for Workstreams."""
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import re
+
+import team
+from handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
+from native_idle import stamp
+from native_usage import usage_snapshot
+from routing_compliance import LEAVES, classify_route, parse_delegation
+from workstream_health import health_question_records, health_snapshot, runtime_and_usage
+
+
+RECIPIENTS = {"all"}.union(*team.ADDRESS_ALIASES.values())
+
+
+def inbox_interval(thread, after, until):
+    """Keep the causal prefix for state and the requested slice for event selection."""
+    messages = thread["messages"]
+    index = {message["id"]: i for i, message in enumerate(messages)}
+    for boundary in (after, until):
+        if boundary is not None and boundary not in index:
+            raise ValueError("Message boundary is outside this thread")
+    start = index[after] + 1 if after is not None else 0
+    stop = index[until] + 1 if until is not None else len(messages)
+    if start > stop:
+        raise ValueError("--after must not come after --until")
+    lower = stamp(messages[start - 1].get("created_at")) if after is not None else None
+    upper = stamp(messages[stop - 1].get("created_at")) if until is not None else None
+    if (after is not None and lower is None) or (until is not None and upper is None):
+        raise ValueError("Message boundaries must have valid timestamps")
+    if lower and upper and lower > upper:
+        raise ValueError("Message boundary timestamps are reversed")
+    return thread | {"messages": messages[:stop]}, messages[start:stop], lower, upper
+
+
+def observe(thread, now=None, *, inspect_native=False):
+    """Live evidence. Default reads no native transcript or child tree."""
+    now = now or datetime.now(timezone.utc)
+    sessions = runtime_and_usage(thread, now, include_native=inspect_native)
+    snapshot = health_snapshot(thread, now=now, sessions=sessions)
+    activity = snapshot["activity"]
+    visible = {(row["host"], row["sessions"][0]): row for row in activity.get("hosts", ())
+               if len(row["sessions"]) == 1}
+    owners = registered_by_session(native_owner(row["host"], row["session"]) for row in sessions)
+    latest = {}
+    for message in thread["messages"]:
+        who = message_owner(message, owners)
+        at = stamp(message.get("created_at"))
+        if who is not None and at is not None and at <= now:
+            key = (who.host, who.session)
+            if at >= latest.get(key, (at, None))[0]:
+                latest[key] = (at, message["id"])
+
+    hosts = []
+    for row in sessions:
+        key = row["host"], row["session"]
+        boundary = visible.get(key, {})
+        post = latest.get(key)
+        state = boundary.get("state", "unknown")
+        reason = None
+        if state == "unknown":
+            if row["presence"] != "live":
+                reason = "offline" if row["presence"] == "offline" else "presence unconfirmed"
+            elif not inspect_native:
+                reason = "native turn unchecked"
+            else:
+                reason = next(iter(boundary.get("reasons", ())), "no verified idle boundary")
+        host = {"host": row["host"], "session": row["session"], "presence": row["presence"],
+                "delivery_enabled": row["delivery_enabled"], "idle": state, "state_reason": reason,
+                "last_post": {"at": post[0].isoformat(), "source": post[1]} if post else None}
+        if inspect_native:
+            host["idle_evidence"] = {"source": boundary.get("source"), "completion": boundary.get("completion"),
+                                     "reasons": boundary.get("reasons", [])}
+        hosts.append(host)
+    findings = [{"type": row["type"], "source": row.get("source"), "host": row.get("host"),
+                 "attempt": row.get("attempt_id")} for row in snapshot["coordination"]]
+    findings.extend({"type": "apply_answer", "source": row["source"], "host": None, "attempt": None}
+                    for row in snapshot["follow_through"] if row["type"] == "apply_answer")
+    result = {"as_of": snapshot["as_of"], "state": activity["state"], "idle": activity.get("idle"),
+              "sessions": hosts, "findings": findings,
+              "native_checked": inspect_native}
+    if inspect_native:
+        blocker_fields = ("reason", "source", "question", "handoff", "type", "host", "attempt")
+        result.update(source=activity["source"], basis=activity.get("basis"), blockers=[
+            {key: blocker[key] for key in blocker_fields if key in blocker}
+            for blocker in activity["blockers"]
+        ])
+        result["handoff_coverage"] = snapshot["handoff_coverage"]
+    return result
+
+
+def addresses(body):
+    address = team.ADDRESS_LINE.match(body)
+    if not address:
+        return []
+    return sorted(RECIPIENTS.intersection(name.strip().casefold() for name in address[1].split(",")))
+
+
+def delegation_records(messages, owners, nodes):
+    """Match explicitly linked children inside the author's registered native tree."""
+    children = {}
+    for node in nodes:
+        if node["parent_id"] is not None:
+            children.setdefault((node["root_id"], node["session"]), []).append(node)
+    links = []
+    matched = set()
+    for post in messages:
+        if post["author"]["kind"] != "agent":
+            continue
+        owner = message_owner(post, owners)
+        root = f"{owner.host}:{owner.session}" if owner else None
+        for line in team.unfenced_lines(team.message_content(post.get("body") or ""), skip_cards=True):
+            record = parse_delegation(line) if line is not None else None
+            if record is None:
+                continue
+            explicit = record.fields
+            child = explicit.get("child") if not record.skipped else None
+            leaf = explicit.get("leaf", "").casefold()
+            leaf = leaf if leaf in LEAVES else None
+            tokens = explicit.get("tokens", "")
+            claimed = int(tokens) if tokens.isascii() and tokens.isdecimal() and len(tokens) <= 15 else None
+            candidates = children.get((root, child), []) if child else []
+            native = candidates[0] if len(candidates) == 1 else None
+            if native:
+                matched.add(native["id"])
+            links.append({
+                "source": post["id"], "owner": root, "skipped": record.skipped,
+                "evidence": "canonical" if record.canonical else "legacy",
+                "explicit_child": child is not None, "child": native["session"] if native else None,
+                "native_id": native["id"] if native else None, "leaf": leaf, "claimed_tokens": claimed,
+                "routing": classify_route(owner.host if owner else None, leaf, native,
+                                          table_pin=explicit.get("route-table")),
+            })
+    return {"records": links, "unmatched_native_children": sorted(
+        node["id"] for group in children.values() for node in group if node["id"] not in matched
+    )}
+
+
+def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=False, offline=False):
+    """Project exact Inbox bounds and separately scoped native observations."""
+    as_of = as_of or datetime.now(timezone.utc)
+    if topic is not None and (after is not None or until is not None):
+        raise ValueError("Use --topic or message bounds")
+    for post in thread["messages"]:
+        author, body = post.get("author"), post.get("body")
+        if (not isinstance(author, dict) or not isinstance(author.get("kind"), str)
+                or body is not None and not isinstance(body, str)
+                or not isinstance(post.get("id"), str) or not team.THREAD_ID.fullmatch(post["id"])
+                or stamp(post.get("created_at")) is None):
+            raise ValueError("Invalid Inbox message metadata in journal")
+    prefix, selected, lower, upper = inbox_interval(thread, after, until)
+    historical = lower is not None or upper is not None or offline
+    if offline and upper is None:
+        stamps = [when for post in selected if (when := stamp(post.get("created_at")))]
+        if not stamps:
+            raise ValueError("Saved journal has no dated message to bound native evidence")
+        upper = max(stamps)
+    usage = usage_snapshot(prefix, as_of=as_of, after=lower, until=upper)
+    projection, _ = health_question_records(prefix)
+    if historical:
+        # The latest versions of Inbox cards may contain answers from after the cutoff.
+        projection = projection | {"messages": [post | {"questions": []} for post in projection["messages"]]}
+    entries = team.decision_entries(projection)
+    topics = [entry for entry in entries if entry.topic is not None]
+    if topic is not None:
+        topics = [entry for entry in topics if entry.topic.key == topic]
+        if len(topics) != 1:
+            raise ValueError("Topic is outside this thread")
+        entry = topics[0]
+        sources = {entry.message_id, *entry.topic.sources, *entry.topic.revisions,
+                   *(delivery.source["id"] for delivery in entry.deliveries),
+                   *(check.source["id"] for check in entry.checks)}
+        selected = [post for post in selected if post["id"] in sources]
+
+    interval = {"after": after, "until": until, "topic": topic,
+                "after_at": lower.isoformat() if lower else None, "until_at": upper.isoformat() if upper else None,
+                "native_attribution": "session evidence; topic selects Inbox records" if topic else
+                "timestamp window; task attribution not assumed",
+                "question_state": "unknown (mutable cards)" if historical else "current"}
+    roots = [node for node in usage["nodes"] if node["parent_id"] is None]
+    owners = registered_by_session(native_owner(node["host"], node["session"]) for node in roots)
+    delegation = delegation_records(selected, owners, usage["nodes"])
+    if not audit:
+        return usage | {"inbox_interval": interval, "delegation": delegation}
+
+    timeline = []
+    for post in selected:
+        author = post["author"]
+        agent = author["kind"] == "agent"
+        owner = message_owner(post, owners)
+        body = (post.get("body") or "") if agent else ""
+        fields, decision, closure, reopening, _ = team.record_headers(body)
+        reply = post.get("reply_to")
+        timeline.append({"id": post["id"], "at": post["created_at"],
+                         "author": {"kind": "agent" if agent else "person" if author["kind"] == "person" else "other",
+                                    "host": owner.host if owner else None, "session": owner.session if owner else None},
+                         "to": addresses(body),
+                         "reply_to": reply if isinstance(reply, str) and team.THREAD_ID.fullmatch(reply) else None,
+                         "references": {key: ids for key, ids in fields.items() if isinstance(ids, list)},
+                         "decision": bool(decision), "closure": bool(closure), "reopening": bool(reopening)})
+    selected_ids = {post["id"] for post in selected}
+    handoffs = project_handoffs(prefix["messages"], registered_sessions=owners)
+    evidence = {
+        "version": 1, "thread_id": thread["thread_id"], "as_of": as_of.isoformat(), "interval": interval,
+        "registrations": [{"host": node["host"], "session": node["session"]} for node in roots],
+        "timeline": timeline,
+        "topics": [{"id": entry.topic.key, "process": entry.topic.process, "stage": entry.stage,
+                    "revision": entry.topic.revision or None, "revisions": list(entry.topic.revisions),
+                    "deliveries": [{"source": delivery.source["id"], "attested": delivery.attested,
+                                    "partial": delivery.partial, "reach": delivery.reach or None}
+                                   for delivery in entry.deliveries]} for entry in topics],
+        "handoffs": [{"id": key, "host": value.owner.host, "session": value.owner.session,
+                      "state": value.state, "source": value.obligation_source}
+                     for key, value in sorted(handoffs.items()) if HANDOFF_ID.fullmatch(key)
+                     and (topic is None or value.obligation_source in selected_ids)],
+        "parser_warnings": [{"source": source, "warning": warning} for source, warning in entries.record_warnings
+                            if source in selected_ids],
+        "unparsed_captures": [source for source in entries.unparsed_captures if source in selected_ids],
+        "unlinked_questions": [{"source": entry.message_id, "key": entry.question_key}
+                               for entry in entries.unlinked_questions if entry.message_id in selected_ids
+                               and re.fullmatch(r"[qa]-[A-Za-z0-9_-]{1,80}", entry.question_key)],
+        "delegation": delegation, "usage": usage,
+        "observation": None if historical else observe(prefix, as_of),
+    }
+    # Keep the observation clock in the output. Fingerprint the selected evidence
+    # rather than a newly sampled clock, preserving explicitly requested bounds.
+    payload = {key: value for key, value in evidence.items() if key not in ("as_of", "usage", "observation")}
+    payload["usage"] = {key: value for key, value in usage.items() if key != "as_of"}
+    if interval["until_at"] is None:
+        payload["usage"].pop("observed_through", None)
+        if native_interval := payload["usage"].get("interval"):
+            payload["usage"]["interval"] = {key: value for key, value in native_interval.items() if key != "until"}
+    if evidence["observation"] is not None:
+        payload["observation"] = {key: value for key, value in evidence["observation"].items() if key != "as_of"}
+    frozen = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return evidence | {"evidence_digest": hashlib.sha256(frozen.encode()).hexdigest()}
+
+
+def usage_coverage(usage):
+    details = [reason.replace("_", " ") for reason in usage["reasons"] if reason != "node_limit"]
+    if "node_limit" in usage["reasons"]:
+        details.append(f"cap {usage['node_limit_per_root']} nodes per root")
+    return usage["coverage"] + (f" ({', '.join(details)})" if details else "")
+
+
+def report_markdown(report):
+    usage = report.get("usage", report)
+    lines = [f"Observed `{usage['as_of']}` · `{usage['scope']}` · {usage_coverage(usage)}."]
+    if "timeline" in report:
+        links = report["delegation"]
+        matched = sum(item["native_id"] is not None for item in links["records"])
+        lines.extend(("", f"{len(report['timeline'])} Inbox events, {len(report['topics'])} topics, "
+                      f"{len(report['handoffs'])} handoffs, {len(report['parser_warnings'])} parser warnings.",
+                      f"{matched}/{len(links['records'])} exact delegation joins, "
+                      f"{len(links['unmatched_native_children'])} unmatched native children.",
+                      f"Evidence digest `{report['evidence_digest']}`. Use `--json` for citations and coverage."))
+    lines.extend(("", "| Host | Native node | Observed model / effort | Span (s) | Native token counters | Other native metrics |",
+                  "| --- | --- | --- | ---: | --- | --- |"))
+    for node in usage["nodes"]:
+        tokens = node["tokens"]
+        counts = ", ".join(f"{key} {value}" for key, value in sorted(tokens.items())) if tokens else "unknown"
+        settings = " / ".join(node["settings"].get(key, "unknown") for key in ("model", "effort"))
+        span = node["observed_span_seconds"]
+        details = ", ".join(reason.replace("_", " ") for reason in node["reasons"])
+        if details:
+            counts += f" ({details})"
+        other = "—"
+        if node["host"] == "claude" and node["parent_id"]:
+            count = node.get("subagent_tokens")
+            other = f"Parent-recorded completion tokens (Claude harness): {count if count is not None else 'unknown'}"
+        elif node["host"] == "agy":
+            count = node.get("planner_tool_calls")
+            other = f"Planner-emitted tool calls: {count if count is not None else 'unknown'}"
+        lines.append(f"| {node['host']} | `{node['id']}` | {settings} | "
+                     f"{span if span is not None else 'unknown'} | {counts} | {other} |")
+    if not usage["nodes"]:
+        lines.append("| — | No native nodes observed | unknown | unknown | unknown | — |")
+    return "\n".join(lines)

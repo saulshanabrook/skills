@@ -1,6 +1,9 @@
 import argparse
+import asyncio
+import builtins
 import contextlib
 from datetime import datetime, timezone
+import fcntl
 import io
 import json
 import os
@@ -14,7 +17,11 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+from rich.cells import cell_len
+from textual.widgets import Static
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from decision_browser import DecisionBrowser
 import native_session
 import workspace
 
@@ -549,25 +556,26 @@ class WorkspaceTest(unittest.TestCase):
         (_, command), = self.plan("resume", thread=self.title, project=None)
         self.assertIn(f"rejoin Inbox thread {self.thread} in {shlex.quote(str(project))}", shlex.split(command)[-1])
 
-    def test_decisions_uses_the_registered_project_for_a_name_and_accepts_a_bare_id(self):
+    def test_status_uses_the_registered_project_for_a_name_and_accepts_a_bare_id(self):
         project = self.root / "another project"
         project.mkdir()
         self.register("codex", self.root, project=project)
         args = ["workspace", "status", self.title]
         self.patch(sys, "argv", args)
         record = {"thread_id": self.thread, "subject": self.title, "messages": []}
-        read = self.patch(workspace.team, "read_decision_thread", return_value=record)
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        read = self.patch(workspace.team, "read_window_decisions", return_value=record)
         with contextlib.redirect_stdout(io.StringIO()) as output:
             workspace.main()
-        read.assert_called_once_with(self.thread, project)
+        read.assert_called_once_with(self.root / "inbox/inbox.json", self.thread, project)
         self.assertIn("No tracked topics or recorded decisions.", output.getvalue())
 
         args[2] = "msg_unregistered"
         with contextlib.redirect_stdout(io.StringIO()):
             workspace.main()
-        read.assert_called_with("msg_unregistered", None)
+        read.assert_called_with(self.root / "inbox/inbox.json", "msg_unregistered", None)
 
-    def test_decisions_shows_a_bounded_overview_and_can_show_one_record(self):
+    def test_status_shows_a_bounded_overview_and_can_show_one_record(self):
         author = {"kind": "agent", "name": "Antigravity"}
         record = {"thread_id": self.thread, "subject": self.title, "messages": [
             {"id": "msg_question", "created_at": "2026-11-28T01:00:00Z", "author": author,
@@ -597,11 +605,11 @@ class WorkspaceTest(unittest.TestCase):
         self.assertNotIn("The reasoning is available", overview)
         self.assertTrue(all(len(line) <= 80 for line in overview.splitlines()))
 
-        args = ["workspace", "decisions", self.thread, "1"]
+        args = ["workspace", "status", self.thread, "1"]
         self.patch(sys, "argv", args)
-        self.patch(workspace.team, "read_decision_thread", return_value=record)
-        for action, item in (("status", "1"), ("decisions", "msg_outcome")):
-            args[1] = action
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        self.patch(workspace.team, "read_window_decisions", return_value=record)
+        for item in ("1", "msg_outcome"):
             args[3] = item
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 workspace.main()
@@ -611,6 +619,131 @@ class WorkspaceTest(unittest.TestCase):
             self.assertIn("Option A is my answer.", output.getvalue())
             self.assertNotIn("## Your input", output.getvalue())
             self.assertNotIn("Which option?", output.getvalue())
+
+    def test_status_json_uses_observer_and_has_no_old_command_aliases(self):
+        record = {"thread_id": self.thread, "messages": [{
+            "id": "msg_fix", "created_at": "2026-11-28T01:00:00Z", "author": {"kind": "agent"},
+            "body": "T1: Repair startup — keep the pane responsive → FIX",
+        }]}
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        self.patch(workspace.team, "read_window_decisions", return_value=record)
+        native = self.patch(workspace, "observe", return_value={
+            "as_of": "2026-11-28T02:00:00Z", "state": "active", "sessions": [],
+            "idle": "all_idle", "findings": [{"type": "all_idle", "source": "msg_fix"}],
+        })
+        with patch.object(sys, "argv", ["workspace", "status", self.thread, "1", "--json"]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            workspace.main()
+        native.assert_called_once_with(record, inspect_native=True)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["open"], {"topics": 1, "cards": 0})
+        self.assertEqual([row["id"] for row in payload["rows"]], ["msg_fix/T1"])
+        self.assertEqual(payload["observation"]["findings"][0]["source"], "msg_fix")
+
+        for removed in ("health", "decisions"):
+            with self.subTest(removed=removed), patch.object(sys, "argv", ["workspace", removed, self.thread]), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                workspace.main()
+            self.assertEqual(error.exception.code, 2)
+
+    def test_status_json_counts_open_cards_and_keeps_picked_wait_evidence(self):
+        linked = [{"key": "q-open", "prompt": "Linked open?", "state": "open"},
+                  {"key": "q-picked", "prompt": "Linked picked?", "state": "picked"}]
+        unlinked = [{"key": "q-open", "prompt": "Unlinked open?", "state": "open"},
+                    {"key": "q-closed", "prompt": "Unlinked closed?", "state": "closed"}]
+        record = {"thread_id": self.thread, "messages": [
+            {"id": "msg_fix", "created_at": "2026-11-28T01:00:00Z", "author": {"kind": "agent"},
+             "body": "T1: Repair startup — keep the pane responsive → EXPLORE",
+             "questions": linked},
+            {"id": "msg_question", "created_at": "2026-11-28T01:01:00Z", "author": {"kind": "agent"},
+             "questions": unlinked},
+        ]}
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        self.patch(workspace.team, "read_window_decisions", return_value=record)
+        self.patch(sys, "argv", ["workspace", "status", self.thread, "--json"])
+        for count, expected_blockers in ((2, [("msg_fix", "q-open"), ("msg_fix", "q-picked"),
+                                              ("msg_question", "q-open")]),
+                                         (0, [("msg_fix", "q-picked")])):
+            with self.subTest(open_cards=count), contextlib.redirect_stdout(io.StringIO()) as out:
+                workspace.main()
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["open"], {"topics": 1, "cards": count})
+            observation = payload["observation"]
+            self.assertTrue(observation["native_checked"])
+            self.assertEqual(observation["state"], "waiting")
+            self.assertEqual(observation["source"], "msg_fix")
+            self.assertEqual(observation["basis"], "msg_fix/T1")
+            self.assertEqual(observation["blockers"], [{"reason": "waiting for person", "source": source,
+                                                         "question": key} for source, key in expected_blockers])
+            linked[0]["state"] = unlinked[0]["state"] = "skipped"
+
+    def test_default_status_entry_points_skip_native_reads_and_fit_dumb_terminal(self):
+        sid = self.register("codex")
+        native = self.root / "native"
+        log = native / "sessions" / "2026" / "11" / "28" / f"rollout-{sid}.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps({"type": "session_meta", "timestamp": "2026-11-28T01:00:00Z",
+                                   "payload": {"id": sid, "source": "cli"}}) + "\n")
+        marker = native / "thread-writer-locks" / f"{sid}.lock"
+        marker.parent.mkdir()
+        member = workspace.team.roster_dir(self.thread) / "codex" / sid / "registration.json"
+        member.write_text(json.dumps(json.loads(member.read_text()) | {"log": str(log)}))
+        record = {"thread_id": self.thread, "subject": "長い題名" * 40, "messages": [
+            {"id": "msg_fix", "created_at": "2026-11-28T01:00:00Z",
+             "author": {"kind": "agent", "host": "codex", "session": sid},
+             "body": "Aim: " + "長い目的 " * 40 + "\nT1: Repair startup — keep the pane responsive → FIX",
+             "questions": [{"key": "q-one", "prompt": "Is startup fixed?", "state": "open"}]},
+            {"id": "msg_other", "created_at": "2026-11-28T01:09:00Z",
+             "author": {"kind": "agent", "host": "codex", "session": str(uuid4())}, "body": "FYI"},
+        ]}
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        self.patch(workspace.team, "read_window_decisions", return_value=record)
+        self.patch(sys, "argv", ["workspace", "status", self.thread])
+        observed = datetime(2026, 11, 28, 1, 10, tzinfo=timezone.utc)
+        host_line = "codex · live · unknown (native turn unchecked) · Inbox quiet 10m"
+        count_line = "Workstream · waiting · 1 open topic · 1 open card"
+
+        def guard(open_path):
+            def checked(path, *args, **kwargs):
+                if isinstance(path, (str, bytes, os.PathLike)):
+                    self.assertNotIn(Path(os.fsdecode(path)).suffix, {".jsonl", ".db", ".sqlite"})
+                return open_path(path, *args, **kwargs)
+            return checked
+
+        async def read_browser(app):
+            async with app.run_test(size=(120, 24)) as pilot:
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                return str(app.screen.query_one("#index-summary", Static).content)
+
+        browser_output = []
+        with marker.open("wb") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            with patch.dict(os.environ, TERM="dumb", TTY_COMPATIBLE="1", COLUMNS="120"), \
+                    patch("workstream_audit.datetime", wraps=datetime) as clock, \
+                    patch.object(Path, "open", guard(Path.open)), \
+                    patch.object(builtins, "open", guard(builtins.open)), \
+                    patch.object(sqlite3, "connect", side_effect=AssertionError("native database opened")), \
+                    patch.object(DecisionBrowser, "run", autospec=True,
+                                 side_effect=lambda app: browser_output.append(asyncio.run(read_browser(app)))):
+                clock.now.return_value = observed
+                for interactive in (False, True):
+                    with self.subTest(interactive=interactive):
+                        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                                patch.object(sys.stdin, "isatty", return_value=interactive), \
+                                patch.object(out, "isatty", return_value=interactive):
+                            workspace.main()
+                        if interactive:
+                            self.assertEqual(browser_output, [f"{count_line}\n{host_line}"])
+                        else:
+                            lines = out.getvalue().splitlines()
+                            self.assertTrue(lines[0].startswith("Status for 長い題名"))
+                            self.assertTrue(lines[0].endswith("…"))
+                            self.assertTrue(lines[1].startswith("Aim · 長い目的"))
+                            self.assertTrue(lines[1].endswith("…"))
+                            self.assertGreater(cell_len(lines[1]), 100)
+                            self.assertEqual(lines[2:4], [count_line, host_line])
+                            self.assertTrue(all(cell_len(line) <= 120 for line in lines))
 
     def test_status_orders_by_latest_activity_and_keeps_three_independent_columns(self):
         records = (
@@ -749,10 +882,10 @@ class WorkspaceTest(unittest.TestCase):
             post("msg_answer", "Answered 1 question", "person"),
         ]}
         entries = workspace.team.decision_entries(record)
-        notice = "Pending follow-through: 1 answered question"
-        self.assertIn(notice, workspace.render_decision_overview(record, entries, 100))
+        self.assertIn("! answer needs follow-through · msg_answer",
+                      workspace.render_decision_overview(record, entries, 100))
         _, _, detail, _, footer, *_ = workspace.decision_snapshot(record, entries)
-        self.assertEqual(footer, notice)
+        self.assertEqual(footer, "")
         self.assertIn("Pending follow-through", detail(0)[4])
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):

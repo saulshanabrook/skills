@@ -16,4 +16,4 @@ workstream-stop-hook = "handoff_hook:main"
 
 [tool.setuptools]
 package-dir = {"" = "scripts"}
-py-modules = ["workspace", "team", "native_idle", "native_session", "session_live", "host_status", "decision_browser", "workstream_model", "handoffs", "handoff_hook", "workstream_health", "startup_health"]
+py-modules = ["workspace", "team", "native_idle", "native_usage", "routing_compliance", "native_session", "session_live", "decision_browser", "workstream_model", "handoffs", "handoff_hook", "workstream_health", "workstream_audit", "startup_health"]

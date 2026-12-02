@@ -8,12 +8,147 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import team
+
+
+class PostLintTest(unittest.TestCase):
+    def test_valid_records_and_markdown_examples(self):
+        fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
+        historical = {"msg_promote", "msg_pieces", "msg_joint", "msg_late", "msg_release"}
+        for message in fixture["messages"]:
+            if message["author"]["kind"] != "agent":
+                continue
+            with self.subTest(message=message["id"]):
+                self.assertEqual(bool(team.post_lint(message["body"])), message["id"] in historical)
+
+        for body in (
+            "To: Codex, Claude Code, ANTIGRAVITY\n**agy:**\nFYI",
+            "**agy:** Topic: msg_topic/T1\nHandoff: review accept Report\nAsks: claude (Confirm)",
+            "**agy:** Topic: msg_topic/T1\nT1: Fix wakes — Preserve receipts → FIX\nAsks: codex (Check)",
+            "Implements: msg_decision\nPartial: Reader is ready.",
+            "Implements: msg_decision\nPartial: Reader is ready (reach: branch).",
+            "Implements: msg_decision\nShipped: Reader and tests.\n- **Ref:** commit c0ffee1\nReach: MAIN",
+            "Implements: msg_topic/T1\nShipped: Complete (ref: c0ffee1, reach: branch)",
+            "Implements: msg_decision\nRef: c0ffee1\nReach: local\nShipped: Complete\nAsks: agy (Check)",
+            "Topic: msg_topic/T1\n"
+            "Delegation: child=example leaf=Deep model=gpt-6.2-sol effort=high; reason=Check concurrent commits.",
+            "**Delegation:** leaf=Bounded child=example tier=flash; reason=Check the examples.",
+            "Delegation: leaf=Deep model=gpt-6.2-sol; reason=Check the examples.",
+            "Delegation: leaf=Bounded tier=inherit; reason=Check the examples.",
+            "Delegation skipped: Matching independent evidence already covers the candidate.",
+            "Resolves: msg_capture/T1\nreopened: Reconsider the previous decision.",
+            "Topic: msg_capture/T1\nreopened: Reconsider the previous decision.",
+            "closed: No work remains.\nResolves: msg_capture/T1",
+            "Implements: msg_decision\nHandoff: audit accept A result",
+            "Handoff: audit accept A result\n\nPartial: Only mentioned as part of the assignment.",
+            "Prose.\nPartial: A delivery example within the report.",
+            "Intro\n:::question\nTopic: msg_capture/T1\nWhich branch?\n:::\n",
+            "Examples:\n"
+            "```md\nTo: elsewhere\nT9: Example → FIX\nAsks: codex (Explain)\nShipped: Demo\nReach: elsewhere\n```\n"
+            "```md\nDelegation: Example\n```\n> Delegation: Another example\n    Delegation: Code block\n"
+            "~~~\nReach: elsewhere\n~~~\n> Handoff: example deliver\n> Shipped: Demo\n> To: elsewhere\n"
+            "\n    T9: Example — Show the format → FIX\n    To: elsewhere\n    Reach: nowhere\n"
+            "- T9: Listed example — Show the format → FIX\n`Shipped: Example`\n"
+            "T1: prose mentions → something else",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(team.post_lint(body), [])
+
+    def test_diagnostics_for_explicit_record_mistakes(self):
+        for body, warning in (
+            ("To: nobody\nHello", "To must name"),
+            ("To: \nHello", "To must name"),
+            ("To: claude,\nHello", "To must name"),
+            ("FYI\nTo: all", "Put To on the first line"),
+            ("**agy:** To : claude\nHello", "Put To on the first line"),
+            ("Topic: msg_root\n  T1: Title — Need → FIX", "Use an unindented Tn"),
+            ("Topic: msg_root\nT1: Missing arrow — Need", "Use an unindented Tn"),
+            ("T1: Missing separator → FIX", "Use an unindented Tn"),
+            ("T0: Title — Need → FIX", "Use an unindented Tn"),
+            ("T1: Title — Need → UNKNOWN", "Use an unindented Tn"),
+            ("Preface\nT1: Title — Need → FIX", "Put Tn captures"),
+            ("Topic: msg_root\nPreface\nHandoff: result deliver\nThe result.", "Put Handoff"),
+            ("Handoff: result accept The result\nImplements: msg_decision", "Put Implements"),
+            ("Implements: msg_decision\nShipped: Ready\nHandoff: result deliver", "Put Handoff"),
+            ("Topic: msg_root\nPreface\nAsks: agy (Reply)", "Put Asks"),
+            ("Asks: agy (Reply)\nHandoff: result accept The result", "Put Asks"),
+            ("Asks: agy (Reply)\nImplements: msg_root\nShipped: Ready\nRef: pin\nReach: main", "Put Asks"),
+            ("Shipped: Ready\nRef: pin\nReach: main", "Add a valid leading Implements"),
+            ("Implements: not-a-message\nShipped: Ready\nRef: pin\nReach: main", "Add a valid leading Implements"),
+            ("Implements: msg_root\nShipped: Ready\nReach: main", "Add a Ref"),
+            ("Implements: msg_root\nShipped: Ready\nRef: pin", "Add a Reach"),
+            ("Implements: msg_root\nShipped: Ready\nRef: pin\nReach: nowhere", "Reach must be"),
+            ("Implements: msg_root\nPartial: Ready (reach: nowhere)", "Reach must be"),
+            ("Implements: msg_root\nShipped: Ready\nPartial: Draft\nRef: pin\nReach: main", "Use only one"),
+            ("Topic: msg_capture/T1\nclosed: Finish the topic.", "Add a valid leading Resolves"),
+            ("dropped: Defer the topic.", "Add a valid leading Resolves"),
+            ("Resolves: nowhere\nclosed: Finish the topic.", "Add a valid leading Resolves"),
+            ("reopened: Reconsider the decision.", "Add a valid leading Topic or Resolves"),
+            ("Topic: nowhere\nreopened: Reconsider the decision.", "Add a valid leading Topic or Resolves"),
+            ("Partial: Ready", "Add a valid leading Implements"),
+            ("Ref: pin\nReach: local\nPartial: Ready", "Add a valid leading Implements"),
+            ("Partial: Ready\nImplements: msg_root", "Put Implements"),
+            ("Preface\nTopic: msg_root/T1", "Put Topic"),
+            ("Preface\nResolves: msg_root/T1", "Put Resolves"),
+            ("Intro\n:::question\nTopic: msg_capture/T1\nWhich branch?\n:::\nTopic: msg_other/T1", "Put Topic"),
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(any(line.startswith(warning) for line in team.post_lint(body)))
+
+    def test_delegation_warns_about_missing_canonical_fields_per_record(self):
+        warnings = {
+            "format": "Use Delegation:",
+            "shape": "Use one set of valid key=value",
+            "leaf": "Name the routing leaf",
+            "settings": "Give a usable model=",
+            "reason": "End the Delegation record",
+        }
+        valid = "child=example leaf=Deep model=gpt-6.2-sol effort=high"
+        for records, missing in (
+            ("Delegation:", ("format",)),
+            ("Delegation: child=example leaf=Deep; reason=Check history.", ("settings",)),
+            ("Delegation: child=example leaf=Deep model=pending; reason=Check history.", ("settings",)),
+            ("Delegation: child=example leaf=Deep tier=not-a-tier; reason=Check history.", ("settings",)),
+            ("Delegation: child=example leaf=deep-learning tier=pro; reason=Check history.", ("leaf",)),
+            ("Delegation: Mechanical because I chose it.", ("format",)),
+            (f"Delegation: {valid} leaf=Deep; reason=Check history.", ("shape",)),
+            (f"Delegation: {valid}; reason=child=other", ("reason",)),
+            (f"Delegation: {valid}\nDelegation: ; reason=Check history.", ("reason", "leaf", "settings")),
+            (f"Delegation: {valid}\n> Delegation: ; reason=Check history.", ("reason",)),
+        ):
+            with self.subTest(records=records):
+                actual = team.post_lint(records)
+                self.assertEqual(len(actual), len(missing))
+                for diagnostic, field in zip(actual, missing):
+                    self.assertTrue(diagnostic.startswith(warnings[field]), diagnostic)
+
+    def test_post_lint_bounds_near_limit_patterns(self):
+        line_limit = team.POST_LINT_LINE_LIMIT
+        cases = (
+            ("T1" + " " * (line_limit - 3) + "x", []),
+            ("T1: " + "a - " * ((line_limit - 4) // 4), ["Use an unindented Tn"]),
+            ("T1: " + " " * 230 + " - " + " " * 230 + "→ FIX", []),
+            ("Shipped: Report (ref: " + " " * (line_limit - 23) + "x", ["Add a valid leading Implements"]),
+            ("Delegation: child=example leaf=Deep tier=pro; reason=" + "x" * (line_limit - 53), []),
+        )
+        for line, warnings in cases:
+            with self.subTest(prefix=line[:24]):
+                count = team.POST_LINT_BODY_LIMIT // (len(line) + 1)
+                body = "\n".join([line] * count)
+                self.assertLessEqual(len(line), line_limit)
+                started = time.process_time()
+                actual = team.post_lint(body)
+                self.assertLess(time.process_time() - started, 0.25)
+                for warning in warnings:
+                    self.assertTrue(any(diagnostic.startswith(warning) for diagnostic in actual))
+                if not warnings:
+                    self.assertEqual(actual, [])
 
 
 class SharedThreadTest(unittest.TestCase):
@@ -504,13 +639,94 @@ class SharedThreadTest(unittest.TestCase):
             ("Topic: msg_topic/T1\n**agy:** inner label", "**agy:** Topic: msg_topic/T1\n**agy:** inner label"),
         ]:
             with self.subTest(body=body), patch.object(sys, "stdin", io.StringIO(body)), patch.object(
-                    subprocess, "run", return_value=Mock(stdout=receipt)) as send:
+                    subprocess, "run", return_value=Mock(stdout=receipt)) as send, contextlib.redirect_stderr(
+                    io.StringIO()) as err:
                 output = self.cli("post", "--host", "agy", "--session", session, "--key", "addressed")
                 self.assertEqual(output, receipt)
+                self.assertEqual(err.getvalue(), "")
+                send.assert_called_once()
                 self.assertEqual(json.loads(send.call_args.kwargs["input"]), {
                     "project_path": str(Path.cwd().resolve()), "reply_to": self.thread, "body": expected,
                     "idempotency_key": f"team/{session}/addressed",
                 })
+
+    def test_post_lint_is_advisory_and_does_not_echo_source_text(self):
+        session = self.ids["agy"]
+        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}, indent=2) + "\n"
+        details = "Shipped: private-result\nReach: private-destination\nDelegation: private-assignment"
+        body = "**agy:**\nTo: private-recipient\n" + details
+        expected = {
+            "project_path": str(Path.cwd().resolve()), "reply_to": self.thread,
+            "body": "To: private-recipient\n**agy:**\n" + details,
+            "idempotency_key": f"team/{session}/lint",
+        }
+        argv = ["team", "post", self.thread, "--host", "agy", "--session", session, "--key", "lint"]
+        lint_fails = Mock(side_effect=RuntimeError("private-runtime-error"))
+        stderr_fails = Mock(closed=False)
+        stderr_fails.write.side_effect = OSError("private-stderr-error")
+        closed_stderr = io.StringIO()
+        closed_stderr.close()
+        calls = []
+        for mode, lint, stderr in (
+            ("disabled", Mock(return_value=[]), io.StringIO()),
+            ("enabled", team.post_lint, io.StringIO()),
+            ("lint error", lint_fails, io.StringIO()),
+            ("stderr error", team.post_lint, stderr_fails),
+            ("stderr missing", team.post_lint, None),
+            ("stderr closed", team.post_lint, closed_stderr),
+        ):
+            with self.subTest(mode=mode), patch.object(team, "post_lint", lint), patch.object(
+                    sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(body)), patch.object(
+                    subprocess, "run", return_value=Mock(stdout=receipt)) as send, contextlib.redirect_stderr(
+                    stderr), contextlib.redirect_stdout(io.StringIO()) as out:
+                team.main()
+                self.assertEqual(out.getvalue(), receipt)
+                send.assert_called_once()
+                self.assertEqual(json.loads(send.call_args.kwargs["input"]), expected)
+                calls.append(send.call_args)
+                if isinstance(stderr, io.StringIO) and not stderr.closed:
+                    warnings = stderr.getvalue().splitlines()
+                    self.assertNotIn("private-", stderr.getvalue())
+                    self.assertEqual(len(warnings), 5 if mode == "enabled" else 0)
+                    self.assertTrue(all(line.startswith("workstream-thread post: ") for line in warnings))
+        self.assertEqual(calls, [calls[0]] * len(calls))
+        lint_fails.assert_called_once_with(expected["body"])
+        stderr_fails.write.assert_called_once()
+
+    def test_oversized_lint_inputs_preserve_send_and_receipt(self):
+        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}) + "\n"
+        session = self.ids["agy"]
+        argv = ["team", "post", self.thread, "--host", "agy", "--session", session, "--key", "oversized"]
+        for body in ("T1" + " " * 100_000 + "x", "T1: " + "a - " * 25_000):
+            with self.subTest(prefix=body[:20]), patch.object(sys, "argv", argv), patch.object(
+                    sys, "stdin", io.StringIO(body)), patch.object(team, "record_headers") as headers, patch.object(
+                    subprocess, "run", return_value=Mock(stdout=receipt)) as send, contextlib.redirect_stderr(
+                    io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+                started = time.process_time()
+                team.main()
+                self.assertLess(time.process_time() - started, 0.25)
+                self.assertEqual(out.getvalue(), receipt)
+                self.assertEqual(err.getvalue(), "")
+                headers.assert_not_called()
+                send.assert_called_once()
+                self.assertEqual(json.loads(send.call_args.kwargs["input"]), {
+                    "project_path": str(Path.cwd().resolve()), "reply_to": self.thread,
+                    "body": "**agy:** " + body.strip(), "idempotency_key": f"team/{session}/oversized",
+                })
+
+    def test_post_send_failure_is_unchanged_by_lint(self):
+        error = subprocess.CalledProcessError(5, "plannotator")
+        body = "Delegation: private-assignment"
+        calls = []
+        for lint in (Mock(return_value=[]), team.post_lint):
+            with patch.object(team, "post_lint", lint), patch.object(sys, "stdin", io.StringIO(body)), patch.object(
+                    subprocess, "run", side_effect=error) as send, contextlib.redirect_stderr(
+                    io.StringIO()), self.assertRaises(subprocess.CalledProcessError) as raised:
+                self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "update")
+            self.assertIs(raised.exception, error)
+            send.assert_called_once()
+            calls.append(send.call_args)
+        self.assertEqual(calls[0], calls[1])
 
     def test_post_rejects_empty_labelled_body(self):
         for body in ("**agy:**", "To: all\n**AGY:**", "**agy:**\nTo: all"):
@@ -523,14 +739,21 @@ class SharedThreadTest(unittest.TestCase):
         for result in ("", "[]", "{}", '{"message_id":"msg_sent","thread_id":"msg_other"}',
                        '{"message_id":24,"thread_id":"msg_first"}',
                        '{"message_id":"malformed","thread_id":"msg_first"}'):
-            with self.subTest(result=result), patch.object(sys, "stdin", io.StringIO("update")), patch.object(
-                    subprocess, "run", return_value=Mock(stdout=result)) as send, contextlib.redirect_stderr(
-                    io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
-                self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "update")
-            self.assertEqual(raised.exception.code, 1)
-            self.assertIn(self.thread, err.getvalue())
-            self.assertIn("same --key", err.getvalue())
-            send.assert_called_once()
+            errors = []
+            for lint_enabled, lint in ((False, Mock(return_value=[])), (True, team.post_lint)):
+                with self.subTest(result=result, lint=lint_enabled), patch.object(team, "post_lint", lint), patch.object(
+                        sys, "stdin", io.StringIO("Delegation: update")), patch.object(
+                        subprocess, "run", return_value=Mock(stdout=result)) as send, contextlib.redirect_stderr(
+                        io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
+                    self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "update")
+                self.assertEqual(raised.exception.code, 1)
+                lines = err.getvalue().splitlines()
+                self.assertEqual(len(lines), 2 if lint_enabled else 1)
+                self.assertIn(self.thread, lines[-1])
+                self.assertIn("same --key", lines[-1])
+                errors.append(lines[-1])
+                send.assert_called_once()
+            self.assertEqual(errors[0], errors[1])
 
     def test_post_positional_body_explains_stdin(self):
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as raised:

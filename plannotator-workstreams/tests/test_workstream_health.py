@@ -9,7 +9,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from workstream_health import health_snapshot, health_sections, native_observations
+from workstream_health import health_snapshot, native_observations
 
 
 THREAD = "msg_health"
@@ -122,8 +122,6 @@ class HealthReplayTest(unittest.TestCase):
                 "session": codex, "obligation_at": "2026-11-30T13:00:00+00:00",
                 "completion": {"kind": "task_complete", "at": "2026-11-30T14:00:00+00:00"},
             })
-            self.assertIn("task_complete at 2026-11-30T14:00:00+00:00 · source msg_accept",
-                          "\n".join(dict(health_sections(snapshot))["Runtime"]))
             thread["messages"].append(post("wait", "13:31", "Handoff: review wait Owner signoff"))
             self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
             thread["messages"].append(post("firstreopen", "13:50", "Handoff: review reopen"))
@@ -244,7 +242,7 @@ class HealthReplayTest(unittest.TestCase):
             owed, = replay(pending, metadata, idle, pending | {"isSidechain": True}, pending | {"sessionId": foreign})
             self.assertEqual(owed["completion"], {"kind": "turn_duration", "at": "2026-11-30T23:13:36.529000+00:00"})
 
-    def test_startup_observations_in_json_and_runtime(self):
+    def test_startup_observations_in_json(self):
         rows = [{"type": kind, "attempt_id": f"attempt-{host}", "host": host, "elapsed_seconds": 60,
                  "evidence": {"receipt": f"/{host}.json", "registrations": []}}
                 for host, kind in (("codex", "not_started"), ("claude", "silent_joiner"))]
@@ -253,11 +251,6 @@ class HealthReplayTest(unittest.TestCase):
         with patch("workstream_health.startup_findings", return_value=rows):
             snapshot = health_snapshot({"thread_id": THREAD, "messages": []}, NOW)
         self.assertEqual(json.loads(json.dumps(snapshot))["coordination"], rows)
-        runtime = "\n".join(dict(health_sections(snapshot))["Runtime"])
-        self.assertIn("codex · not yet registered · 1m since launch", runtime)
-        self.assertIn("claude · registered, no hello · 1m since launch", runtime)
-        self.assertIn("agy · launcher reported a failure", runtime)
-        self.assertIn("Attempt attempt-agy · osascript exit 3", runtime)
 
     def test_overlapping_sessions_count_mirrored_claude_usage_once_and_leave_missing_unknown(self):
         def register(host, number, contents=None):
@@ -291,9 +284,6 @@ class HealthReplayTest(unittest.TestCase):
         self.assertEqual(sessions["claude"]["tokens"], {"input_tokens": 12, "output_tokens": 7})
         self.assertEqual(sessions["codex"]["tokens"], {"output_tokens": 37})
         self.assertIsNone(sessions["agy"])
-        usage = dict(health_sections(snapshot))["Usage"]
-        self.assertIn("Token data for 2 of 3 registered sessions.", usage)
-        self.assertIn("See --json for session counters and which logs are partial.", usage)
 
 
 class ActiveIdleTest(unittest.TestCase):
@@ -335,7 +325,6 @@ class ActiveIdleTest(unittest.TestCase):
         self.assertEqual(result["coordination"], [{"type": "all_idle", "source": "msg_topic"}])
         self.assertEqual([(row["state"], row["source"]) for row in result["activity"]["hosts"]],
                          [("idle", "msg_topic"), ("idle", "msg_topic"), ("idle", "msg_quiet")])
-        self.assertIn("Active work with all expected hosts idle", "\n".join(dict(health_sections(result))["Runtime"]))
         self.messages.append(record("wakeup", "12:35", "To: agy\nTopic: msg_topic/T1\nReview that piece", author=self.codex))
         self.sessions[2]["native"] = {"idle_completion": self.boundary | {"at": "2026-11-30T12:36:00Z"}}
         result = self.snapshot()
@@ -343,7 +332,7 @@ class ActiveIdleTest(unittest.TestCase):
         agy, claude, codex = result["activity"]["hosts"]
         self.assertEqual((agy["source"], agy["state"], claude["state"], codex["state"]),
                          ("msg_wakeup", "unknown", "idle", "idle"))
-        self.assertIn("agy (no idle boundary after input)", "\n".join(dict(health_sections(result))["Runtime"]))
+        self.assertIn("no idle boundary after input", agy["reasons"])
 
     def test_pending_delivery_child_or_unconfirmed_host_never_shrinks_quorum(self):
         first = self.sessions[0]
@@ -497,7 +486,7 @@ class ActiveIdleTest(unittest.TestCase):
                                                     questions=[real, bad])]
                 result = self.snapshot()
                 self.assertEqual(result["activity"]["state"], "waiting")
-                self.assertIn("Runtime", dict(health_sections(result)))
+                self.assertIsNone(result["activity"].get("idle"))
                 self.assertEqual(result["coordination"], [])
         self.messages[-1]["questions"] = {"key": "q-unknown"}
         activity = self.snapshot()["activity"]

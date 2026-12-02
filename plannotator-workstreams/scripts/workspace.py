@@ -23,7 +23,9 @@ import team
 import workstream_model as model
 from native_session import launch_directory
 from session_live import is_session_live
-from host_status import host_status
+from native_idle import stamp
+from workstream_audit import observe
+from workstream_health import COMPLETED_STAGES, age, health_question_records
 from startup_health import HELLO
 
 
@@ -570,30 +572,91 @@ def unlinked_questions_notice(entries):
     return f"{count} unlinked {noun} in Inbox"
 
 
-def follow_through_notice(entries):
-    count = sum(len(entry.topic.pending_questions) for entry in entries if entry.topic)
-    if not count:
-        return ""
-    noun = "question" if count == 1 else "questions"
-    return f"Pending follow-through: {count} answered {noun}"
+def status_counts(entries):
+    topics = sum(entry.topic is not None and (entry.stage not in COMPLETED_STAGES
+                 and (not entry.agreement or not entry.agreement.no_delivery or entry.stage == "Reopened"))
+                 for entry in entries)
+    cards = list(entries.unlinked_questions)
+    for entry in entries:
+        if entry.topic:
+            cards.extend(entry.topic.questions)
+    open_cards = {(card.message_id, card.question_key) for card in cards if card.stage == "Open"}
+    return {"topics": topics, "cards": len(open_cards)}
 
 
-def render_decision_overview(thread, entries, columns):
+def status_header(entries, observation):
+    counts = status_counts(entries)
+    topics, cards = counts["topics"], counts["cards"]
+    lines = [f"Workstream · {observation['state']} · {topics} open {'topic' if topics == 1 else 'topics'} · "
+             f"{cards} open {'card' if cards == 1 else 'cards'}"]
+    now = stamp(observation["as_of"])
+    groups = {}
+    for session in observation["sessions"]:
+        groups.setdefault(session["host"], []).append(session)
+    for host, sessions in groups.items():
+        details = []
+        for row in sessions:
+            state = row["presence"]
+            if state == "live":
+                turn = row["idle"]
+                if turn == "unknown":
+                    turn += f" ({row['state_reason']})"
+                state += f" · {turn}"
+            elif state == "unknown":
+                state += f" ({row['state_reason']})"
+            if not row["delivery_enabled"]:
+                state += " · delivery paused"
+            if post := row["last_post"]:
+                then = stamp(post["at"])
+                seconds = max(0, int((now - then).total_seconds()))
+                state += f" · Inbox quiet {age(seconds)}"
+            else:
+                state += " · no matched Inbox post"
+            details.append(state)
+        if len(details) == 1:
+            lines.append(f"{host} · {details[0]}")
+        else:
+            lines.append(f"{host} · {len(sessions)} registrations · " + " / ".join(dict.fromkeys(details)))
+    labels = {"not_started": "not yet registered", "silent_joiner": "registered, no hello",
+              "launch_failed": "launch failed", "stopped_owing": "stopped with an open handoff",
+              "all_idle": "active with all expected hosts idle", "apply_answer": "answer needs follow-through"}
+    findings = observation["findings"]
+    if findings:
+        first = findings[0]
+        label = labels.get(first["type"], first["type"])
+        source = first["source"] or first["attempt"]
+        lines.append(f"! {first['host'] + ': ' if first['host'] else ''}{label}"
+                     f"{' · ' + source if source else ''}{f' · +{len(findings) - 1} more' if len(findings) > 1 else ''}")
+    return tuple(lines)
+
+
+def status_json(thread, entries, observation, selected=None):
+    rows = []
+    for index, entry in enumerate(entries, 1):
+        if selected is not None and entry not in selected:
+            continue
+        (decision, _), (implementation, _), (measure, _) = status_cells(entry)
+        topic = entry.topic
+        rows.append({"row": index, "id": topic.key if topic else entry.message_id,
+                     "title": index_summary(entry.title), "updated_at": entry.activity or entry.date,
+                     "stage": entry.stage, "decision": decision, "implementation": implementation,
+                     "measure": measure, "revision": (topic.revision or None) if topic else None})
+    return {"version": 1, "thread_id": thread["thread_id"], "aim": entries.aim.text if entries.aim else None,
+            "as_of": observation["as_of"], "open": status_counts(entries), "observation": observation, "rows": rows,
+            "warnings": [{"source": source, "warning": warning} for source, warning in entries.record_warnings],
+            "unparsed_captures": list(entries.unparsed_captures)}
+
+
+def render_decision_overview(thread, entries, columns, observation=None):
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
     unlinked_notice = unlinked_questions_notice(entries)
-    pending_notice = follow_through_notice(entries)
     capture_warning = ""
     if entries.unparsed_captures:
         capture_warning = "Unparsed topic captures: " + ", ".join(entries.unparsed_captures)
     record_warnings = "\n".join(f"{warning}: {mid}" for mid, warning in entries.record_warnings)
     aim = status_aim(entries.aim)
-    hosts = host_status(thread, entries=entries)
-    if not entries:
-        return "\n".join(line for line in (
-            f"Status for {title}", aim, hosts, "No tracked topics or recorded decisions.", capture_warning,
-            unlinked_notice, record_warnings,
-        ) if line)
+    header = status_header(entries, observation if observation is not None else observe(thread))
     console = Console(width=columns, highlight=False)
     table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
     table.add_column("#", justify="right", width=len(str(len(entries))), no_wrap=True)
@@ -606,19 +669,20 @@ def render_decision_overview(thread, entries, columns):
         cells = [Text(label, style=style) for label, style in status_cells(entry)]
         table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", *cells, Text(index_summary(entry.title)))
     with console.capture() as output:
-        console.print(Text(f"Status for {title}", style="bold"))
-        if aim:
-            console.print(Text(aim))
-        if hosts:
-            console.print(Text(hosts, style="dim"))
-        console.print(table)
-        console.print()
-        console.print("Run workstream status THREAD ROW to read the details.")
-        console.print("Older decisions recorded only in prose may be missing.")
+        for index, line in enumerate((f"Status for {title}", aim, *header)):
+            if line:
+                row = Text(line, style="dim" if index else "bold")
+                row.truncate(columns, overflow="ellipsis")
+                console.print(row, soft_wrap=True)
+        if entries:
+            console.print(table)
+            console.print()
+            console.print("Run workstream status THREAD ROW to read the details.")
+            console.print("Older decisions recorded only in prose may be missing.")
+        else:
+            console.print("No tracked topics or recorded decisions.")
         if unlinked_notice:
             console.print(Text(unlinked_notice, style="dim"))
-        if pending_notice:
-            console.print(Text(pending_notice))
         if capture_warning:
             console.print(Text(capture_warning))
         if record_warnings:
@@ -987,8 +1051,6 @@ def decision_snapshot(thread, entries):
         notices.append(f"{count} lifecycle record {'warning' if count == 1 else 'warnings'} in Inbox")
     if unlinked_notice := unlinked_questions_notice(entries):
         notices.append(unlinked_notice)
-    if pending_notice := follow_through_notice(entries):
-        notices.append(pending_notice)
     return title, rows, read_detail, select_item, " · ".join(notices), header, status_aim(entries.aim)
 
 
@@ -1011,32 +1073,27 @@ def browse_workstreams(thread=None, project=None, item=None):
             nonlocal previous, entries, snapshot, displayed
             record = team.read_window_decisions(inbox_file, thread_id, root)
             if record != previous:
-                entries = decision_rows(team.decision_entries(record))
-                snapshot = decision_snapshot(record, entries)
+                clean_record, _ = health_question_records(record)
+                entries = decision_rows(team.decision_entries(clean_record))
+                snapshot = decision_snapshot(clean_record, entries)
                 previous = record
-            next_display = (*snapshot, host_status(record, entries=entries))
+            next_display = (*snapshot, status_header(entries, observe(record)))
             if displayed != next_display:
                 displayed = next_display
             return displayed
 
         return refresh
 
-    def load_health(thread_id, root):
-        from workstream_health import health_snapshot
-
-        return health_snapshot(team.read_window_decisions(inbox_file, thread_id, Path(root) if root else None))
-
     if thread is None:
         DecisionBrowser("Workstreams", None, load_workstreams=workstream_list_rows,
-                        thread_loader=snapshot_loader, load_health=load_health).run()
+                        thread_loader=snapshot_loader).run()
     else:
-        DecisionBrowser(thread, snapshot_loader(thread, project), item, load_health=load_health,
-                        health_target=(thread, project)).run()
+        DecisionBrowser(thread, snapshot_loader(thread, project), item).run()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("list", "status", "decisions", "health", "start", "resume", "pause", "config"))
+    parser.add_argument("action", choices=("list", "status", "start", "resume", "pause", "config"))
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name, or config operation get/set")
     parser.add_argument("item", nargs="?", help="Decision row/message ID or config key")
     parser.add_argument("value", nargs="?", help="Value for config set")
@@ -1052,7 +1109,7 @@ def main():
                         help="Disable the memories feature for Codex processes launched by start")
     parser.add_argument("--dry-run", action="store_true", help="Preview thread creation and commands without launching")
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
-    parser.add_argument("--json", action="store_true", help="Print the health snapshot as JSON")
+    parser.add_argument("--json", action="store_true", help="Print Status and explicitly inspect native findings as JSON")
     try:
         if len(sys.argv) == 1 and sys.stdin.isatty() and sys.stdout.isatty():
             browse_workstreams()
@@ -1060,8 +1117,8 @@ def main():
         args = parser.parse_args()
         if args.task is not None and args.action != "start":
             parser.error("--task applies only to start")
-        if args.json and args.action != "health":
-            parser.error("--json applies only to health")
+        if args.json and args.action != "status":
+            parser.error("--json applies only to status")
         if args.no_codex_memory and args.action != "start":
             parser.error("--no-codex-memory applies only to start")
         if args.action == "config":
@@ -1080,7 +1137,7 @@ def main():
             return
         if args.value is not None:
             parser.error("A value applies only to config set")
-        if args.item and args.action not in ("status", "decisions"):
+        if args.item and args.action != "status":
             parser.error("An item applies only to status")
         if args.action == "list":
             if args.thread or args.host or args.session or args.cwd or args.layout or args.dry_run:
@@ -1091,42 +1148,32 @@ def main():
             parser.error("--all applies only to list")
         if not args.thread:
             parser.error(f"{args.action} requires a thread name or ID")
-        if args.action in ("status", "decisions", "health"):
+        if args.action == "status":
             if args.host or args.session or args.cwd or args.layout or args.dry_run:
-                usage = "health THREAD" if args.action == "health" else "status THREAD [ITEM]"
-                parser.error(f"Use {usage} [--project DIR]")
+                parser.error("Use status THREAD [ITEM] [--project DIR] [--json]")
             thread, project = args.thread, args.project
             if not team.THREAD_ID.fullmatch(thread):
                 thread, _, project = resolve_thread(
                     thread, project.expanduser() if project else Path.cwd(), registered=project is None,
                 )
-            if args.action == "health":
-                from workstream_health import health_sections, health_snapshot
-
-                data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
-                record = team.read_window_decisions(Path(data_dir) / "inbox" / "inbox.json", thread, project)
-                snapshot = health_snapshot(record)
-                if args.json:
-                    print(json.dumps(snapshot, ensure_ascii=False, indent=2))
-                else:
-                    title = record.get("thread_name") or record.get("subject") or thread
-                    print(f"Health · {' '.join(title.split())}")
-                    print(f"Read-only snapshot · {snapshot['as_of'][:19].replace('T', ' ')} UTC")
-                    for heading, lines in health_sections(snapshot):
-                        print(f"\n{heading}\n" + "\n".join(lines))
-                return
-            if sys.stdin.isatty() and sys.stdout.isatty():
+            if sys.stdin.isatty() and sys.stdout.isatty() and not args.json:
                 browse_workstreams(thread, project, args.item)
                 return
-            record = team.read_decision_thread(thread, project)
-            entries = decision_rows(team.decision_entries(record))
-            if not args.item:
-                print(render_decision_overview(record, entries, 100))
-                return
-            selected = match_decision_item(entries, args.item)
-            if not selected:
+            data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True).strip())
+            record = team.read_window_decisions(data_dir / "inbox" / "inbox.json", thread, project)
+            clean_record, _ = health_question_records(record)
+            entries = decision_rows(team.decision_entries(clean_record))
+            selected = match_decision_item(entries, args.item) if args.item else None
+            if args.item and not selected:
                 raise ValueError(f"No decision record matches {args.item!r}. Run workstream status THREAD to see the rows.")
-            print_decision_detail(record, entries, selected)
+            if args.json:
+                print(json.dumps(status_json(record, entries, observe(record, inspect_native=True), selected),
+                                 ensure_ascii=False, indent=2))
+            elif selected is not None:
+                print_decision_detail(clean_record, entries, selected)
+            else:
+                columns = shutil.get_terminal_size(fallback=(100, 24)).columns
+                print(render_decision_overview(record, entries, columns))
             return
         if args.action == "pause":
             if args.cwd:
