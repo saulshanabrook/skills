@@ -655,6 +655,7 @@ class ActiveIdleTest(unittest.TestCase):
                 record("topicReply", "12:06", "Topic: msg_topic/T1\nReview plans.", author=agy),
                 record("sources", "12:06", "Sources: msg_ask\nReview plans.", author=agy),
                 record("card", "12:06", "Applies: msg_ask/q-plan\nReviewed the question.", author=agy),
+                record("lateMarker", "12:06", "Review plans.\nApplies: msg_ask", author=agy),
                 record("quote", "12:06", "> Applies: msg_ask\nA quote.", author=agy),
                 record("fence", "12:06", "```text\nApplies: msg_ask\n```", author=agy),
                 record("partial", "12:06", "Applies: msg_askOther", author=agy),
@@ -696,7 +697,9 @@ class ActiveIdleTest(unittest.TestCase):
         self.messages.insert(0, record("health", "11:59", "Asks: agy (Review the plan)", thread_id=THREAD))
         self.messages.append(record("generic", "12:06", "General progress.", author=agy, reply_to=THREAD))
         self.assertEqual([ask["source"] for ask in self.snapshot()["follow_through"]], [THREAD])
-        self.messages.append(record("applied", "12:07", f"Applies: {THREAD}\nReviewed the plan.", author=agy))
+        self.messages.append(
+            record("applied", "12:07", f"Applies: {THREAD}\nReviewed the plan.", author=agy, reply_to=THREAD)
+        )
         self.assertEqual(self.snapshot()["follow_through"], [])
 
     def test_real_claude_idle_requires_no_pending_children_and_complete_native_record(self):

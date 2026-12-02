@@ -203,6 +203,39 @@ def test_quiet_piece_then_exact_addressed_wake_and_idempotent_retries(stream):
     assert len(stream.calls.read_text().splitlines()) == 3
 
 
+def test_piece_pins_canonical_delegation_without_changing_frozen_bytes(stream):
+    stream.append(DRIVER, driver_body())
+    raw = stream.path / "codex.raw"
+    summary = (
+        "Delegation: leaf=Deep model=gpt-6.2-sol effort=high; reason=Check the proposal.\n"
+        "Delegation: leaf=Deep model=gpt-6.2-sol effort=high route-table=2026-11-30; reason=Recheck history.\n"
+        "```text\nDelegation: leaf=Deep model=gpt-6.2-sol effort=high; reason=Example.\n```"
+    )
+    first = result(stream.launch(CODEX, summary=summary))
+    assert result(stream.launch(CODEX, summary=summary)) == first
+    folder = stream.member(CODEX) / "pieces"
+    assert (folder / f"{DRIVER}.raw").read_bytes() == raw.read_bytes()
+    body = list(team.journal_messages(stream.journal, THREAD))[-1][1]["body"]
+    expected = summary.replace("high; reason=Check", f"high route-table={team.TABLE_PIN}; reason=Check", 1)
+    assert body.endswith(expected)
+    assert json.loads((folder / f"{DRIVER}.json").read_text()) == body
+    assert len(stream.calls.read_text().splitlines()) == 1
+
+
+def test_piece_retry_preserves_pending_summary_from_before_pin_stamping(stream):
+    stream.append(DRIVER, driver_body())
+    summary = "Delegation: leaf=Deep model=gpt-6.2-sol effort=high; reason=Check the proposal."
+    folder = stream.member(CODEX) / "pieces"
+    assert result(stream.launch(CODEX, summary=summary, mode="early-exit"), expected=2)["status"] == "unknown"
+    intent = folder / f"{DRIVER}.json"
+    old_body = json.loads(intent.read_text()).replace(f" route-table={team.TABLE_PIN}", "", 1)
+    intent.write_text(json.dumps(old_body))
+
+    assert result(stream.launch(CODEX, summary=summary))["status"] == "waiting"
+    assert list(team.journal_messages(stream.journal, THREAD))[-1][1]["body"] == old_body
+    assert json.loads(intent.read_text()) == old_body
+
+
 def test_piece_recovers_when_transport_exits_before_reading(stream):
     stream.append(DRIVER, driver_body())
     summary = "x" * (1024 * 1024)

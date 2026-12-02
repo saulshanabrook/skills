@@ -687,6 +687,48 @@ class NativeUsageTests(unittest.TestCase):
             },
         }
 
+    def test_codex_child_timing_requires_native_lifecycle_records(self):
+        root = self.codex_log()
+        child = root.with_name(f"rollout-{CHILD}.jsonl")
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+            db.execute("INSERT INTO threads VALUES (?,?)", (CHILD, str(child)))
+            db.execute("INSERT INTO thread_spawn_edges VALUES (?,?)", (ROOT, CHILD))
+        header = {
+            "type": "session_meta",
+            "timestamp": AT,
+            "payload": {"id": CHILD, "source": {"subagent": {"thread_spawn": {"parent_thread_id": ROOT}}}},
+        }
+        context = {
+            "type": "turn_context",
+            "timestamp": AT,
+            "payload": {"thread_id": CHILD, "turn_id": "one", "model": "gpt-6.2-sol", "effort": "high"},
+        }
+        completed = {
+            "type": "event_msg",
+            "timestamp": LATER,
+            "payload": {"type": "task_complete", "thread_id": CHILD, "turn_id": "one"},
+        }
+        foreign_turn = {
+            "type": "event_msg",
+            "timestamp": AT,
+            "payload": {"type": "agent_message", "thread_id": CHILD, "turn_id": "foreign"},
+        }
+        meter = self.counter(NOW.isoformat(), 7, 3)
+        meter["payload"]["thread_id"] = CHILD
+        for rows, expected in (
+            ((context, completed, meter), datetime.fromisoformat(LATER).isoformat()),
+            ((context, foreign_turn, completed, meter), None),
+            ((context, meter), None),
+            ((context, completed | {"payload": completed["payload"] | {"turn_id": "wrong"}}, meter), None),
+            ((context, completed, context | {"timestamp": NOW.isoformat()}), None),
+        ):
+            with self.subTest(rows=[row["type"] for row in rows], expected=expected):
+                self.log(child, header, *rows)
+                node = self.snapshot()["nodes"][1]
+                self.assertEqual(node["started_at"], datetime.fromisoformat(AT).isoformat())
+                self.assertEqual(node.get("completed_at"), expected)
+                self.assertNotIn("completed_at", self.snapshot(until=CUTOFF)["nodes"][1])
+
     def test_disjoint_windows_add_for_all_sources(self):
         start = datetime.fromisoformat(AT)
         mid = datetime.fromisoformat(LATER)

@@ -154,6 +154,29 @@ def addresses(body):
     return sorted(RECIPIENTS.intersection(name.strip().casefold() for name in address[1].split(",")))
 
 
+def dispatch_timing(route, post, native):
+    """Distinguish a below-table dispatch from a later claim about the child."""
+    if route["verdict"] != "below":
+        return route
+    posted = stamp(post.get("created_at"))
+    started = stamp(native.get("started_at"))
+    # The parent notification witnesses completion by its date. It cannot
+    # establish that a post before the notification was a dispatch.
+    returned = stamp(native.get("completed_at") or (native.get("subagent_tokens_source") or {}).get("at"))
+    timing = {
+        name: when.isoformat()
+        for name, when in (("posted_at", posted), ("started_at", started), ("returned_by", returned))
+        if when is not None
+    }
+    result = route | {"timing": timing}
+    if posted is not None and not (started is not None and returned is not None and started > returned):
+        if returned is not None and returned < posted:
+            return result | {"verdict": "label_mismatch", "reason": "below_table_label_posted_after_return"}
+        if started is not None and posted < started:
+            return result
+    return result | {"verdict": "unknown", "reason": "unverified_dispatch_timing"}
+
+
 def delegation_records(messages, owners, nodes):
     """Match explicitly linked children inside the author's registered native tree."""
     children = {}
@@ -196,6 +219,7 @@ def delegation_records(messages, owners, nodes):
             native = candidates[0] if len(candidates) == 1 else None
             if native:
                 matched.add(native["id"])
+            route = classify_route(owner.host if owner else None, leaf, native, table_pin=explicit.get("route-table"))
             links[position] = {
                 "source": post["id"],
                 "owner": root,
@@ -206,9 +230,7 @@ def delegation_records(messages, owners, nodes):
                 "native_id": native["id"] if native else None,
                 "leaf": leaf,
                 "claimed_tokens": claimed,
-                "routing": classify_route(
-                    owner.host if owner else None, leaf, native, table_pin=explicit.get("route-table")
-                ),
+                "routing": dispatch_timing(route, post, native),
             }
     return {
         "records": list(links.values()),

@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from plannotator_workstreams import team
+from plannotator_workstreams.routing_compliance import TABLE_PIN
 
 
 class PostLintTest(unittest.TestCase):
@@ -160,6 +161,13 @@ class PostLintTest(unittest.TestCase):
                 self.assertEqual(len(actual), len(missing))
                 for diagnostic, field in zip(actual, missing, strict=False):
                     self.assertTrue(diagnostic.startswith(warnings[field]), diagnostic)
+
+    def test_invalid_delegation_leaf_names_the_choices_and_where_the_role_belongs(self):
+        diagnostics = team.post_lint("Delegation: leaf=PrivateReviewer tier=pro; reason=Test routing.")
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("Mechanical, Bounded, Deep, Frontier", diagnostics[0])
+        self.assertIn("role in reason=", diagnostics[0])
+        self.assertNotIn("PrivateReviewer", diagnostics[0])
 
     def test_post_lint_bounds_near_limit_patterns(self):
         line_limit = team.POST_LINT_LINE_LIMIT
@@ -1028,6 +1036,40 @@ class SharedThreadTest(unittest.TestCase):
                         "idempotency_key": f"team/{session}/addressed",
                     },
                 )
+
+    def test_post_pins_only_unpinned_canonical_delegations(self):
+        session = self.ids["agy"]
+        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread})
+        fields = "Delegation: leaf=Deep tier=pro child=example"
+        dispatch = f"{fields}; reason=Check the actual CLI."
+        unchanged = (
+            f"{fields} route-table=2026-11-30; reason=Earlier dispatch.\r\n"
+            f"{fields} route-table={TABLE_PIN}; reason=Explicit current pin.\n"
+            f"{fields} route-table=2026-12-31; reason=Future pin.\n"
+            f"> {dispatch}\n"
+            f"```markdown\n{dispatch}\n```\n"
+            f":::question\n{dispatch}\n:::\n"
+            f"Delegation: (child=example leaf=Deep). Earlier format."
+        )
+        for source, stored in (
+            (
+                f"{dispatch}\r\n{unchanged}",
+                f"**agy:** {fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\r\n{unchanged}",
+            ),
+            (
+                f"To: codex\n{dispatch}\n{unchanged}",
+                f"To: codex\n**agy:**\n{fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\n{unchanged}",
+            ),
+            (f"**claude:**\n{dispatch}", f"**agy:** **claude:**\n{dispatch}"),
+        ):
+            with (
+                self.subTest(source=source),
+                patch.object(sys, "stdin", io.StringIO(source)),
+                patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.cli("post", "--host", "agy", "--session", session, "--key", "dispatch")
+                self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], stored)
 
     def test_post_to_person_from_file_suppresses_only_confirmed_receipt(self):
         self.post("msg_prior")

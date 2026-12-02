@@ -149,7 +149,56 @@ class WorkstreamAuditTest(unittest.TestCase):
         self.assertFalse(pending["explicit_child"])
         self.assertIsNone(pending["native_id"])
         self.assertEqual(pending["routing"]["verdict"], "unknown")
+        self.assertEqual(pending["routing"]["reason"], "unverified_table_pin")
         self.assertNotIn("RAW_REASON", json.dumps(result))
+
+    def test_below_table_route_requires_witnessed_dispatch_timing(self):
+        self.thread["messages"][2]["body"] = (
+            f"Delegation: child={CHILD} leaf=Frontier model=gpt-6.2-sol effort=high "
+            "route-table=2026-12-02; reason=Check the diff."
+        )
+        before, same, after = (f"2026-12-01T0{h}:00:00+00:00" for h in (2, 3, 4))
+        for timing, verdict, reason in (
+            ({"started_at": after}, "below", "other_leaf_primary"),
+            (
+                {"started_at": before, "completed_at": before},
+                "label_mismatch",
+                "below_table_label_posted_after_return",
+            ),
+            ({"started_at": before, "completed_at": after}, "unknown", "unverified_dispatch_timing"),
+            ({"started_at": same}, "unknown", "unverified_dispatch_timing"),
+            ({"completed_at": same}, "unknown", "unverified_dispatch_timing"),
+            ({"started_at": after, "completed_at": before}, "unknown", "unverified_dispatch_timing"),
+            ({"meter_bounds": {"from": before, "through": before}}, "unknown", "unverified_dispatch_timing"),
+            ({}, "unknown", "unverified_dispatch_timing"),
+        ):
+            observed = self.usage | {"nodes": [node(ROOT), node(CHILD, child=True) | timing]}
+            with self.subTest(timing=timing), patch.object(audit, "usage_snapshot", return_value=observed):
+                result = audit.report(self.thread, as_of=OBSERVED)
+                route = result["delegation"]["records"][0]["routing"]
+                self.assertEqual((route["verdict"], route["reason"]), (verdict, reason))
+                self.assertEqual(route["timing"]["posted_at"], same)
+
+    def test_claude_parent_notification_is_an_upper_bound_for_return(self):
+        claude_child = "a012345678"
+        self.thread["messages"][2]["body"] = (
+            f"Delegation: child={claude_child} leaf=Frontier model=opus effort=high "
+            "route-table=2026-12-02; reason=Check the diff."
+        )
+        self.thread["messages"][2]["author"]["host"] = "claude"
+        for hour, verdict in ((2, "label_mismatch"), (3, "unknown"), (4, "unknown")):
+            returned = f"2026-12-01T0{hour}:30:00+00:00"
+            child = node(claude_child, child=True, host="claude") | {
+                "settings": {"model": "claude-opus-5-5", "effort": "high"},
+                "subagent_tokens_source": {"node_id": f"claude:{ROOT}", "line": 12, "at": returned},
+            }
+            observed = self.usage | {"nodes": [node(ROOT, host="claude"), child]}
+            with self.subTest(hour=hour), patch.object(audit, "usage_snapshot", return_value=observed):
+                result = audit.report(self.thread, as_of=OBSERVED)
+                route = result["delegation"]["records"][0]["routing"]
+                self.assertEqual(route["verdict"], verdict)
+                self.assertEqual(route["timing"]["returned_by"], returned)
+                self.assertNotIn("line", route["timing"])
 
     def test_delegation_prefers_latest_canonical_record_inside_each_report_window(self):
         def dispatch(tokens, child=CHILD):

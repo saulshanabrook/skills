@@ -32,7 +32,7 @@ from .legacy_compat import (
     LEGACY_NATIVE_HOSTS,
     legacy_capture_fields,
 )
-from .routing_compliance import parse_delegation
+from .routing_compliance import LEAVES, TABLE_PIN, parse_delegation
 
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
@@ -306,7 +306,10 @@ NATIVE_CARD_START = re.compile(rf" {{0,3}}:::[ \t]*(?:question|{'|'.join(sorted(
 DELEGATION_DIAGNOSTICS = {
     "format": "Use Delegation: leaf=<leaf> model=<model> or tier=<tier>, followed by ; reason=<reason>.",
     "structured fields": "Use one set of valid key=value fields in each Delegation record.",
-    "leaf": "Name the routing leaf with leaf= in the Delegation record.",
+    "leaf": (
+        f"Name the routing leaf with leaf= using one of {', '.join(leaf.title() for leaf in LEAVES)}. "
+        "Put the child's role in reason=."
+    ),
     "settings": "Give a usable model= or Antigravity tier= in the Delegation record.",
     "reason": "End the Delegation record with ; reason= followed by the routing reason.",
 }
@@ -486,12 +489,28 @@ def unfenced_lines(body, *, skip_cards=False):
             elif delimiter.startswith(fence) and not rest.strip():
                 fence = None
             yield None
-        elif fence is None:
-            if skip_cards and (card or NATIVE_CARD_START.match(line)):
-                card = line.strip() != ":::"
-                yield None
-            else:
-                yield line
+        elif fence is not None:
+            yield None
+        elif skip_cards and (card or NATIVE_CARD_START.match(line)):
+            card = line.strip() != ":::"
+            yield None
+        else:
+            yield line
+
+
+def stamp_delegation_pins(body):
+    """Persist the policy revision in canonical post records that omit it."""
+    if HOST_LABEL.match(body.lstrip("\r\n")):
+        return body
+    lines = []
+    for original, visible in zip(body.splitlines(keepends=True), unfenced_lines(body, skip_cards=True), strict=True):
+        record = parse_delegation(visible) if visible else None
+        if record and record.canonical and "route-table" not in record.fields:
+            prefix, separator, rationale = original.partition(";")
+            fields = prefix.rstrip()
+            original = f"{fields} route-table={TABLE_PIN}{prefix[len(fields) :]}{separator}{rationale}"
+        lines.append(original)
+    return "".join(lines)
 
 
 def record_metadata(body):
@@ -1901,7 +1920,7 @@ def main():
             body = own_label.sub("", body, count=1)
         if not a.key or (not body.strip() and not ADDRESS_LINE.fullmatch(source)):
             raise ValueError("Provide a message on stdin or --body-file and a stable --key")
-        body = prefix + body
+        body = prefix + stamp_delegation_pins(body)
         # Keep the send path available even if lint or stderr fails.
         with contextlib.suppress(Exception):
             stderr = sys.stderr

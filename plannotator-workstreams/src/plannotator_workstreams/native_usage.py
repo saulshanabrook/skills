@@ -128,7 +128,7 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
         observed_efforts.add(effort if effort in EFFORTS else None)
 
     baseline = end = birth_baseline = None
-    header_at = terminal_at = latest_event = None
+    header_at = terminal_at = completed_at = latest_event = None
     active_turn = root_turn = None
     terminal_history_valid = True
     previous_samples = {}
@@ -159,6 +159,7 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
             except ValueError, RecursionError:
                 bad = True
                 compaction_history_valid = False
+                terminal_history_valid = False
                 continue
             kind = r.get("type")
             when = stamp(r.get("timestamp") or r.get("created_at"))
@@ -338,9 +339,9 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                 if selected:
                     observe_settings(r.get("model"))
             else:
-                # A terminal child can contribute an observed zero in a later window.
-                # Any later row, including a counter, ends that proof of inactivity.
-                if parent and after is not None:
+                # Any later row ends the zero-usage proof. A metering row
+                # alone does not reopen the completed native turn.
+                if parent:
                     terminal_at = None
                     if when is not None:
                         if latest_event is not None and when < latest_event:
@@ -348,6 +349,8 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                         latest_event = when
                     event = p.get("type") if kind == "event_msg" else None
                     turn = p.get("turn_id")
+                    if kind != "token_usage_record" and event != "token_count":
+                        completed_at = None
                     if kind == "turn_context" or event == "task_started":
                         active_turn, root_turn = turn, p.get("root_turn_id")
                         if not isinstance(turn, str) or not turn:
@@ -360,6 +363,8 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
                             and (root_turn is None or p.get("root_turn_id", root_turn) == root_turn)
                         ):
                             terminal_at = when
+                            if event == "task_complete":
+                                completed_at = when
                         active_turn = root_turn = None
                     elif turn is not None and active_turn not in (None, turn):
                         terminal_history_valid = False
@@ -454,6 +459,11 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
         return None
     if host == "codex" and not header_verified:
         raise ValueError()
+    if host == "codex" and parent:
+        if header_at is not None:
+            node["started_at"] = header_at.isoformat()
+        if completed_at is not None and terminal_history_valid:
+            node["completed_at"] = completed_at.isoformat()
     node["reasons"].extend(sorted(meter_reasons))
     for field, values in (("model", observed_models), ("effort", observed_efforts)):
         if len(values) == 1 and None not in values:

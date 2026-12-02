@@ -197,13 +197,19 @@ def post_piece(args, member: Path, owner: Owner, summary: str):
         if owner not in contributors:
             raise ValueError("This native session is outside the Driver's contributor roster")
 
-        body = (
+        heading = (
             f"**{owner.host}:** Topic: {args.topic}\nPiece: {args.round}\n"
-            f"Frozen return: `{saved}` (SHA-256 {digest})\n\n{summary}"
+            f"Frozen return: `{saved}` (SHA-256 {digest})\n\n"
         )
+        body = heading + team.stamp_delegation_pins(summary)
         intent = folder / f"{args.round}.json"
-        if intent.exists() and json.loads(intent.read_text()) != body:
-            raise ValueError("This round already has a different summary for this session")
+        if intent.exists():
+            stored = json.loads(intent.read_text())
+            # Pending pieces created before automatic pinning must retry the same bytes.
+            if stored == heading + summary:
+                body = stored
+            elif stored != body:
+                raise ValueError("This round already has a different summary for this session")
 
         def read_back(uncertain=None):
             try:
