@@ -7,6 +7,7 @@ import sqlite3
 from collections import Counter, deque
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from . import team
@@ -39,7 +40,11 @@ CLAUDE_USAGE_TRAILER = re.compile(
 )
 
 
-def new_node(host, session, root, parent):
+type NativeReadEvidence = tuple[set[str | int], set[str | None], set[str | None]]
+type ClaudeCompletion = tuple[int | None, dict[str, str | int]] | tuple[None, None]
+
+
+def new_node(host: str, session: str, root: str, parent: str | None) -> dict[str, Any]:
     node_id = f"{host}:{session}"
     if host == "claude" and parent:
         node_id = f"{root}:{session}"
@@ -74,7 +79,9 @@ def new_node(host, session, root, parent):
     }
 
 
-def observe_claude_request(models, efforts, model, effort):
+def observe_claude_request(
+    models: set[str | None], efforts: set[str | None], model: object, effort: str | None
+) -> None:
     """Collect distinct explicit requests, preserving invalid values as ambiguity."""
     if model is not None:
         models.add(
@@ -84,7 +91,7 @@ def observe_claude_request(models, efforts, model, effort):
         efforts.add(effort if effort in EFFORTS else None)
 
 
-def claude_completion(record):
+def claude_completion(record: dict[str, Any]) -> tuple[str, int | None] | None:
     """Recognize the harness's delivered root notification and numeric trailer."""
     origin = record.get("origin")
     message = record.get("message")
@@ -110,7 +117,16 @@ def claude_completion(record):
     return task[1], int(trailer[1]) if re.search(r"<status>completed</status>", head) else None
 
 
-def read_node(node, path, root_session, cutoff, after, historical, *, completions=None):
+def read_node(
+    node: dict[str, Any],
+    path: Path,
+    root_session: str,
+    cutoff: datetime,
+    after: datetime | None,
+    historical: bool,
+    *,
+    completions: dict[str, ClaudeCompletion] | None = None,
+) -> NativeReadEvidence | None:
     """Stream one file. Preserve only request keys, counters, and allowlisted metadata."""
     host, sid, parent = node["host"], node["session"], node["parent_id"]
     seen_at_cutoff = False
@@ -123,7 +139,7 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
     observed_models, observed_efforts = set(), set()
     requested_models, requested_efforts = set(), set()
 
-    def observe_settings(model, effort=None):
+    def observe_settings(model: object, effort: str | None = None) -> None:
         observed_models.add(model if isinstance(model, str) and MODELS[host].fullmatch(model) else None)
         observed_efforts.add(effort if effort in EFFORTS else None)
 
@@ -512,7 +528,8 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
             and terminal_at is not None
             and terminal_at <= after
             and baseline is not None
-            and baseline[0] <= terminal_at
+            # A baseline is only recorded for a dated row in this historical window.
+            and baseline[0] <= terminal_at  # ty: ignore[unsupported-operator]
         ):
             inactive_fields = baseline[1].keys()
         elif (
@@ -536,7 +553,8 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
     if claude_error_ids:
         errors["tool_result_error"] = len(claude_error_ids)
     if first is not None:
-        node["observed_span_seconds"] = (last - first).total_seconds()
+        # Both endpoints are set together for dated rows.
+        node["observed_span_seconds"] = (last - first).total_seconds()  # ty: ignore[unsupported-operator]
         node["source_lines"] = [first_line, last_line]
     # Presence of an explicit error marker is evidence. Its absence is not a
     # general zero-error assertion across provider schemas and rotated logs.
@@ -563,14 +581,23 @@ def read_node(node, path, root_session, cutoff, after, historical, *, completion
     return samples.keys() | previous_samples.keys(), requested_models, requested_efforts
 
 
-def project_root(host, sid, log, cutoff, after, historical, claude_requests, inbox_witness):
+def project_root(
+    host: str,
+    sid: str,
+    log: Path,
+    cutoff: datetime,
+    after: datetime | None,
+    historical: bool,
+    claude_requests: dict[str | int, dict[str, Any]],
+    inbox_witness: bool,
+) -> tuple[list[dict[str, Any]], set[str]]:
     rid = f"{host}:{sid}"
     root = new_node(host, sid, rid, None)
     nodes = [root]
     reasons = set()
     completions = {}
 
-    def observe(node, path):
+    def observe(node: dict[str, Any], path: Path) -> NativeReadEvidence | None:
         try:
             return read_node(
                 node,
@@ -586,14 +613,15 @@ def project_root(host, sid, log, cutoff, after, historical, claude_requests, inb
             node["reasons"].append("unreadable_native_log")
             return None
 
-    def accept(node, evidence):
+    def accept(node: dict[str, Any], evidence: NativeReadEvidence | None) -> None:
         if host != "claude" or evidence is None:
             return
         keys, models, efforts = evidence
         versions = models - CLAUDE_ALIASES - {None}
         if len(versions) == 1:
             version = next(iter(versions))
-            if (match := MODELS["claude"].fullmatch(version)) and models == {match[1], version}:
+            # Set subtraction above removes None along with the aliases.
+            if (match := MODELS["claude"].fullmatch(version)) and models == {match[1], version}:  # ty: ignore[no-matching-overload]
                 models = versions
         for field, values in (("model", models), ("effort", efforts)):
             if len(values) == 1:
@@ -651,7 +679,8 @@ def project_root(host, sid, log, cutoff, after, historical, claude_requests, inb
                     accept(node, evidence)
                     if evidence is not None and child in completions:
                         count, source = completions[child]
-                        if count is not None and (after is None or stamp(source["at"]) > after):
+                        # Counted completions carry a source with an ISO timestamp from stamp().
+                        if count is not None and (after is None or stamp(source["at"]) > after):  # ty: ignore[unsupported-operator]
                             node.update(subagent_tokens=count, subagent_tokens_source=source)
                     nodes.append(node)
         else:
@@ -720,7 +749,9 @@ def project_root(host, sid, log, cutoff, after, historical, claude_requests, inb
     return nodes, reasons
 
 
-def usage_snapshot(thread, *, as_of, after=None, until=None):
+def usage_snapshot(
+    thread: dict[str, Any], *, as_of: datetime, after: datetime | None = None, until: datetime | None = None
+) -> dict[str, Any]:
     """Observe native usage through the cutoff, or within (after, cutoff]."""
     if not isinstance(as_of, datetime):
         raise ValueError("as_of must be a timezone-aware datetime")
@@ -864,7 +895,7 @@ def usage_snapshot(thread, *, as_of, after=None, until=None):
     }
 
 
-def select_child_usage(usage, child):
+def select_child_usage(usage: dict[str, Any], child: str) -> dict[str, Any]:
     """Return one native child and the bounds used to observe it."""
     claude_id = CLAUDE_AGENT.fullmatch(child)
     try:

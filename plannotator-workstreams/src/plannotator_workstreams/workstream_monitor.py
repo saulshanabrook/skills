@@ -3,14 +3,16 @@
 import json
 import sys
 from itertools import count
+from pathlib import Path
 from time import sleep
+from typing import Any
 
 from . import team
 from .workstream_audit import observe
 from .workstream_projection import validate_message
 
 
-def idle_advisory(thread_id, observation):
+def idle_advisory(thread_id: str, observation: dict[str, Any]) -> dict[str, Any] | None:
     if observation["state"] != "active" or observation["idle"] != "all_idle":
         return None
     hosts = []
@@ -34,7 +36,7 @@ def idle_advisory(thread_id, observation):
     }
 
 
-def monitor(inbox_file, thread_id, project, *, interval, samples):
+def monitor(inbox_file: Path, thread_id: str, project: Path | None, *, interval: float, samples: int | None) -> None:
     reported = last_error = None
     for sample in count(1):
         try:

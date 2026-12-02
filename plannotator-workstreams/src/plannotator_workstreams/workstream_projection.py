@@ -239,7 +239,8 @@ def project(
             questions.extend((card, topic.key) for card in topic.questions)
             batches = {}
             for card in topic.pending_questions:
-                if reply := question_reply_id(card.question):
+                # Only native question entries enter pending_questions.
+                if reply := question_reply_id(card.question):  # ty: ignore[invalid-argument-type]
                     card_id = f"{card.message_id}/{card.question_key}"
                     batches.setdefault(reply, {})[card_id] = AnswerCard(
                         card_id, card.title, message_owner(by_id[card.message_id], registered)
@@ -271,7 +272,8 @@ def project(
     order = {mid: index for index, mid in enumerate(by_id)}
     topic_ordinals = {entry.topic.key: entry.ordinal for entry in entries if entry.topic}
     for card, topic_key in sorted(questions, key=lambda pair: order[pair[0].message_id]):
-        state = card.question["state"]
+        # The question lists are populated only by question_entry.
+        state = card.question["state"]  # ty: ignore[not-subscriptable]
         if state not in ("open", "picked"):
             continue
         card_id = f"{card.message_id}/{card.question_key}"

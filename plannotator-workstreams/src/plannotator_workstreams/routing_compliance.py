@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from typing import TypedDict
 
 # Snapshots of references/model-routing.md. A route-table pin names one revision of the
 # normative rows and fallbacks, so a dispatch that cites an older pin keeps its original
@@ -71,6 +72,12 @@ class Delegation:
     missing: tuple[str, ...] = ()
 
 
+class RouteClassification(TypedDict):
+    verdict: str
+    reason: str
+    table_pin: str | None
+
+
 def parse_delegation(line: str) -> Delegation | None:
     """Read one top-level dispatch line, preserving allowlisted historical fields."""
     match = DISPATCH_LINE.fullmatch(line)
@@ -122,7 +129,7 @@ def parse_delegation(line: str) -> Delegation | None:
     if not fields and not explicit_reason:
         missing = ["format"]
 
-    historical = {}
+    historical: dict[str, set[str]] = {}
     for field in LEGACY_DISPATCH_FIELD.finditer(value):
         historical.setdefault(field["key"].casefold(), set()).add(field["value"])
     # A duplicate spelling is harmless historically; conflicting values supply no evidence.
@@ -130,12 +137,12 @@ def parse_delegation(line: str) -> Delegation | None:
     return Delegation(bool(skipped), fields, False, tuple(missing))
 
 
-def classify_route(host, leaf, node, *, table_pin=None):
+def classify_route(host: object, leaf: object, node: object, *, table_pin: str | None = None) -> RouteClassification:
     """Return advisory metadata only. The caller supplies the stable dispatch/child join."""
     policy = POLICIES.get(table_pin) if isinstance(table_pin, str) else None
     pin = table_pin if policy else None
 
-    def result(verdict, reason):
+    def result(verdict: str, reason: str) -> RouteClassification:
         return {"verdict": verdict, "reason": reason, "table_pin": pin}
 
     if policy is None:

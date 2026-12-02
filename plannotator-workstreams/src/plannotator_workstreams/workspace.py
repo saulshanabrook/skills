@@ -1,5 +1,7 @@
 """List Plannotator workstreams, review decisions, monitor health, or manage agent panes."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -9,12 +11,14 @@ import shutil
 import subprocess
 import sys
 from base64 import b64encode
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import suppress
 from copy import copy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from textwrap import shorten
+from typing import TYPE_CHECKING, Any, Literal, overload
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from rich.cells import cell_len
@@ -36,6 +40,17 @@ from .workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, 
 from .workstream_projection import project as project_status
 from .workstream_queue import registrations as queue_registrations
 from .workstream_quota import show_quota
+
+if TYPE_CHECKING:
+    from textual.content import Content
+
+    from .decision_browser import DecisionDetail, DecisionSnapshot, DiscussionSection, SnapshotLoader, WorkstreamListRow
+    from .handoffs import Owner
+    from .workstream_projection import Lane, LaneRow, Projection
+
+
+type LaunchRegistration = dict[str, Any]
+type PlannedPane = tuple[str, Path, list[str], str, str | None, LaunchRegistration | None]
 
 ITERM = """
 on run launchArgs
@@ -65,7 +80,7 @@ end run
 """
 
 
-def host_options(entries):
+def host_options(entries: Iterable[str]) -> dict[str, str]:
     result = {}
     for entry in entries:
         host, sep, value = entry.partition("=")
@@ -75,7 +90,7 @@ def host_options(entries):
     return result
 
 
-def primary_git_worktree(directory):
+def primary_git_worktree(directory: str | os.PathLike[str]) -> Path | None:
     try:
         output = subprocess.check_output(
             ["git", "-C", str(directory), "worktree", "list", "--porcelain", "-z"],
@@ -90,12 +105,42 @@ def primary_git_worktree(directory):
     return None
 
 
-def inbox_thread_name_key(name):
+def inbox_thread_name_key(name: str) -> str:
     # Plannotator ignores case and normalizes spacing when routing a named send.
     return " ".join(name.split()).casefold()
 
 
-def resolve_thread(thread, project_path, *, registered=False, use_primary_worktree=False, allow_create=False):
+if TYPE_CHECKING:
+
+    @overload
+    def resolve_thread(
+        thread: str,
+        project_path: Path,
+        *,
+        registered: bool = False,
+        use_primary_worktree: bool = False,
+        allow_create: Literal[False] = False,
+    ) -> tuple[str, str, Path]: ...
+
+    @overload
+    def resolve_thread(
+        thread: str,
+        project_path: Path,
+        *,
+        registered: bool = False,
+        use_primary_worktree: bool = False,
+        allow_create: bool,
+    ) -> tuple[str | None, str, Path]: ...
+
+
+def resolve_thread(
+    thread: str,
+    project_path: Path,
+    *,
+    registered: bool = False,
+    use_primary_worktree: bool = False,
+    allow_create: bool = False,
+) -> tuple[str | None, str, Path]:
     exact_id = team.THREAD_ID.fullmatch(thread) is not None
     if registered:
         matches = [
@@ -162,7 +207,7 @@ def resolve_thread(thread, project_path, *, registered=False, use_primary_worktr
     return thread, title, project_path
 
 
-def send_launcher_message(payload):
+def send_launcher_message(payload: dict[str, str | None]) -> dict[str, Any]:
     # Preserve the active Inbox installation without inheriting the caller's agent identity.
     env = {
         key: os.environ[key]
@@ -193,7 +238,7 @@ def send_launcher_message(payload):
         raise ValueError("Inbox returned an invalid response. Check the Inbox before retrying.") from exc
 
 
-def create_thread(title, project):
+def create_thread(title: str, project: Path) -> tuple[str, Path]:
     key = uuid5(NAMESPACE_URL, json.dumps(["plannotator-workstreams", str(project.resolve()), title]))
     response = send_launcher_message(
         {
@@ -224,7 +269,9 @@ def create_thread(title, project):
     return thread, root
 
 
-def selected_members(args, project_path):
+def selected_members(
+    args: argparse.Namespace, project_path: Path
+) -> tuple[str | None, str, dict[str, tuple[str | None, LaunchRegistration | None]], Path]:
     sessions = {host: str(UUID(value)) for host, value in host_options(args.session).items()}
     name = args.thread.strip() if args.action == "start" else args.thread
     if not name:
@@ -283,7 +330,7 @@ ORCHESTRATION_PROMPT = (
 )
 
 
-def orchestration_setting(path):
+def orchestration_setting(path: Path) -> Literal["allow", "ask"] | None:
     try:
         value = json.loads(path.read_text())
     except FileNotFoundError:
@@ -293,7 +340,7 @@ def orchestration_setting(path):
     return value
 
 
-def launch_plan(args, *, launch=False):
+def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple[str, str]]:
     local_directory = Path.cwd()
     shell_pwd = Path(os.environ.get("PWD") or local_directory)
     if shell_pwd.is_absolute() and shell_pwd.resolve() == local_directory:
@@ -430,7 +477,10 @@ def launch_plan(args, *, launch=False):
                 f"{HELLO!r} before triaging work. "
                 f"The Inbox thread name is {title}. Use that name for this session if supported."
             )
-        elif not (team.roster_dir(thread) / host / sid / "enabled").exists():
+        # A selected registration comes from the roster for this thread and session.
+        elif not (
+            team.roster_dir(thread) / host / sid / "enabled"  # ty: ignore[invalid-argument-type, unsupported-operator]
+        ).exists():
             project_arg = shlex.quote(str(project_path))
             prompt = (
                 f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
@@ -447,11 +497,20 @@ def launch_plan(args, *, launch=False):
             command.append(prompt)
         panes.append((name, f"cd -- {shlex.quote(str(directory))} && {shlex.join(command)}"))
     if launch and panes and not args.dry_run:
+        if TYPE_CHECKING:
+            # A nonempty pane list comes from the plan that resolved or created this thread.
+            assert thread is not None
         launch_panes(args, thread, project_path, panes, planned)
     return panes
 
 
-def launch_panes(args, thread, project, panes, planned):
+def launch_panes(
+    args: argparse.Namespace,
+    thread: str,
+    project: Path,
+    panes: Iterable[tuple[str, str]],
+    planned: Iterable[PlannedPane],
+) -> None:
     # OSC 1 supplies the pane name as literal text. Profiles decide how to display it.
     # Pass the script through iTerm's command parser without a second round of quoting.
     bootstrap = 'eval "$(printf %s "$1" | /usr/bin/base64 -D)"'
@@ -501,7 +560,9 @@ def launch_panes(args, thread, project, panes, planned):
         raise
 
 
-def registered_workstreams(project=None, *, include_resolved=True):
+def registered_workstreams(
+    project: Path | None = None, *, include_resolved: bool = True
+) -> list[tuple[str, str, str, str, datetime | None]]:
     project = project.expanduser().resolve() if project else None
     histories = {}
     updates = {}
@@ -543,7 +604,7 @@ def registered_workstreams(project=None, *, include_resolved=True):
     return rows
 
 
-def workstream_list_rows(project=None, *, include_resolved=False):
+def workstream_list_rows(project: Path | None = None, *, include_resolved: bool = False) -> list[WorkstreamListRow]:
     rows = sorted(registered_workstreams(project, include_resolved=include_resolved), key=lambda row: row[:4])
     oldest = datetime.min.replace(tzinfo=UTC)
     rows.sort(key=lambda row: row[4] or oldest, reverse=True)
@@ -553,7 +614,7 @@ def workstream_list_rows(project=None, *, include_resolved=False):
     ]
 
 
-def list_workstreams(project, *, include_resolved=False):
+def list_workstreams(project: Path | None, *, include_resolved: bool = False) -> None:
     display_rows = workstream_list_rows(project, include_resolved=include_resolved)
     if not display_rows:
         print("No registered workstreams." if project is None else f"No registered workstreams in {project}.")
@@ -582,7 +643,7 @@ def list_workstreams(project, *, include_resolved=False):
 STATUS_COLUMNS = (("Decision", 10), ("Impl", 17))
 
 
-def decision_index_status(entry):
+def decision_index_status(entry: team.DecisionEntry) -> str:
     if entry.stage == "Decided" and entry.agreement:
         return entry.agreement.status
     if entry.stage == "Shipped" and entry.deliveries:
@@ -602,7 +663,7 @@ def decision_index_status(entry):
     return entry.stage
 
 
-def status_cells(entry):
+def status_cells(entry: team.DecisionEntry) -> tuple[tuple[str, str], tuple[str, str]]:
     decision = entry.agreement.status if entry.agreement else "—"
     if entry.stage in ("Captured", "Exploring", "Waiting", "Reopened", "Closed", "Superseded", "Withdrawn"):
         decision = entry.stage
@@ -621,13 +682,13 @@ def status_cells(entry):
     return (decision, model.STAGE_STYLES.get(decision, "dim")), implementation
 
 
-def index_summary(markdown):
+def index_summary(markdown: str) -> str:
     text = re.sub(r"\[([^]\n]+)\]\([^()\n]+\)", r"\1", markdown)
     text = text.replace("`", "").replace("**", "").replace("__", "")
     return " ".join("".join(ch for ch in text if ch.isprintable() or ch.isspace()).split())
 
 
-def decision_rows(entries):
+def decision_rows(entries: team.DecisionEntries) -> team.DecisionEntries:
     # Stable tie-breaker: later captures first when two updates share a timestamp.
     rows = copy(entries)
     rows.reverse()
@@ -637,7 +698,7 @@ def decision_rows(entries):
     return rows
 
 
-def status_aim(aim):
+def status_aim(aim: team.Aim | None) -> str:
     if aim is None:
         return ""
     text = f"Aim · {index_summary(aim.text)}"
@@ -664,12 +725,32 @@ LANE_STYLES = {
 }
 
 
-def lane_heading(name, lane):
+def lane_heading(name: str, lane: Lane) -> str:
     return f"{LANE_LABELS[name]} {'?' if lane.count is None else lane.count}"
 
 
-def status_header(projection, observation, *, styled=False):
-    def line(*fields):
+if TYPE_CHECKING:
+
+    @overload
+    def status_header(
+        projection: Projection, observation: dict[str, Any], *, styled: Literal[False] = False
+    ) -> tuple[str, ...]: ...
+
+    @overload
+    def status_header(
+        projection: Projection, observation: dict[str, Any], *, styled: Literal[True]
+    ) -> tuple[Content, ...]: ...
+
+    @overload
+    def status_header(
+        projection: Projection, observation: dict[str, Any], *, styled: bool
+    ) -> tuple[str | Content, ...]: ...
+
+
+def status_header(
+    projection: Projection, observation: dict[str, Any], *, styled: bool = False
+) -> tuple[str | Content, ...]:
+    def line(*fields: str | tuple[str, str]) -> str | Content:
         if styled:
             from textual.content import Content
 
@@ -709,7 +790,11 @@ def status_header(projection, observation, *, styled=False):
             state.append(f"{paused} paused" if count > 1 else "paused" if compact else "delivery paused")
         if count == 1 and presence == "unknown" and not compact:
             presence += f" ({sessions[0]['state_reason']})"
-        latest = max((stamp(post["at"]) for row in sessions if (post := row["last_post"])), default=None)
+        # observe stores only valid UTC timestamps for matched posts.
+        latest = max(
+            (stamp(post["at"]) for row in sessions if (post := row["last_post"])),  # ty: ignore[invalid-argument-type]
+            default=None,
+        )
         quiet = "no post" if compact else "no matched Inbox post"
         if latest:
             elapsed = age(max(0, int((now - latest).total_seconds())))
@@ -740,7 +825,12 @@ def status_header(projection, observation, *, styled=False):
     return tuple(lines)
 
 
-def status_appends(record, data_dir):
+def status_appends(
+    record: dict[str, Any], data_dir: str | Path | None
+) -> (
+    tuple[list[team.InboxMessage], int, list[team.InboxMessage], dict[str, Owner]]
+    | tuple[list[team.InboxMessage], None, None, None]
+):
     """Use the cursor-bounded journal for capture history when it matches the window."""
     messages = record["messages"]
     cursor = record.get("_inbox_cursor")
@@ -771,23 +861,39 @@ def status_appends(record, data_dir):
     return messages, None, None, None
 
 
-def status_projection(record, data_dir, registered):
+def status_projection(
+    record: dict[str, Any], data_dir: str | Path | None, registered: Mapping[str, Owner]
+) -> tuple[Projection, int | None]:
     messages, cursor, raw, queue_owners = status_appends(record, data_dir)
     through = AppendBoundary(len(messages), messages[-1]["id"] if messages else None)
     cards = CardSnapshot(through, {post["id"]: post["questions"] for post in record["messages"] if "questions" in post})
+    # status_appends returns a verified cursor and its queue evidence together.
     return project_status(
         messages,
         cards,
         through.count,
         owners=OwnerSnapshot(through, registered),
-        queue_snapshot=QueueSnapshot(through, raw, queue_owners) if cursor is not None else None,
+        queue_snapshot=(
+            QueueSnapshot(through, raw, queue_owners)  # ty: ignore[invalid-argument-type]
+            if cursor is not None
+            else None
+        ),
         queue_verified=cursor is not None,
     ), cursor
 
 
-def status_json(thread, projection, entries, observation, selected=None, *, journal_cursor=None, view=None):
+def status_json(
+    thread: dict[str, Any],
+    projection: Projection,
+    entries: team.DecisionEntries,
+    observation: dict[str, Any],
+    selected: Collection[team.DecisionEntry] | None = None,
+    *,
+    journal_cursor: int | None = None,
+    view: str | None = None,
+) -> dict[str, Any]:
     lanes = projection.lanes
-    payload = {
+    payload: dict[str, Any] = {
         "version": 2,
         "thread_id": thread["thread_id"],
         "as_of": observation["as_of"],
@@ -829,7 +935,7 @@ def status_json(thread, projection, entries, observation, selected=None, *, jour
     }
 
 
-def render_status_view(lane):
+def render_status_view(lane: Lane) -> None:
     for row in lane.rows:
         fields = [row.state, index_summary(row.title)]
         if row.because != row.title:
@@ -857,7 +963,13 @@ def render_status_view(lane):
         print(row.id + "\t" + " · ".join(fields))
 
 
-def render_decision_overview(thread, projection, entries, columns, observation):
+def render_decision_overview(
+    thread: dict[str, Any],
+    projection: Projection,
+    entries: team.DecisionEntries,
+    columns: int,
+    observation: dict[str, Any],
+) -> str:
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
     aim = status_aim(entries.aim)
@@ -890,7 +1002,7 @@ def render_decision_overview(thread, projection, entries, columns, observation):
     return output.get().rstrip()
 
 
-def decision_discussion(thread, entry):
+def decision_discussion(thread: dict[str, Any], entry: team.DecisionEntry) -> list[team.InboxMessage]:
     if entry.topic:
         linked = {entry.message_id, *entry.topic.sources, *entry.related}
         linked.update(MESSAGE_REFERENCE.findall(entry.details))
@@ -950,7 +1062,13 @@ RATIONALE_START = re.compile(
 )
 
 
-def reading_markdown(body, *, linked_ids=(), quoted=False, decision_fields=False):
+def reading_markdown(
+    body: str,
+    *,
+    linked_ids: set[str] | frozenset[str] | tuple[()] = (),
+    quoted: bool = False,
+    decision_fields: bool = False,
+) -> str:
     """Clean prose only where a source remains addressable, preserving code."""
     lines = []
     fence = None
@@ -988,7 +1106,7 @@ def reading_markdown(body, *, linked_ids=(), quoted=False, decision_fields=False
     return "".join(lines)
 
 
-def discussion_markdown(source, *, human):
+def discussion_markdown(source: team.InboxMessage, *, human: bool) -> str:
     body = source["body"]
     if human:
         if source["author"]["kind"] == "agent":
@@ -1011,10 +1129,13 @@ def discussion_markdown(source, *, human):
     return reading_markdown(body, quoted=True)
 
 
-def question_sections(entry, *, agent_authored):
+def question_sections(entry: team.DecisionEntry, *, agent_authored: bool) -> list[str]:
     """Render a native question card's context, choices, and recommendation."""
     sections = []
     question = entry.question
+    if TYPE_CHECKING:
+        # The callers pass entries from the lists populated by question_entry.
+        assert question is not None
     context = question.get("context") or ""
     if context:
         if agent_authored:
@@ -1042,7 +1163,9 @@ def question_sections(entry, *, agent_authored):
     return sections
 
 
-def decision_detail_sections(thread, entries, selected, *, human):
+def decision_detail_sections(
+    thread: dict[str, Any], entries: team.DecisionEntries, selected: Iterable[team.DecisionEntry], *, human: bool
+) -> Iterator[tuple[team.DecisionEntry, str, list[DiscussionSection], list[tuple[str, str]]]]:
     by_id = {message["id"]: message for message in thread["messages"]}
     for entry in selected:
         sections = []
@@ -1057,7 +1180,11 @@ def decision_detail_sections(thread, entries, selected, *, human):
             if topic.reopening:
                 sections.extend(("**Why reopened**", topic.reopening))
             deliveries = {report.source["id"] for report in entry.deliveries}
-            question_replies = {model.question_reply_id(question.question) for question in topic.questions}
+            # topic.questions contains entries created from Inbox question payloads.
+            question_replies = {
+                model.question_reply_id(question.question)  # ty: ignore[invalid-argument-type]
+                for question in topic.questions
+            }
             check_ids = {check.source["id"] for check in entry.checks}
             excluded = {*topic.revisions, *deliveries, *check_ids, *question_replies, entry.message_id}
             thinking = []
@@ -1084,6 +1211,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
             if topic.questions:
                 sections.append("## Your input")
             for question in topic.questions:
+                if TYPE_CHECKING:
+                    assert question.question is not None
                 state = question.question["state"]
                 answer = (question.question.get("answer") or {}) if state == "sent" else {}
                 selected_labels = set(answer.get("selected") or ())
@@ -1207,7 +1336,9 @@ def decision_detail_sections(thread, entries, selected, *, human):
         yield entry, "\n\n".join(sections), discussion_sections, sources
 
 
-def print_decision_detail(thread, entries, selected):
+def print_decision_detail(
+    thread: dict[str, Any], entries: team.DecisionEntries, selected: Iterable[team.DecisionEntry]
+) -> None:
     for index, (entry, body, discussion, sources) in enumerate(
         decision_detail_sections(thread, entries, selected, human=False)
     ):
@@ -1225,7 +1356,7 @@ def print_decision_detail(thread, entries, selected):
         print(f"# {title}\n\n{status} · {metadata} · `{address}`\n\n{body}\n\n{footer}".rstrip())
 
 
-def match_decision_item(entries, item):
+def match_decision_item(entries: Iterable[team.DecisionEntry], item: str) -> list[team.DecisionEntry]:
     if item.isdecimal():
         ordinal = int(item)
         return [entry for entry in entries if ordinal and entry.ordinal == ordinal]
@@ -1247,7 +1378,7 @@ def match_decision_item(entries, item):
     ]
 
 
-def decision_snapshot(thread, projection):
+def decision_snapshot(thread: dict[str, Any], projection: Projection) -> DecisionSnapshot:
     from textual.content import Content
 
     from .decision_browser import DecisionSnapshot, IndexSection
@@ -1262,10 +1393,10 @@ def decision_snapshot(thread, projection):
         for card in entry.topic.questions
     }
     questions.update({f"{card.message_id}/{card.question_key}": card for card in entries.unlinked_questions})
-    lane_rows = {}
-    updated = {}
+    lane_rows: dict[str, LaneRow] = {}
+    updated: dict[str, datetime | None] = {}
 
-    def read_detail(key):
+    def read_detail(key: str) -> DecisionDetail:
         if key in lane_rows:
             row = lane_rows[key]
             fields = [row.because]
@@ -1396,7 +1527,7 @@ def decision_snapshot(thread, projection):
         sorted(rows.items(), key=lambda pair: updated[pair[0]] or datetime.min.replace(tzinfo=UTC), reverse=True)
     )
 
-    def select_item(item):
+    def select_item(item: str) -> str | None:
         if item in rows:
             return item
         matches = match_decision_item(entries, item)
@@ -1411,7 +1542,7 @@ def decision_snapshot(thread, projection):
     )
 
 
-def browse_workstreams(thread=None, project=None, item=None):
+def browse_workstreams(thread: str | None = None, project: Path | None = None, item: str | None = None) -> None:
     try:
         from .decision_browser import DecisionBrowser
     except ModuleNotFoundError as exc:
@@ -1422,11 +1553,11 @@ def browse_workstreams(thread=None, project=None, item=None):
     data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
     inbox_file = Path(data_dir) / "inbox" / "inbox.json"
 
-    def snapshot_loader(thread_id, root):
+    def snapshot_loader(thread_id: str, root: str | Path | None) -> SnapshotLoader:
         previous = registered = projection = previous_board = snapshot = None
         root = Path(root) if root is not None else None
 
-        def refresh():
+        def refresh() -> DecisionSnapshot:
             nonlocal previous, registered, projection, previous_board, snapshot
             record = team.read_window_decisions(inbox_file, thread_id, root)
             observation = observe(
@@ -1457,7 +1588,7 @@ def browse_workstreams(thread=None, project=None, item=None):
         DecisionBrowser(thread, snapshot_loader(thread, project), item).run()
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("list", "status", "monitor", "quota", "start", "resume", "pause", "config"))
     parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name, or config operation get/set")
@@ -1658,7 +1789,12 @@ def main():
             if args.cwd:
                 parser.error("--cwd applies only to start or resume")
             thread, _, members, _ = selected_members(args, (args.project or Path.cwd()).expanduser())
+            if TYPE_CHECKING:
+                # Pause resolves an existing thread and requires a registered session for each selected host.
+                assert thread is not None
             for host, (sid, _) in members.items():
+                if TYPE_CHECKING:
+                    assert sid is not None
                 command = [
                     sys.executable,
                     "-I",
@@ -1693,7 +1829,7 @@ def main():
         parser.exit(1, f"{exc}\n")
 
 
-def cli():
+def cli() -> None:
     try:
         with team.cli_stdout():
             main()

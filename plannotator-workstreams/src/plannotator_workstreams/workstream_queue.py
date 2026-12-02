@@ -1,5 +1,6 @@
 """First-append replay and read-back for explicitly offered work."""
 
+import argparse
 import json
 import os
 import re
@@ -14,6 +15,8 @@ from . import team
 from .handoffs import Owner, message_owner, native_owner, registered_by_session
 from .workstream_model import COMPLETED_STAGES, QUEUE_WIP_CAP
 
+type Lane = Literal["decide", "build"]
+
 ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 SOURCE = team.THREAD_ID.pattern
@@ -27,7 +30,7 @@ MARKERS = ("Offers:", "Claims:", "Releases:", "Cancels:")
 class Offer:
     item: str
     scope: str
-    lane: Literal["decide", "build"]
+    lane: Lane
     title: str
     authority: Owner
     source: str
@@ -55,16 +58,16 @@ class Queue:
     requests: dict[tuple[Owner, str], tuple[str, str, str, Outcome]]
 
 
-def queue_line(message: dict) -> str:
+def queue_line(message: team.InboxMessage) -> str:
     return team.message_content(message.get("body") or "").split("\n", 1)[0].rstrip()
 
 
-def journal_owner(message: dict, registered: Mapping[str, Owner]) -> Owner | None:
+def journal_owner(message: team.InboxMessage, registered: Mapping[str, Owner]) -> Owner | None:
     owner = message_owner(message, registered)
     return owner if owner and registered.get(owner.session) == owner else None
 
 
-def scope_lane(entries: team.DecisionEntries, scope: str) -> Literal["decide", "build"] | None:
+def scope_lane(entries: team.DecisionEntries, scope: str) -> Lane | None:
     """Find an active direct topic or exact deliverable decision revision."""
     if "/" in scope:
         for entry in entries:
@@ -90,10 +93,10 @@ def scope_lane(entries: team.DecisionEntries, scope: str) -> Literal["decide", "
     return None
 
 
-def replay_queue(messages: Sequence[dict], registered: Mapping[str, Owner]) -> Queue:
+def replay_queue(messages: Sequence[team.InboxMessage], registered: Mapping[str, Owner]) -> Queue:
     """Only first versions participate, including authors and lifecycle witnesses."""
     seen: set[str] = set()
-    first: dict[str, dict] = {}
+    first: dict[str, team.InboxMessage] = {}
     offers: dict[str, Offer] = {}
     rejected: list[tuple[Outcome, Owner | None]] = []
     requests: dict[tuple[Owner, str], tuple[str, str, str, Outcome]] = {}
@@ -101,7 +104,7 @@ def replay_queue(messages: Sequence[dict], registered: Mapping[str, Owner]) -> Q
     thread = messages[0].get("thread_id") if messages else None
     lifecycle: team.DecisionEntries | None = None
 
-    def active_lane(scope: str):
+    def active_lane(scope: str) -> Lane | None:
         nonlocal lifecycle
         if lifecycle is None:
             lifecycle = team.decision_entries({"messages": first.values()})
@@ -224,7 +227,11 @@ def registrations(thread: str, journal: Path, *, project: Path | None = None) ->
 
 
 def read_back(
-    messages: Sequence[dict], registered: Mapping[str, Owner], owner: Owner, request: re.Match[str], receipt: str
+    messages: Sequence[team.InboxMessage],
+    registered: Mapping[str, Owner],
+    owner: Owner,
+    request: re.Match[str],
+    receipt: str,
 ) -> Outcome:
     action, item, expected, key = request.groups()
     queue = replay_queue(messages, registered)
@@ -249,7 +256,7 @@ def read_back(
     return outcome
 
 
-def transition_command(args, member: Path, owner: Owner) -> int:
+def transition_command(args: argparse.Namespace, member: Path, owner: Owner) -> int:
     """Send one native append, then verify its result against journal replay."""
     action = "Claims" if args.action == "pull" else "Releases"
     line = f"{action}: {args.item} {args.expect} {args.key}"

@@ -4,12 +4,14 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
+from typing import Any, Literal
 
 from . import team
-from .handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
+from .handoffs import HANDOFF_ID, Handoff, Owner, message_owner, native_owner, project_handoffs, registered_by_session
 from .legacy_compat import LEGACY_ASK_HOSTS
 from .native_idle import agy_idle, codex_idle, codex_top_level, file_version, log_records, stamp
 from .session_live import is_session_live
@@ -40,16 +42,18 @@ TOKEN_FIELDS = {
 }
 
 
-def interval(start, end):
+def interval(start: datetime | None, end: datetime | None) -> int | None:
     if start is not None and end is not None and end >= start:
         return int((end - start).total_seconds())
     return None
 
 
-def flow_and_follow_through(thread, entries, now):
+def flow_and_follow_through(
+    thread: dict[str, Any], entries: team.DecisionEntries, now: datetime
+) -> tuple[dict[str, Any], list[Mapping[str, str | None]]]:
     dates = {message["id"]: stamp(message.get("created_at")) for message in thread["messages"]}
     topics = []
-    follow_through = []
+    follow_through: list[Mapping[str, str | None]] = []
     for entry in entries:
         if entry.question is not None or (topic := entry.topic) is None:
             continue
@@ -67,8 +71,13 @@ def flow_and_follow_through(thread, entries, now):
                 "direct_fix": topic.process == "FIX" and revision is None,
             }
         )
+        # Pending entries are question cards, each with its native question record.
         follow_through.extend(
-            {"type": "apply_answer", "source": question_reply_id(card.question), "topic": topic.key}
+            {
+                "type": "apply_answer",
+                "source": question_reply_id(card.question),  # ty: ignore[invalid-argument-type]
+                "topic": topic.key,
+            }
             for card in topic.pending_questions
         )
     follow_through.extend(
@@ -83,7 +92,9 @@ def flow_and_follow_through(thread, entries, now):
     return flow, follow_through
 
 
-def asks_without_reply(messages, owners, thread_id):
+def asks_without_reply(
+    messages: Sequence[team.InboxMessage], owners: Mapping[str, Owner], thread_id: str
+) -> list[dict[str, str]]:
     """Recognize exact evidence from the requested host after an ask was appended."""
     asks = []
     ask_sources = set()
@@ -121,7 +132,9 @@ def asks_without_reply(messages, owners, thread_id):
     return [ask for ask in asks if (ask["source"], ask["host"]) not in replies]
 
 
-def codex_turn_event(kind, payload, session):
+def codex_turn_event(
+    kind: object, payload: object, session: str
+) -> Literal["work", "task_started", "task_complete"] | None:
     """Recognize work and completion on the registered session's root turn."""
     if not isinstance(payload, dict) or payload.get("thread_id", session) != session:
         return None
@@ -148,7 +161,9 @@ def codex_turn_event(kind, payload, session):
     return None
 
 
-def native_observations(path, host, session, now=None, *, deadline=None):
+def native_observations(
+    path: Path, host: str, session: str, now: datetime | None = None, *, deadline: float | None = None
+) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     if deadline is not None and host == "agy":
         try:
@@ -302,7 +317,9 @@ def native_observations(path, host, session, now=None, *, deadline=None):
     }
 
 
-def runtime_and_usage(thread, now=None, *, include_native=True, bounded_native=False):
+def runtime_and_usage(
+    thread: dict[str, Any], now: datetime | None = None, *, include_native: bool = True, bounded_native: bool = False
+) -> list[dict[str, Any]]:
     sessions = []
     deadline = monotonic() + STATUS_NATIVE_SECONDS if bounded_native else None
     for path in sorted(team.roster_dir(thread["thread_id"]).glob("*/*/registration.json")):
@@ -369,7 +386,7 @@ def runtime_and_usage(thread, now=None, *, include_native=True, bounded_native=F
     return sessions
 
 
-def topic_refs(message, question=None):
+def topic_refs(message: team.InboxMessage, question: dict[str, Any] | None = None) -> set[str]:
     headers = team.record_headers(message.get("body") or "")[0]
     if question:
         context = team.record_headers(question.get("context") or "")[0]
@@ -380,7 +397,13 @@ def topic_refs(message, question=None):
     }
 
 
-def handoff_findings(messages, registered, owners, handoffs, now):
+def handoff_findings(
+    messages: Sequence[team.InboxMessage],
+    registered: Mapping[Owner | None, dict[str, Any]],
+    owners: Mapping[str, Owner],
+    handoffs: Mapping[str, Handoff],
+    now: datetime,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Compare open Inbox acceptances with witnessed completions from their current owners."""
     by_id = {message["id"]: message for message in messages}
     positions = {mid: index for index, mid in enumerate(by_id)}
@@ -455,7 +478,13 @@ def handoff_findings(messages, registered, owners, handoffs, now):
     }
 
 
-def workstream_activity(messages, entries, handoffs, owners, asks):
+def workstream_activity(
+    messages: Sequence[team.InboxMessage],
+    entries: team.DecisionEntries,
+    handoffs: Mapping[str, Handoff],
+    owners: Mapping[str, Owner],
+    asks: Sequence[dict[str, str]],
+) -> dict[str, Any]:
     """Find a current work source without treating general agent conversation as steering."""
     positions = {post["id"]: index for index, post in enumerate(messages)}
     done = -1
@@ -614,7 +643,9 @@ def workstream_activity(messages, entries, handoffs, owners, asks):
     return {"state": state, "source": source, "basis": active[source], "blockers": blockers}
 
 
-def launch_members(roster, now):
+def launch_members(
+    roster: Path, now: datetime
+) -> tuple[dict[str, tuple[datetime, dict[str, Any], dict[str, Any]]], bool]:
     """A receipt can launch only a subset; retain the latest expectation for each host."""
     expected = {}
     known = False
@@ -642,7 +673,13 @@ def launch_members(roster, now):
     return expected, known
 
 
-def idle_coverage(thread, activity, sessions, handoffs, now):
+def idle_coverage(
+    thread: dict[str, Any],
+    activity: dict[str, Any],
+    sessions: Sequence[dict[str, Any]],
+    handoffs: Mapping[str, Handoff],
+    now: datetime,
+) -> dict[str, Any]:
     roster = team.roster_dir(thread["thread_id"])
     expected, known = launch_members(roster, now)
     members = defaultdict(set)
@@ -734,7 +771,7 @@ def idle_coverage(thread, activity, sessions, handoffs, now):
     }
 
 
-def health_question_records(thread):
+def health_question_records(thread: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Keep usable native cards in the projection and identify uncertain person waits."""
     posts = []
     unknown = []
@@ -772,7 +809,13 @@ def health_question_records(thread):
     return thread | {"messages": posts}, list(dict.fromkeys(unknown))
 
 
-def health_snapshot(thread, now=None, *, sessions=None, entries=None):
+def health_snapshot(
+    thread: dict[str, Any],
+    now: datetime | None = None,
+    *,
+    sessions: Sequence[dict[str, Any]] | None = None,
+    entries: team.DecisionEntries | None = None,
+) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     thread, unknown_questions = health_question_records(thread)
     if entries is None:
@@ -810,7 +853,7 @@ def health_snapshot(thread, now=None, *, sessions=None, entries=None):
     }
 
 
-def age(seconds):
+def age(seconds: float) -> str:
     if seconds >= 86400:
         return f"{seconds / 86400:.1f}d"
     if seconds >= 3600:

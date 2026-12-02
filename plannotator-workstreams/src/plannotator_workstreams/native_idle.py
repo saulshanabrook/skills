@@ -2,15 +2,17 @@
 
 import json
 import sqlite3
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
+from typing import Any
 
 from .session_live import session_root
 
 
-def stamp(value):
+def stamp(value: object) -> datetime | None:
     if isinstance(value, str):
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -21,13 +23,13 @@ def stamp(value):
     return None
 
 
-def file_version(path):
+def file_version(path: Path) -> tuple[int, int, int, int, int]:
     # An observation spans several reads. Access time can change from our own reads.
     stat = path.stat()
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def log_records(path, host, limit):
+def log_records(path: Path, host: str, limit: int) -> tuple[list[dict[str, Any]], bool, bool]:
     """Read a bounded tail and, for Codex, the header that identifies its owner."""
     with path.open("rb") as stream:
         size = stream.seek(0, 2)
@@ -56,7 +58,7 @@ def log_records(path, host, limit):
 
 
 @contextmanager
-def native_database(path, *, deadline=None):
+def native_database(path: Path, *, deadline: float | None = None) -> Generator[sqlite3.Connection]:
     # A read-only connection cannot change database contents. SQLite may initialize WAL side files.
     with closing(
         sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0 if deadline is not None else 0.1)
@@ -71,7 +73,9 @@ def native_database(path, *, deadline=None):
             raise ValueError("native state changed during observation")
 
 
-def session_tree(root, children, *, deadline=None):
+def session_tree(
+    root: str, children: Callable[[str], Iterable[object]], *, deadline: float | None = None
+) -> Iterator[tuple[str, str | None]]:
     """Bound per-refresh work and reject cycles or ambiguous ancestry."""
     pending = [(root, None)]
     seen = {root}
@@ -87,7 +91,15 @@ def session_tree(root, children, *, deadline=None):
             pending.append((child, session))
 
 
-def agy_idle(log, session, latest, now, *, deadline=None, observe_working=False):
+def agy_idle(
+    log: Path,
+    session: str,
+    latest: datetime | None,
+    now: datetime,
+    *,
+    deadline: float | None = None,
+    observe_working: bool = False,
+) -> dict[str, str] | None:
     if (
         log.parent.parts[-4:] != ("brain", session, ".system_generated", "logs")
         or log.name not in ("transcript.jsonl", "transcript_full.jsonl")
@@ -96,7 +108,7 @@ def agy_idle(log, session, latest, now, *, deadline=None, observe_working=False)
         return None
     with native_database(log.parents[4] / "conversation_summaries.db", deadline=deadline) as db:
 
-        def children(sid):
+        def children(sid: str) -> Iterator[object]:
             return (
                 row[0]
                 for row in db.execute(
@@ -139,7 +151,7 @@ def agy_idle(log, session, latest, now, *, deadline=None, observe_working=False)
     return root_end
 
 
-def codex_top_level(row, session):
+def codex_top_level(row: object, session: str) -> bool:
     """Rollout events inherit their session identity from the native header."""
     if not isinstance(row, dict) or row.get("type") != "session_meta":
         return False
@@ -152,7 +164,9 @@ def codex_top_level(row, session):
     )
 
 
-def codex_terminal(rows, session, parent, now):
+def codex_terminal(
+    rows: list[dict[str, Any]], session: str, parent: str | None, now: datetime
+) -> dict[str, str] | None:
     if not rows or rows[0].get("type") != "session_meta":
         return None
     meta = rows[0].get("payload")
@@ -217,7 +231,15 @@ def codex_terminal(rows, session, parent, now):
     return terminal
 
 
-def codex_idle(log, session, rows, now, limit, *, deadline=None):
+def codex_idle(
+    log: Path,
+    session: str,
+    rows: list[dict[str, Any]],
+    now: datetime,
+    limit: int,
+    *,
+    deadline: float | None = None,
+) -> dict[str, str] | None:
     root_end = codex_terminal(rows, session, None, now)
     if root_end is None:
         return None
@@ -227,7 +249,7 @@ def codex_idle(log, session, rows, now, limit, *, deadline=None):
         native_database(home / "queue_1.sqlite", deadline=deadline) as queue,
     ):
 
-        def children(sid):
+        def children(sid: str) -> Iterator[object]:
             for child, status in state.execute(
                 "SELECT child_thread_id, status FROM thread_spawn_edges WHERE parent_thread_id=?", (sid,)
             ):

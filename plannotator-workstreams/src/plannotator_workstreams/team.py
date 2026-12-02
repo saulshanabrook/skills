@@ -13,11 +13,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from http.client import HTTPConnection, HTTPException
 from itertools import chain
 from pathlib import Path
-from typing import cast
+from typing import Any, NotRequired, TypedDict, cast
 from uuid import UUID
 
 from . import workstream_model as model
@@ -38,8 +39,24 @@ from .routing_compliance import LEAVES, TABLE_PIN, parse_delegation
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
 
+type InboxMessage = dict[str, Any]
+type InboxThread = dict[str, Any]
+type JournalRows = dict[str, tuple[int, InboxMessage]]
 
-def save(path, data):
+
+class WakeBatch(TypedDict):
+    text: str
+    token: NotRequired[str | None]
+
+
+class CursorState(TypedDict):
+    offset: int
+    seen: list[str]
+    inode: NotRequired[int]
+    pending: NotRequired[WakeBatch | None]
+
+
+def save(path: Path, data: object) -> None:
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
         json.dump(data, f)
         tmp = f.name
@@ -47,18 +64,18 @@ def save(path, data):
 
 
 @contextlib.contextmanager
-def lock(path, blocking=True):
+def lock(path: Path, blocking: bool = True) -> Generator[None]:
     with path.open("a+") as f:
         fcntl.flock(f, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         yield
 
 
-def workstreams_state_dir():
+def workstreams_state_dir() -> Path:
     base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
     return base / "plannotator-workstreams"
 
 
-def roster_dir(thread):
+def roster_dir(thread: str) -> Path:
     if not THREAD_ID.fullmatch(thread):
         raise ValueError("Supply the Inbox thread ID returned by send_message or read_thread")
     return workstreams_state_dir() / thread
@@ -68,7 +85,7 @@ class ProjectJournalMissing(ValueError):
     """The Inbox has no journal for this project root."""
 
 
-def journal_for(project, *, data_dir=None):
+def journal_for(project: Path, *, data_dir: str | Path | None = None) -> Path:
     if data_dir is None:
         data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
     projects = Path(data_dir) / "inbox/projects"
@@ -80,7 +97,14 @@ def journal_for(project, *, data_dir=None):
     raise ProjectJournalMissing(f"No Inbox project journal for {project}. Create the thread or use --project DIR.")
 
 
-def journal_messages(journal, thread=None, *, through=None, strict=False, allow_incomplete_tail=False):
+def journal_messages(
+    journal: Path,
+    thread: str | None = None,
+    *,
+    through: int | None = None,
+    strict: bool = False,
+    allow_incomplete_tail: bool = False,
+) -> Generator[tuple[int, InboxMessage]]:
     """Read complete message appends, optionally bounded by the project cursor."""
     prior = 0
     with journal.open("rb") as stream:
@@ -109,15 +133,17 @@ def journal_messages(journal, thread=None, *, through=None, strict=False, allow_
                 break
 
 
-def project_history(journal, thread=None, *, until=None):
+def project_history(journal: Path, thread: str | None = None, *, until: str | None = None) -> JournalRows:
     """Use first append order, applying revisions only through the requested cutoff."""
     rows, _ = replay_history(journal_messages(journal, thread), until=until)
     return rows
 
 
-def replay_history(appends, *, until=None):
+def replay_history(
+    appends: Iterable[tuple[int, InboxMessage]], *, until: str | None = None
+) -> tuple[JournalRows, tuple[int, str] | None]:
     """Replay complete appends and retain the last append even if it was an edit."""
-    rows = {}
+    rows: JournalRows = {}
     boundary = None
     for seq, record in appends:
         mid = record["id"]
@@ -129,7 +155,7 @@ def replay_history(appends, *, until=None):
     return rows, boundary
 
 
-def history_command(args):
+def history_command(args: argparse.Namespace) -> None:
     project = args.project.expanduser()
     if args.action == "threads" and not project.is_dir():
         raise ValueError(f"Project directory does not exist: {project}")
@@ -191,7 +217,7 @@ def history_command(args):
             save(bookmark, max(last, current))
 
 
-def compact_history_row(cursor, message):
+def compact_history_row(cursor: int, message: InboxMessage) -> str:
     """Render only the fields needed to identify and skim a message."""
     author = message["author"]
     name = author.get("name") or author.get("kind") or ""
@@ -212,7 +238,7 @@ def compact_history_row(cursor, message):
     return f"[{cursor}] {safe}"
 
 
-def transcript(host, session, override):
+def transcript(host: str, session: str, override: str | Path | None) -> Path:
     if override:
         path = Path(override).expanduser().resolve(strict=True)
     elif host == "codex":
@@ -243,10 +269,12 @@ def transcript(host, session, override):
     return path.resolve(strict=True)
 
 
-def scan(journal, state, thread, initial=False, limit=16):
+def scan(
+    journal: Path, state: CursorState, thread: str, initial: bool = False, limit: int | None = 16
+) -> list[InboxMessage]:
     """Advance through complete records. A repeated ID updates metadata, not the thread."""
     seen = set(state["seen"])
-    posts = []
+    posts: list[InboxMessage] = []
     with journal.open("rb") as f:
         st = os.fstat(f.fileno())
         if st.st_ino == state.get("inode") and st.st_size >= state["offset"]:
@@ -356,10 +384,10 @@ class Topic:
     revision: str = ""
     closure: str = ""
     reopening: str = ""
-    sources: dict = field(default_factory=dict)
-    questions: list = field(default_factory=list)
-    revisions: list = field(default_factory=list)
-    pending_questions: list = field(default_factory=list)
+    sources: dict[str, InboxMessage] = field(default_factory=dict)
+    questions: list[DecisionEntry] = field(default_factory=list)
+    revisions: list[str] = field(default_factory=list)
+    pending_questions: list[DecisionEntry] = field(default_factory=list)
     closure_source: str = ""
 
 
@@ -373,7 +401,7 @@ class Agreement:
 
 @dataclass(frozen=True)
 class Delivery:
-    source: dict
+    source: InboxMessage
     body: str
     attested: bool
     reference: str = ""
@@ -387,7 +415,7 @@ class Delivery:
 class OutcomeCheck:
     """Historical measurement evidence kept addressable by its source."""
 
-    source: dict
+    source: InboxMessage
     outcome: str
     evidence: str
     late: bool = False
@@ -412,24 +440,31 @@ class DecisionEntry:
     outcome: str = ""
     question_key: str = ""
     replaced_by: str = ""
-    question: dict | None = None
-    deliveries: tuple = ()
+    question: model.InboxQuestion | None = None
+    deliveries: tuple[Delivery, ...] = ()
     topic: Topic | None = None
     stage_detail: str = ""
     activity: str = ""
     agreement: Agreement | None = None
-    checks: tuple = ()
+    checks: tuple[OutcomeCheck, ...] = ()
     withdrawal_source: str = ""
     ordinal: int = 0
     related: tuple[str, ...] = ()
 
     @property
-    def status(self):
+    def status(self) -> str:
         return f"{self.stage} ({self.stage_detail})" if self.stage_detail else self.stage
 
 
-class DecisionEntries(list):
-    def __init__(self, entries, unparsed_captures, unlinked_questions=(), record_warnings=(), aim=None):
+class DecisionEntries(list[DecisionEntry]):
+    def __init__(
+        self,
+        entries: Iterable[DecisionEntry],
+        unparsed_captures: Iterable[str],
+        unlinked_questions: Iterable[DecisionEntry] = (),
+        record_warnings: Iterable[tuple[str, str]] = (),
+        aim: Aim | None = None,
+    ) -> None:
         super().__init__(entries)
         self.unparsed_captures = tuple(unparsed_captures)
         self.unlinked_questions = tuple(unlinked_questions)
@@ -440,16 +475,18 @@ class DecisionEntries(list):
         self.late_measurements: dict[str, str] = {}
 
 
-def message_content(body, *, host_label=HOST_LABEL):
+def message_content(body: str, *, host_label: re.Pattern[str] = HOST_LABEL) -> str:
     if ADDRESS_LINE.match(body):
         body = body.partition("\n")[2]
     # The CLI's post action inserts this label before the actual message.
     return host_label.sub("", body.lstrip("\r\n"), count=1).lstrip("\r\n")
 
 
-def record_headers(body, *, historical=True, contiguous=False):
+def record_headers(
+    body: str, *, historical: bool = True, contiguous: bool = False
+) -> tuple[dict[str, str | list[str]], str, str, str, str]:
     """Read leading headers, including retired markers when replaying saved records."""
-    headers = {}
+    headers: dict[str, str | list[str]] = {}
     outcome = closure = reopening = ""
     lines = body.splitlines()
     for i, line in enumerate(lines):
@@ -486,7 +523,7 @@ def record_headers(body, *, historical=True, contiguous=False):
     return headers, outcome, closure, reopening, "\n".join(lines[i:]).rstrip()
 
 
-def unfenced_lines(body, *, skip_cards=False):
+def unfenced_lines(body: str, *, skip_cards: bool = False) -> Iterator[str | None]:
     """Yield unfenced text and use None for fences and skipped card content."""
     fence = None
     card = False
@@ -507,7 +544,7 @@ def unfenced_lines(body, *, skip_cards=False):
             yield line
 
 
-def stamp_delegation_pins(body):
+def stamp_delegation_pins(body: str) -> str:
     """Persist the policy revision in canonical post records that omit it."""
     if HOST_LABEL.match(body.lstrip("\r\n")):
         return body
@@ -522,7 +559,7 @@ def stamp_delegation_pins(body):
     return "".join(lines)
 
 
-def record_metadata(body):
+def record_metadata(body: str) -> dict[str, str]:
     """Read top-level metadata, leaving quoted and fenced examples as prose."""
     fields = {}
     blank_criterion = False
@@ -552,7 +589,7 @@ def record_metadata(body):
     return fields
 
 
-def delivery_fields(body, summary):
+def delivery_fields(body: str, summary: str) -> dict[str, str]:
     fields = record_metadata(body)
     if inline := INLINE_DELIVERY.search(summary):
         for part in (inline[1] + ":" + inline[2]).split(","):
@@ -563,7 +600,7 @@ def delivery_fields(body, summary):
     return fields
 
 
-def lint_capture_shape(line, candidate, capture_block):
+def lint_capture_shape(line: str, candidate: str, capture_block: bool) -> tuple[bool, bool]:
     """Recognize long captures without backtracking over the title and need."""
     slot = CAPTURE_LINT_SLOT.match(candidate)
     tail = CAPTURE_CLASS_TAIL.search(candidate) if slot else None
@@ -733,7 +770,7 @@ def post_lint(body: str) -> list[str]:
     return list(dict.fromkeys(diagnostics))
 
 
-def question_entry(message, name, question):
+def question_entry(message: InboxMessage, name: str, question: model.InboxQuestion) -> DecisionEntry:
     state = question["state"]
     stage, stage_detail, _ = model.QUESTION_STATES.get(state, model.UNKNOWN_QUESTION_STATE)
     if stage == model.UNKNOWN_QUESTION_STATE[0]:
@@ -765,7 +802,7 @@ def question_entry(message, name, question):
     )
 
 
-def leading_captures(details):
+def leading_captures(details: str) -> tuple[list[tuple[str, str, str, str]], set[str], bool]:
     """Return valid leading captures with the rejected slots and misplaced-record evidence."""
     records = []
     unparsed = set()
@@ -775,10 +812,11 @@ def leading_captures(details):
             continue
         if match := CAPTURE_LINE.fullmatch(line or ""):
             slot, title, need, process = match.groups()
-            title, need = legacy_capture_fields(title, line[match.end(2) : match.start(3)], need)
+            # Capture patterns require a nonempty line.
+            title, need = legacy_capture_fields(title, line[match.end(2) : match.start(3)], need)  # ty: ignore[not-subscriptable]
             records.append((slot.upper(), title, need, process.upper()))
         elif slot_match := CAPTURE_SLOT.match(line or ""):
-            if CAPTURE_ARROW.search(line):
+            if CAPTURE_ARROW.search(line):  # ty: ignore[no-matching-overload]
                 unparsed.add(slot_match[0][:-1].upper())
         else:
             misplaced = any(CAPTURE_CANDIDATE.fullmatch(candidate or "") for candidate in chain((line,), lines))
@@ -786,7 +824,7 @@ def leading_captures(details):
     return records, unparsed, False
 
 
-def reserve_ordinals(ordinals, mid, slots, outcome):
+def reserve_ordinals(ordinals: dict[str, int], mid: str, slots: Iterable[str], outcome: str) -> None:
     # The persisted Tn slot orders captures in one append, independent of line order.
     for slot in sorted(set(slots), key=lambda slot: (len(slot), slot)):
         ordinals.setdefault(f"{mid}/{slot}", len(ordinals) + 1)
@@ -794,7 +832,7 @@ def reserve_ordinals(ordinals, mid, slots, outcome):
         ordinals.setdefault(mid, len(ordinals) + 1)
 
 
-def capture_ordinals(messages):
+def capture_ordinals(messages: Iterable[InboxMessage]) -> dict[str, int]:
     """Keep ordinals reserved even when an edit changes a previous message's slots."""
     ordinals = {}
     for message in messages:
@@ -807,49 +845,50 @@ def capture_ordinals(messages):
     return ordinals
 
 
-def decision_entries(thread, *, ordinals=None):
+def decision_entries(thread: InboxThread, *, ordinals: dict[str, int] | None = None) -> DecisionEntries:
     """Project explicitly linked topic, decision, and question records in capture order."""
     reserve = ordinals is None
     if reserve:
         ordinals = {}
-    decisions = {}
-    superseded = {}
-    reports = {}
-    shipped = set()
-    checks = {}
-    withdrawals = {}
-    topics = {}
-    absorbed = set()
-    ordered = []
-    unparsed = {}
-    unlinked = []
-    warnings = []
-    applied_answers = {}
-    unlinked_deliveries = {}
+    decisions: dict[str, DecisionEntry] = {}
+    superseded: dict[str, str] = {}
+    reports: dict[str, list[Delivery]] = {}
+    shipped: set[str] = set()
+    checks: dict[str, list[OutcomeCheck]] = {}
+    withdrawals: dict[str, tuple[InboxMessage, str]] = {}
+    topics: dict[str, Topic] = {}
+    absorbed: set[str] = set()
+    ordered: list[Topic | DecisionEntry] = []
+    unparsed: dict[str, set[str]] = {}
+    unlinked: list[DecisionEntry] = []
+    warnings: list[tuple[str, str]] = []
+    applied_answers: dict[tuple[str | None, str], int] = {}
+    unlinked_deliveries: dict[str, str] = {}
     revision_topics: dict[str, set[str]] = {}
-    closed_revisions = set()
-    revision_sources = {}
+    closed_revisions: set[str] = set()
+    revision_sources: dict[str, list[str]] = {}
     after_close: dict[str, set[str]] = {}
-    late_measurements = {}
-    answer_replies = {}
+    late_measurements: dict[str, str] = {}
+    answer_replies: dict[str, set[str]] = {}
     aim = None
-    by_id = {message["id"]: message for message in thread["messages"]}
+    by_id: dict[str, InboxMessage] = {message["id"]: message for message in thread["messages"]}
     message_order = {mid: index for index, mid in enumerate(by_id)}
 
-    def revision_ended(key):
+    def revision_ended(key: str) -> bool:
         return key in closed_revisions or key in superseded or key in withdrawals
 
-    def revision_done(key):
-        return revision_ended(key) or key in shipped or decisions[key].agreement.no_delivery
+    def revision_done(key: str) -> bool:
+        # The decision index only contains revisions created with an agreement.
+        return revision_ended(key) or key in shipped or decisions[key].agreement.no_delivery  # ty: ignore[missing-union-attribute]
 
-    def topic_done(topic):
+    def topic_done(topic: Topic) -> bool:
         if topic.reopening:
             return False
         if topic.revision:
             return revision_done(topic.revision)
         return bool(topic.closure) or topic.key in shipped or topic.process not in model.TRACKED_CLASSES
 
-    def clear_direct_deliveries(key):
+    def clear_direct_deliveries(key: str) -> None:
         reports.pop(key, None)
         checks.pop(key, None)
         shipped.discard(key)
@@ -989,7 +1028,8 @@ def decision_entries(thread, *, ordinals=None):
             if (aim is None and "supersedes" not in headers) or (
                 aim and predecessors == (aim.message_id,) and review_date
             ):
-                aim = Aim(mid, aim_text, review_date, predecessors[0] if predecessors else "")
+                # Unlike link headers, Aim is stored as a single string.
+                aim = Aim(mid, aim_text, review_date, predecessors[0] if predecessors else "")  # ty: ignore[invalid-argument-type]
             else:
                 warnings.append((mid, "Aim revision needs its current predecessor and a review date"))
 
@@ -1198,9 +1238,10 @@ def decision_entries(thread, *, ordinals=None):
         replacement = superseded.get(mid, "")
         withdrawal, reason = withdrawals.get(mid, ({}, ""))
         observations = tuple(checks.get(mid, ()))
+        # The decision index only contains revisions created with an agreement.
         agreement = replace(
-            entry.agreement,
-            status=stage if stage in ("Superseded", "Withdrawn") else entry.agreement.status,
+            entry.agreement,  # ty: ignore[invalid-argument-type]
+            status=stage if stage in ("Superseded", "Withdrawn") else entry.agreement.status,  # ty: ignore[missing-union-attribute]
             withdrawal=reason,
         )
         activity = max(
@@ -1241,14 +1282,15 @@ def decision_entries(thread, *, ordinals=None):
                 direct_shipped=topic.key in shipped,
                 direct_reported=any(not report.late for report in reports.get(topic.key, ())),
                 waiting=any(
-                    model.QUESTION_STATES.get(card.question["state"], model.UNKNOWN_QUESTION_STATE)[2]
+                    # Topic question lists only contain entries with a native question card.
+                    model.QUESTION_STATES.get(card.question["state"], model.UNKNOWN_QUESTION_STATE)[2]  # ty: ignore[not-subscriptable]
                     for card in topic.questions
                 ),
                 exploring=topic.exploring,
             )
             if topic.process in ("EXPLORE", "CONSENT") and not topic_done(topic):
                 for question in topic.questions:
-                    reply_id = model.question_reply_id(question.question)
+                    reply_id = model.question_reply_id(question.question)  # ty: ignore[invalid-argument-type]
                     card_id = f"{question.message_id}/{question.question_key}"
                     if (
                         reply_id in by_id
@@ -1302,7 +1344,7 @@ def decision_entries(thread, *, ordinals=None):
     return result
 
 
-def render_decisions(thread, entries):
+def render_decisions(thread: InboxThread, entries: Sequence[DecisionEntry]) -> str:
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     lines = [
         f"# Decisions for {' '.join(title.split())}",
@@ -1328,8 +1370,9 @@ def render_decisions(thread, entries):
                 lines.extend((f"**Why reopened**  {entry.topic.reopening}", ""))
             for question in entry.topic.questions:
                 summary = f"- {question.status} · {question.title} · `{question.message_id}/{question.question_key}`"
-                if question.question["state"] == "answered_in_reply":
-                    if reply := model.question_reply_id(question.question):
+                # Topic question lists only contain entries with a native question card.
+                if question.question["state"] == "answered_in_reply":  # ty: ignore[not-subscriptable]
+                    if reply := model.question_reply_id(question.question):  # ty: ignore[invalid-argument-type]
                         summary += f" · Reply `{reply}`"
                     lines.append(summary)
                     lines.extend(f"  > {line}" for line in question.outcome.splitlines())
@@ -1351,7 +1394,7 @@ def render_decisions(thread, entries):
     return "\n".join(lines).rstrip()
 
 
-def read_decision_thread(thread, project):
+def read_decision_thread(thread: str, project: Path | None) -> InboxThread:
     roster_dir(thread)  # Validate the ID without requiring a registration.
     request = {"thread_id": thread, "format": "full"}
     if project is not None:
@@ -1365,7 +1408,7 @@ def read_decision_thread(thread, project):
         raise ValueError(f"Could not read decisions for {thread}: {exc}") from exc
 
 
-def read_window_decisions(inbox_file, thread, project):
+def read_window_decisions(inbox_file: Path, thread: str, project: Path | None) -> InboxThread:
     """Read the local Inbox window's thread view without recording an agent read."""
     if not THREAD_ID.fullmatch(thread):
         raise ValueError("Expected an Inbox thread ID")
@@ -1395,7 +1438,13 @@ def read_window_decisions(inbox_file, thread, project):
         raise ValueError(f"Could not refresh decisions for {thread}: {exc}") from exc
 
 
-def notices(posts, session, host, history=None, preview_limit=None):
+def notices(
+    posts: Iterable[InboxMessage],
+    session: str,
+    host: str,
+    history: Mapping[str, tuple[int, InboxMessage]] | None = None,
+    preview_limit: int | None = None,
+) -> tuple[str, str | None]:
     aliases = ADDRESS_ALIASES[host] | {"all"}
     parts = []
     token = None
@@ -1454,7 +1503,7 @@ def notices(posts, session, host, history=None, preview_limit=None):
     return "\n\n".join(parts), token
 
 
-def wait_batch(member, ready=None):
+def wait_batch(member: Path, ready: Callable[[], bool] | None = None) -> WakeBatch | None:
     """Subscribe before draining to close the check/sleep race."""
     reg = json.loads((member / "registration.json").read_text())
     journal = Path(reg["journal"])
@@ -1488,7 +1537,7 @@ def wait_batch(member, ready=None):
                     break
                 continue
             with lock(member / "cursor.lock"):
-                state = json.loads((member / "cursor.json").read_text())
+                state: CursorState = json.loads((member / "cursor.json").read_text())
                 if state.get("pending"):
                     return state["pending"]
                 old = state["offset"], state.get("inode")
@@ -1517,7 +1566,7 @@ def wait_batch(member, ready=None):
     return None
 
 
-def acknowledge(member, token):
+def acknowledge(member: Path, token: str | None) -> None:
     with lock(member / "cursor.lock"):
         state = json.loads((member / "cursor.json").read_text())
         if (state.get("pending") or {}).get("token") == token:
@@ -1525,7 +1574,7 @@ def acknowledge(member, token):
             save(member / "cursor.json", state)
 
 
-def codex_queue_available(session):
+def codex_queue_available(session: str) -> bool:
     home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     db = home / "queue_1.sqlite"
     if not db.is_file():
@@ -1534,7 +1583,7 @@ def codex_queue_available(session):
         return conn.execute("SELECT 1 FROM queued_items WHERE thread_id = ? LIMIT 1", (session,)).fetchone() is None
 
 
-def deliver(host, session, batch):
+def deliver(host: str, session: str, batch: WakeBatch) -> str:
     if host == "codex":
         command = ["codex", "queue", "--thread", session, "--message", batch["text"], "--resume"]
     else:
@@ -1576,7 +1625,7 @@ def deliver(host, session, batch):
     return "queued; inspect resume warning" if result.stderr.strip() else "accepted by host"
 
 
-def main():
+def main() -> None:
     post_usage = "workstream-thread post THREAD --host HOST --key KEY < message.md"
     post_body_help = f"Read a post body from stdin ({post_usage}) or --body-file FILE."
     p = argparse.ArgumentParser(description=__doc__, epilog=post_body_help)
@@ -1876,7 +1925,7 @@ def main():
         member.mkdir(parents=True, exist_ok=True)
         with lock(member / "cursor.lock"):
             statefile = member / "cursor.json"
-            state = {"offset": 0, "seen": []}
+            state: CursorState = {"offset": 0, "seen": []}
             registration = member / "registration.json"
             if registration.exists() and json.loads(registration.read_text())["journal"] != str(journal):
                 raise ValueError("Registration belongs to another project")
@@ -2029,7 +2078,7 @@ def main():
 
 
 @contextlib.contextmanager
-def cli_stdout():
+def cli_stdout() -> Generator[None]:
     """Flush stdout at the CLI boundary and silence a disconnected output pipe."""
     stdout = sys.stdout
     closed = False
@@ -2056,7 +2105,7 @@ def cli_stdout():
                     os.dup2(sink.fileno(), stdout.fileno())
 
 
-def cli():
+def cli() -> None:
     os.umask(0o077)
     try:
         with cli_stdout():

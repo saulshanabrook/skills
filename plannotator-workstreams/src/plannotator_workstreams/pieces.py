@@ -1,5 +1,6 @@
 """Freeze an independent return, then post and verify a round's native receipts."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from . import team
@@ -42,7 +44,7 @@ def freeze(path: Path, raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def round_roster(driver, topic, registered):
+def round_roster(driver: team.InboxMessage, topic: str, registered: Mapping[str, Owner]) -> tuple[list[Owner], Owner]:
     """Read the exact linked Driver issued by a registered native session."""
     body = driver.get("body")
     if not isinstance(body, str):
@@ -73,7 +75,7 @@ def round_roster(driver, topic, registered):
     return contributors, synthesis_owner
 
 
-def first_messages(journal, thread):
+def first_messages(journal: Path, thread: str) -> team.JournalRows:
     first = {}
     for seq, record in team.journal_messages(journal, thread, strict=True):
         first.setdefault(record["id"], (seq, record))
@@ -82,7 +84,7 @@ def first_messages(journal, thread):
     return first
 
 
-def require_active_topic(first, scope):
+def require_active_topic(first: team.JournalRows, scope: str) -> None:
     """Check whether a new contribution can proceed in the current topic lifecycle."""
     lifecycle = team.decision_entries({"messages": [record | {"questions": None} for _, record in first.values()]})
     if not any(
@@ -96,7 +98,15 @@ def require_active_topic(first, scope):
         raise ValueError(f"Topic {scope} is not active tracked work")
 
 
-def receipts(first, driver_seq, topic, round_id, contributors, synthesis, registered):
+def receipts(
+    first: team.JournalRows,
+    driver_seq: int,
+    topic: str,
+    round_id: str,
+    contributors: Sequence[Owner],
+    synthesis: Owner,
+    registered: Mapping[str, Owner],
+) -> tuple[dict[Owner, team.InboxMessage], team.InboxMessage | None]:
     """Only first appends with reserved keys, valid native authors and exact scope count."""
     keys = {f"workstream-piece/{round_id}/{owner.session}": owner for owner in contributors}
     wake_key = f"workstream-piece/{round_id}/wake"
@@ -136,7 +146,7 @@ def receipts(first, driver_seq, topic, round_id, contributors, synthesis, regist
     return pieces, wake
 
 
-def send(project, thread, sender, key, body):
+def send(project: Path, thread: str, sender: Owner, key: str, body: str) -> str:
     """Submit a native reply and require a receipt addressed to the exact thread."""
     try:
         sent = subprocess.run(
@@ -156,7 +166,7 @@ def send(project, thread, sender, key, body):
     raise UnconfirmedAppend("Inbox did not confirm the append. Retry with the same frozen return and summary.")
 
 
-def post_piece(args, member: Path, owner: Owner, summary: str):
+def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: str) -> dict[str, str | list[str]]:
     match = TOPIC.fullmatch(args.topic or "")
     if match is None or not team.THREAD_ID.fullmatch(args.round or "") or args.frozen is None or not summary:
         raise ValueError("Supply --topic MSG_ID/Tn, --round DRIVER_MSG_ID, --frozen FILE and a summary on stdin")
@@ -211,7 +221,9 @@ def post_piece(args, member: Path, owner: Owner, summary: str):
             elif stored != body:
                 raise ValueError("This round already has a different summary for this session")
 
-        def read_back(uncertain=None):
+        def read_back(
+            uncertain: str | None = None,
+        ) -> tuple[team.JournalRows, dict[Owner, team.InboxMessage], team.InboxMessage | None]:
             try:
                 evidence = first_messages(journal, args.thread)
                 found_pieces, found_wake = receipts(
@@ -241,7 +253,7 @@ def post_piece(args, member: Path, owner: Owner, summary: str):
                 raise UnconfirmedAppend("Piece receipt disagrees with the journal. Retry with the same inputs.")
 
         missing = [peer.host for peer in contributors if peer not in pieces]
-        result = {"status": "waiting", "piece": pieces[owner]["id"], "missing": missing}
+        result: dict[str, str | list[str]] = {"status": "waiting", "piece": pieces[owner]["id"], "missing": missing}
         if missing:
             return result
         if wake is None and (owner == synthesis or next(reversed(pieces)) == synthesis):
@@ -277,7 +289,7 @@ def post_piece(args, member: Path, owner: Owner, summary: str):
         return result | {"status": "woken", "wake": wake["id"]}
 
 
-def piece_command(args, member, owner):
+def piece_command(args: argparse.Namespace, member: Path, owner: Owner) -> int:
     try:
         result = post_piece(args, member, owner, sys.stdin.read().strip())
     except UnconfirmedAppend as exc:

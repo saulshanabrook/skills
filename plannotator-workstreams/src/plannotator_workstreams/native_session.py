@@ -4,10 +4,11 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
 
-def _transcript_directory(log, host, session):
+def _transcript_directory(log: Path, host: str, session: str) -> object:
     # A rollout header can contain long instructions. Keep reads to the prefix.
     budget = 1024 * 1024
     with log.open("rb") as stream:
@@ -33,7 +34,7 @@ def _transcript_directory(log, host, session):
     return None
 
 
-def _antigravity_directory(log, session):
+def _antigravity_directory(log: Path, session: str) -> str | None:
     if log.parent.parts[-4:] != ("brain", session, ".system_generated", "logs") or log.name not in (
         "transcript.jsonl",
         "transcript_full.jsonl",
@@ -54,7 +55,7 @@ def _antigravity_directory(log, session):
     return unquote(uri.path, errors="strict")
 
 
-def launch_directory(registration):
+def launch_directory(registration: dict[str, Any]) -> Path | None:
     """Return an absolute native directory without resolving its symlinks."""
     host, session, log_path = (registration.get(key) for key in ("host", "session", "log"))
     if not session or not isinstance(log_path, str):

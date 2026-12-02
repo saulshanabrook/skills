@@ -3,6 +3,9 @@
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+type InboxQuestion = dict[str, Any]
 
 AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
@@ -214,7 +217,7 @@ END = "<!-- workstream-model:end -->"
 REFERENCE = Path(__file__).resolve().parent / "references" / "collaboration.md"
 
 
-def question_reply_id(question):
+def question_reply_id(question: InboxQuestion) -> str | None:
     """Return the native answer source for a submitted choice or a prose reply."""
     if question["state"] == "sent":
         return question.get("sent_reply_id")
@@ -223,17 +226,18 @@ def question_reply_id(question):
     return None
 
 
-def project_stage(scope, **facts):
+def project_stage(scope: str, **facts: bool | str) -> str:
     for transition in TRANSITIONS[scope]:
         guard = transition.guard
+        # Fallbacks name a fixed stage. The only dynamic stage uses the revision's stage string.
         if guard is None:
-            return transition.stage
+            return transition.stage  # ty: ignore[invalid-explicit-return]
         if facts[guard]:
-            return transition.stage if transition.stage is not None else facts[guard]
+            return transition.stage if transition.stage is not None else facts[guard]  # ty: ignore[invalid-explicit-return]
     raise ValueError("Lifecycle transitions need a fallback")
 
 
-def render_process_diagram():
+def render_process_diagram() -> str:
     paths = [
         (previous, transition.stage, label)
         for transitions in TRANSITIONS.values()
@@ -256,7 +260,7 @@ def render_process_diagram():
     )
 
 
-def render_reference():
+def render_reference() -> str:
     lines = [
         "### Executable lifecycle model",
         "",
@@ -382,7 +386,7 @@ def render_reference():
     return "\n".join(lines)
 
 
-def synced_reference(text):
+def synced_reference(text: str) -> str:
     before, start, remainder = text.partition(BEGIN)
     _, end, after = remainder.partition(END)
     if not start or not end:

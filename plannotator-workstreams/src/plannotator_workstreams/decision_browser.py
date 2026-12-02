@@ -2,7 +2,7 @@
 
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -14,10 +14,18 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import ModalScreen, Screen
+from textual.widget import Widget
 from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
+from textual.worker import Worker
 
 from .workstream_model import TEXTUAL_STAGE_STYLES
+
+type DiscussionSection = tuple[str, str, str]
+type DecisionDetail = tuple[str, str, str, str, str, list[DiscussionSection], str]
+type SnapshotLoader = Callable[[], DecisionSnapshot | None]
+type WorkstreamListRow = tuple[str, str, str, str, str]
+type WorkstreamKey = tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -32,7 +40,7 @@ class IndexSection:
 class DecisionSnapshot:
     title: str
     rows: Mapping[str, Content | str]
-    read_detail: Callable
+    read_detail: Callable[[str], DecisionDetail]
     select_item: Callable[[str], str | None]
     columns: str = ""
     aim: str = ""
@@ -47,7 +55,9 @@ class DecisionIndex(OptionList):
         Binding("enter", "select", "Open"),
     ]
 
-    def update_rows(self, previous, rows):
+    def update_rows(
+        self, previous: Mapping[WorkstreamKey, Content | str], rows: Mapping[WorkstreamKey, Content | str]
+    ) -> None:
         old_keys = list(previous)
         new_keys = list(rows)
         prefix = 0
@@ -67,7 +77,8 @@ class DecisionIndex(OptionList):
             self.remove_option_at_index(index)
         self.add_options(Option(rows[key]) for key in new_keys[prefix:])
         if selected in rows:
-            self.highlighted = new_keys.index(selected)
+            # The mapping only contains workstream keys, so a matching selection is present.
+            self.highlighted = new_keys.index(selected)  # ty: ignore[invalid-argument-type]
             self.call_after_refresh(self.scroll_to, y=scroll, animate=False, immediate=True)
         else:
             first = next(iter(rows), None)
@@ -79,7 +90,7 @@ class DecisionIndex(OptionList):
 class AimScreen(ModalScreen):
     BINDINGS = [Binding("escape", "dismiss", "Back", key_display="Esc")]
 
-    def __init__(self, aim):
+    def __init__(self, aim: str) -> None:
         super().__init__()
         self.aim = aim
 
@@ -88,14 +99,14 @@ class AimScreen(ModalScreen):
             yield Static(self.aim, markup=False)
         yield Footer()
 
-    def on_mount(self):
+    def on_mount(self) -> None:
         self.query_one(VerticalScroll).focus()
 
 
 class ResumeScreen(ModalScreen[bool]):
     BINDINGS = [Binding("escape", "dismiss(False)", "Cancel", key_display="Esc")]
 
-    def __init__(self, name, root, thread):
+    def __init__(self, name: str, root: str, thread: str) -> None:
         super().__init__()
         self.target = f"{name}\n{root}\n{thread}"
 
@@ -106,11 +117,11 @@ class ResumeScreen(ModalScreen[bool]):
                 yield Button("Cancel", id="cancel")
                 yield Button("Resume", id="resume", variant="primary")
 
-    def on_mount(self):
+    def on_mount(self) -> None:
         self.query_one("#cancel", Button).focus()
 
     @on(Button.Pressed)
-    def choose(self, event):
+    def choose(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id == "resume")
 
 
@@ -138,10 +149,10 @@ class IndexScreen(Screen):
         yield DecisionIndex(id="decisions", markup=False)
         yield Footer()
 
-    def on_mount(self):
+    def on_mount(self) -> None:
         self.query_one(OptionList).focus()
 
-    def check_action(self, action, parameters):
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "show_aim":
             return self.query_one("#index-aim", Static).display
         if action == "back":
@@ -155,20 +166,20 @@ class IndexScreen(Screen):
             )
         return super().check_action(action, parameters)
 
-    def action_show_aim(self):
+    def action_show_aim(self) -> None:
         aim = self.query_one("#index-aim", Static)
         if aim.display:
             self.app.push_screen(AimScreen(str(aim.content)))
 
-    def action_refresh_status(self):
+    def action_refresh_status(self) -> None:
         self.app.request_refresh()
 
-    def action_toggle_grouping(self):
+    def action_toggle_grouping(self) -> None:
         self.app.grouped = not self.app.grouped
         self.show_rows(self.selected_key)
         self.refresh_bindings()
 
-    def action_toggle_section(self, name):
+    def action_toggle_section(self, name: str) -> None:
         selected = self.selected_key
         if name in self.app.expanded_sections:
             self.app.expanded_sections.remove(name)
@@ -181,11 +192,11 @@ class IndexScreen(Screen):
         self.show_rows(selected)
 
     @property
-    def selected_key(self):
+    def selected_key(self) -> str | None:
         option = self.query_one(DecisionIndex).highlighted_option
         return option.id if option is not None and not option.disabled else None
 
-    def show_rows(self, selected):
+    def show_rows(self, selected: str | None) -> None:
         snapshot = self.app.snapshot
         if snapshot is None:
             return
@@ -223,19 +234,19 @@ class IndexScreen(Screen):
             choices.set_options(options)
         self.highlight_key(selected if selected in keys else next(iter(keys), None))
 
-    def highlight_key(self, key):
+    def highlight_key(self, key: str | None) -> None:
         choices = self.query_one(DecisionIndex)
         highlighted = choices.get_option_index(key) if key is not None else None
         if highlighted != choices.highlighted:
             choices.highlighted = highlighted
             choices.call_after_refresh(choices.scroll_to_highlight)
 
-    def action_back(self):
+    def action_back(self) -> None:
         if self.app.load_workstreams is not None:
             self.app.close_thread()
 
     @on(OptionList.OptionSelected, "#decisions")
-    def open_row(self, event):
+    def open_row(self, event: OptionList.OptionSelected) -> None:
         key = event.option.id
         if key in self.app.keys:
             self.app.push_screen(ReaderScreen(key))
@@ -249,12 +260,12 @@ class WorkstreamsScreen(Screen):
         Binding("u", "manage_workstream('resume')", "Resume"),
     ]
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
-        self.streams = {}
-        self.rows = {}
-        self.worker = None
-        self.action_worker = None
+        self.streams: dict[WorkstreamKey, str] = {}
+        self.rows: dict[WorkstreamKey, Content] = {}
+        self.worker: Worker[None] | None = None
+        self.action_worker: Worker[None] | None = None
 
     def compose(self) -> ComposeResult:
         yield Static("Workstreams", classes="screen-title", markup=False)
@@ -262,14 +273,14 @@ class WorkstreamsScreen(Screen):
         yield DecisionIndex(id="workstreams", markup=False)
         yield Footer()
 
-    def on_mount(self):
+    def on_mount(self) -> None:
         self.query_one(DecisionIndex).focus()
 
-    def action_refresh_workstreams(self):
+    def action_refresh_workstreams(self) -> None:
         if self.worker is None or self.worker.is_finished:
             self.worker = self.fetch_workstreams()
 
-    def action_manage_workstream(self, action):
+    def action_manage_workstream(self, action: str) -> None:
         if self.action_worker is not None and not self.action_worker.is_finished:
             return
         highlighted = self.query_one(DecisionIndex).highlighted
@@ -280,7 +291,7 @@ class WorkstreamsScreen(Screen):
         name = self.streams[(root, thread)]
         title = f"{action.capitalize()} · {name}"
 
-        def dispatch(confirmed):
+        def dispatch(confirmed: bool | None) -> None:
             if confirmed:
                 self.app.notify("Running…", title=title, markup=False)
                 self.action_worker = self.run_workstream_action(action, root, thread, title)
@@ -291,7 +302,7 @@ class WorkstreamsScreen(Screen):
             dispatch(True)
 
     @work(thread=True)
-    def run_workstream_action(self, action, root, thread, title):
+    def run_workstream_action(self, action: str, root: str, thread: str, title: str) -> None:
         command = [
             sys.executable,
             "-I",
@@ -329,7 +340,7 @@ class WorkstreamsScreen(Screen):
         self.app.call_from_thread(self.action_refresh_workstreams)
 
     @work(thread=True)
-    def fetch_workstreams(self):
+    def fetch_workstreams(self) -> None:
         load_workstreams = self.app.load_workstreams
         try:
             streams = load_workstreams() if load_workstreams is not None else None
@@ -337,7 +348,7 @@ class WorkstreamsScreen(Screen):
             streams = None
         self.app.call_from_thread(self.show_workstreams, streams)
 
-    def show_workstreams(self, streams):
+    def show_workstreams(self, streams: Sequence[WorkstreamListRow] | None) -> None:
         status = self.query_one("#hub-status", Static)
         if streams is None:
             status.update("Refresh unavailable")
@@ -355,7 +366,7 @@ class WorkstreamsScreen(Screen):
         self.query_one(DecisionIndex).update_rows(previous, self.rows)
 
     @on(OptionList.OptionSelected, "#workstreams")
-    async def open_workstream(self, event):
+    async def open_workstream(self, event: OptionList.OptionSelected) -> None:
         thread_loader = self.app.thread_loader
         if thread_loader is None:
             self.app.notify("Workstream details are unavailable", severity="warning")
@@ -365,7 +376,7 @@ class WorkstreamsScreen(Screen):
 
 
 class DiscussionSource(Collapsible):
-    def __init__(self, title, body, message_id):
+    def __init__(self, title: str, body: str, message_id: str) -> None:
         self.message_id = message_id
         self.source_markdown = body
         super().__init__(
@@ -376,7 +387,7 @@ class DiscussionSource(Collapsible):
         )
 
     @on(Collapsible.Expanded)
-    async def load_source(self):
+    async def load_source(self) -> None:
         content = self.query_one(Markdown)
         if content.source != self.source_markdown:
             await content.update(self.source_markdown)
@@ -395,14 +406,14 @@ class ReaderScreen(Screen):
         Binding("k", "scroll_up", "Scroll up", show=False),
     ]
 
-    def __init__(self, key):
+    def __init__(self, key: str) -> None:
         super().__init__()
         self.key = key
-        self.detail = None
+        self.detail: DecisionDetail | None = None
         self.refresh_pending = False
 
     @property
-    def index(self):
+    def index(self) -> int | None:
         return self.app.keys.index(self.key) if self.key in self.app.keys else None
 
     def compose(self) -> ComposeResult:
@@ -417,10 +428,10 @@ class ReaderScreen(Screen):
             yield Vertical(id="reader-card")
         yield Footer()
 
-    async def on_mount(self):
+    async def on_mount(self) -> None:
         await self.show_decision()
 
-    def update_status(self):
+    def update_status(self) -> None:
         status = self.app.refresh_status
         index = self.index
         self.refresh_pending = False
@@ -434,7 +445,7 @@ class ReaderScreen(Screen):
         self.query_one("#previous", Button).disabled = index is None or index == 0
         self.query_one("#next", Button).disabled = index is None or index == len(self.app.keys) - 1
 
-    async def refresh_decision(self):
+    async def refresh_decision(self) -> None:
         if not self.is_current or self.detail is None:
             return
         index = self.index
@@ -449,7 +460,7 @@ class ReaderScreen(Screen):
         else:
             self.update_status()
 
-    async def show_decision(self, *, preserve_position=False):
+    async def show_decision(self, *, preserve_position: bool = False) -> None:
         index = self.index
         if index is None:
             return
@@ -468,7 +479,7 @@ class ReaderScreen(Screen):
                 if source.has_focus_within:
                     focused_source = source.message_id
         await card.remove_children()
-        content = [
+        content: list[Widget] = [
             Static(title, id="outcome", markup=False),
             Static(Content.assemble((status, color), f" · {metadata}"), classes="muted", markup=False),
             Static("", id="ordinal", classes="muted", markup=False),
@@ -492,7 +503,7 @@ class ReaderScreen(Screen):
         self.update_status()
 
     @on(Button.Pressed, "#index")
-    def action_index(self):
+    def action_index(self) -> None:
         index = self.app.index_screen
         assert index is not None
         if self.key in self.app.keys:
@@ -502,25 +513,25 @@ class ReaderScreen(Screen):
         choices.focus(scroll_visible=False)
 
     @on(Button.Pressed, "#previous")
-    async def action_previous_decision(self):
+    async def action_previous_decision(self) -> None:
         index = self.index
         if index is not None and index > 0:
             self.key = self.app.keys[index - 1]
             await self.show_decision()
 
     @on(Button.Pressed, "#next")
-    async def action_next_decision(self):
+    async def action_next_decision(self) -> None:
         index = self.index
         if index is not None and index < len(self.app.keys) - 1:
             self.key = self.app.keys[index + 1]
             await self.show_decision()
 
-    async def action_reload_decision(self):
+    async def action_reload_decision(self) -> None:
         self.app.request_refresh()
         if not self.selections and self._mouse_down_offset is None and self.index is not None:
             await self.show_decision(preserve_position=True)
 
-    def action_discussion(self):
+    def action_discussion(self) -> None:
         sections = list(self.query(DiscussionSource))
         if not sections:
             return
@@ -528,7 +539,7 @@ class ReaderScreen(Screen):
         target.collapsed = not target.collapsed
         target.scroll_visible(animate=False, top=True)
 
-    def action_copy_decision(self):
+    def action_copy_decision(self) -> None:
         selection = self.get_selected_text()
         if selection:
             self.app.copy_to_clipboard(selection)
@@ -544,10 +555,10 @@ class ReaderScreen(Screen):
             sections.append(sources)
         self.app.copy_to_clipboard("\n\n".join(sections))
 
-    def action_scroll_down(self):
+    def action_scroll_down(self) -> None:
         self.query_one(VerticalScroll).scroll_down(animate=False)
 
-    def action_scroll_up(self):
+    def action_scroll_up(self) -> None:
         self.query_one(VerticalScroll).scroll_up(animate=False)
 
 
@@ -593,22 +604,30 @@ class DecisionBrowser(App):
     CollapsibleTitle { text-wrap: nowrap; text-overflow: ellipsis; }
     """
 
-    def __init__(self, thread_title, load_snapshot, item=None, *, load_workstreams=None, thread_loader=None):
+    def __init__(
+        self,
+        thread_title: str,
+        load_snapshot: SnapshotLoader | None,
+        item: str | None = None,
+        *,
+        load_workstreams: Callable[[], Sequence[WorkstreamListRow] | None] | None = None,
+        thread_loader: Callable[[str, str], SnapshotLoader] | None = None,
+    ) -> None:
         super().__init__()
         self.thread_title = thread_title
         self.load_snapshot = load_snapshot
         self.load_workstreams = load_workstreams
         self.thread_loader = thread_loader
-        self.index_screen = None
+        self.index_screen: IndexScreen | None = None
         self.item = item
         self.keys: list[str] = []
         self.grouped = True
         self.expanded_sections: set[str] = set()
         self.refresh_status = ""
-        self.refresh_worker = None
-        self.snapshot = None
+        self.refresh_worker: Worker[None] | None = None
+        self.snapshot: DecisionSnapshot | None = None
 
-    async def open_thread(self, title, loader):
+    async def open_thread(self, title: str, loader: SnapshotLoader | None) -> None:
         self.thread_title = title
         self.load_snapshot = loader
         self.keys = []
@@ -621,30 +640,31 @@ class DecisionBrowser(App):
         await self.push_screen(self.index_screen)
         self.request_refresh()
 
-    def close_thread(self):
+    def close_thread(self) -> None:
         self.index_screen = None
         self.pop_screen()
         self.refresh_visible()
 
-    def refresh_visible(self):
+    def refresh_visible(self) -> None:
         if isinstance(self.screen, WorkstreamsScreen):
             self.screen.action_refresh_workstreams()
         else:
             self.request_refresh()
 
-    def request_refresh(self):
+    def request_refresh(self) -> None:
         if self.index_screen is not None and (self.refresh_worker is None or self.refresh_worker.is_finished):
             self.refresh_worker = self.fetch_snapshot(self.index_screen, self.load_snapshot)
 
     @work(thread=True)
-    def fetch_snapshot(self, index_screen, load_snapshot):
+    def fetch_snapshot(self, index_screen: IndexScreen, load_snapshot: SnapshotLoader | None) -> None:
         try:
-            snapshot = load_snapshot()
+            # A missing loader follows the same unavailable path as a failed load.
+            snapshot = load_snapshot()  # ty: ignore[not-callable]
         except OSError, AttributeError, KeyError, TypeError, ValueError:
             snapshot = None
         self.call_from_thread(self.apply_snapshot, snapshot, index_screen)
 
-    def apply_snapshot(self, snapshot: DecisionSnapshot | None, target=None):
+    def apply_snapshot(self, snapshot: DecisionSnapshot | None, target: IndexScreen | None = None) -> None:
         index_screen = self.index_screen
         if (
             index_screen is None
@@ -705,11 +725,11 @@ class DecisionBrowser(App):
             else:
                 self.notify(f"No decision record matches {item!r}.", severity="warning")
 
-    def read_detail(self, key):
+    def read_detail(self, key: str) -> DecisionDetail:
         assert self.snapshot is not None
         return self.snapshot.read_detail(key)
 
-    def copy_to_clipboard(self, text):
+    def copy_to_clipboard(self, text: str) -> None:
         if sys.platform == "darwin":
             # iTerm2 can block clipboard writes sent over the terminal (OSC 52).
             try:
@@ -727,7 +747,7 @@ class DecisionBrowser(App):
             return
         super().copy_to_clipboard(text)
 
-    async def on_mount(self):
+    async def on_mount(self) -> None:
         if self.load_workstreams is None:
             await self.open_thread(self.thread_title, self.load_snapshot)
         else:

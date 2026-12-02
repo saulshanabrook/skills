@@ -4,6 +4,8 @@ import json
 import os
 import re
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from . import team
 from .handoffs import native_owner
@@ -12,7 +14,7 @@ HELLO = "Hello: registered and subscribed"
 HELLO_LABEL = re.compile(team.HOST_LABEL.pattern, re.IGNORECASE)
 
 
-def _timestamp(value):
+def _timestamp(value: object) -> datetime | None:
     if isinstance(value, str):
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -23,7 +25,7 @@ def _timestamp(value):
     return None
 
 
-def _latest_attempts(roster, now):
+def _latest_attempts(roster: Path, now: datetime) -> dict[str, tuple[datetime, Path, dict[str, Any], dict[str, Any]]]:
     latest = {}
     for path in sorted((roster / "startup").glob("*.json")):
         try:
@@ -48,7 +50,7 @@ def _latest_attempts(roster, now):
     return latest
 
 
-def startup_findings(thread, now):
+def startup_findings(thread: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
     """Describe missing observations for each host's latest startup attempt."""
     thread_id = thread["thread_id"]
     roster = team.roster_dir(thread_id)

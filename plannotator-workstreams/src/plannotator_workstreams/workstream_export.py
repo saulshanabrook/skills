@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 from contextlib import closing
+from pathlib import Path
+from typing import Any
 
 from . import team
 from .handoffs import message_owner
@@ -29,7 +31,9 @@ EXPORT_STAGES = frozenset(
 EXPORT_PROCESSES = frozenset(("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE"))
 
 
-def export_evidence(journal, thread_id, *, after=None, until=None, topic=None):
+def export_evidence(
+    journal: Path, thread_id: str, *, after: str | None = None, until: str | None = None, topic: str | None = None
+) -> dict[str, Any]:
     """Read the Inbox journals only and project their allowlisted portable facts."""
     if not isinstance(thread_id, str) or not team.THREAD_ID.fullmatch(thread_id):
         raise ValueError("Supply an Inbox thread ID")
@@ -179,7 +183,7 @@ def export_evidence(journal, thread_id, *, after=None, until=None, topic=None):
     }
 
 
-def export_markdown(packet):
+def export_markdown(packet: dict[str, Any]) -> str:
     """Present exactly the evidence in the portable packet."""
     scope, cutoff, questions = packet["interval"], packet["cutoff"], packet["questions"]
     lines = [

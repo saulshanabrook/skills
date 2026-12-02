@@ -3,20 +3,24 @@
 import hashlib
 import json
 import re
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
+from typing import Any
 
 from . import team
-from .handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
+from .handoffs import HANDOFF_ID, Owner, message_owner, native_owner, project_handoffs, registered_by_session
 from .native_idle import stamp
 from .native_usage import select_child_usage, usage_snapshot
-from .routing_compliance import LEAVES, classify_route, parse_delegation
+from .routing_compliance import LEAVES, RouteClassification, classify_route, parse_delegation
 from .workstream_health import health_question_records, health_snapshot, runtime_and_usage
 from .workstream_model import QUESTION_STATES
 
 RECIPIENTS = {"all"}.union(*team.ADDRESS_ALIASES.values())
 
 
-def inbox_interval(thread, after, until):
+def inbox_interval(
+    thread: dict[str, Any], after: str | None, until: str | None
+) -> tuple[dict[str, Any], list[team.InboxMessage], datetime | None, datetime | None]:
     """Keep the causal prefix for state and the requested slice for event selection."""
     messages = thread["messages"]
     index = {message["id"]: i for i, message in enumerate(messages)}
@@ -36,22 +40,26 @@ def inbox_interval(thread, after, until):
     return thread | {"messages": messages[:stop]}, messages[start:stop], lower, upper
 
 
-def topic_sources(entry):
+def topic_sources(entry: team.DecisionEntry) -> set[str]:
     """Source IDs used by the audit and export topic selections."""
+    # Both callers supply entries selected for having a topic.
     return {
         entry.message_id,
-        *entry.topic.sources,
-        *entry.topic.revisions,
+        *entry.topic.sources,  # ty: ignore[missing-union-attribute]
+        *entry.topic.revisions,  # ty: ignore[missing-union-attribute]
         *entry.related,
         *(delivery.source["id"] for delivery in entry.deliveries),
         *(check.source["id"] for check in entry.checks),
     }
 
 
-def inbox_topic_selection(entries, selected, topic):
+def inbox_topic_selection(
+    entries: Iterable[team.DecisionEntry], selected: list[team.InboxMessage], topic: str | None
+) -> tuple[list[team.DecisionEntry], list[team.InboxMessage]]:
     topics = [entry for entry in entries if entry.topic is not None]
     if topic is not None:
-        topics = [entry for entry in topics if entry.topic.key == topic]
+        # The first filter retains only entries with a topic.
+        topics = [entry for entry in topics if entry.topic.key == topic]  # ty: ignore[missing-union-attribute]
         if len(topics) != 1:
             raise ValueError("Topic is outside this thread")
         sources = topic_sources(topics[0])
@@ -59,7 +67,14 @@ def inbox_topic_selection(entries, selected, topic):
     return topics, selected
 
 
-def observe(thread, now=None, *, inspect_native=False, bounded_native=False, entries=None):
+def observe(
+    thread: dict[str, Any],
+    now: datetime | None = None,
+    *,
+    inspect_native: bool = False,
+    bounded_native: bool = False,
+    entries: team.DecisionEntries | None = None,
+) -> dict[str, Any]:
     """Live evidence, optionally using the status view's bounded native read."""
     now = now or datetime.now(UTC)
     sessions = runtime_and_usage(thread, now, include_native=inspect_native, bounded_native=bounded_native)
@@ -147,22 +162,25 @@ def observe(thread, now=None, *, inspect_native=False, bounded_native=False, ent
     return result
 
 
-def addresses(body):
+def addresses(body: str) -> list[str]:
     address = team.ADDRESS_LINE.match(body)
     if not address:
         return []
     return sorted(RECIPIENTS.intersection(name.strip().casefold() for name in address[1].split(",")))
 
 
-def dispatch_timing(route, post, native):
+def dispatch_timing(
+    route: RouteClassification, post: team.InboxMessage, native: dict[str, Any] | None
+) -> Mapping[str, object]:
     """Distinguish a below-table dispatch from a later claim about the child."""
     if route["verdict"] != "below":
         return route
     posted = stamp(post.get("created_at"))
-    started = stamp(native.get("started_at"))
+    # classify_route only emits "below" for a matched native node.
+    started = stamp(native.get("started_at"))  # ty: ignore[missing-union-attribute]
     # The parent notification witnesses completion by its date. It cannot
     # establish that a post before the notification was a dispatch.
-    returned = stamp(native.get("completed_at") or (native.get("subagent_tokens_source") or {}).get("at"))
+    returned = stamp(native.get("completed_at") or (native.get("subagent_tokens_source") or {}).get("at"))  # ty: ignore[missing-union-attribute]
     timing = {
         name: when.isoformat()
         for name, when in (("posted_at", posted), ("started_at", started), ("returned_by", returned))
@@ -177,7 +195,9 @@ def dispatch_timing(route, post, native):
     return result | {"verdict": "unknown", "reason": "unverified_dispatch_timing"}
 
 
-def delegation_records(messages, owners, nodes):
+def delegation_records(
+    messages: Iterable[team.InboxMessage], owners: Mapping[str, Owner], nodes: Iterable[dict[str, Any]]
+) -> dict[str, Any]:
     """Match explicitly linked children inside the author's registered native tree."""
     children = {}
     roots = set()
@@ -241,17 +261,17 @@ def delegation_records(messages, owners, nodes):
 
 
 def report(
-    thread,
+    thread: dict[str, Any],
     *,
-    after=None,
-    until=None,
-    topic=None,
-    as_of=None,
-    audit=False,
-    offline=False,
-    archived_cards=None,
-    child=None,
-):
+    after: str | None = None,
+    until: str | None = None,
+    topic: str | None = None,
+    as_of: datetime | None = None,
+    audit: bool = False,
+    offline: bool = False,
+    archived_cards: Mapping[str, list[dict[str, Any]]] | None = None,
+    child: str | None = None,
+) -> dict[str, Any]:
     """Project exact Inbox bounds and separately scoped native observations."""
     if audit and child is not None:
         raise ValueError("--child applies only to usage")
@@ -371,13 +391,14 @@ def report(
         "interval": interval,
         "registrations": [{"host": node["host"], "session": node["session"]} for node in roots],
         "timeline": timeline,
+        # inbox_topic_selection retains only entries with a topic.
         "topics": [
             {
-                "id": entry.topic.key,
-                "process": entry.topic.process,
+                "id": entry.topic.key,  # ty: ignore[missing-union-attribute]
+                "process": entry.topic.process,  # ty: ignore[missing-union-attribute]
                 "stage": entry.stage,
-                "revision": entry.topic.revision or None,
-                "revisions": list(entry.topic.revisions),
+                "revision": entry.topic.revision or None,  # ty: ignore[missing-union-attribute]
+                "revisions": list(entry.topic.revisions),  # ty: ignore[missing-union-attribute]
                 "deliveries": [
                     {
                         "source": delivery.source["id"],
@@ -439,14 +460,14 @@ def report(
     return evidence | {"evidence_digest": hashlib.sha256(frozen.encode()).hexdigest()}
 
 
-def usage_coverage(usage):
+def usage_coverage(usage: dict[str, Any]) -> str:
     details = [reason.replace("_", " ") for reason in usage["reasons"] if reason != "node_limit"]
     if "node_limit" in usage["reasons"]:
         details.append(f"cap {usage['node_limit_per_root']} nodes per root")
     return usage["coverage"] + (f" ({', '.join(details)})" if details else "")
 
 
-def report_markdown(report):
+def report_markdown(report: dict[str, Any]) -> str:
     usage = report.get("usage", report)
     lines = [f"Observed `{usage['as_of']}` · `{usage['scope']}` · {usage_coverage(usage)}."]
     if selection := usage.get("selection"):

@@ -5,10 +5,11 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 
-def session_root(host, session, log):
+def session_root(host: str, session: str, log: Path) -> Path:
     """Use the recorded transcript's native layout when it identifies the home."""
     if host == "codex":
         if log.name.endswith(f"-{session}.jsonl"):
@@ -30,7 +31,7 @@ def session_root(host, session, log):
     return Path(os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or "~/.gemini/antigravity-cli").expanduser()
 
 
-def claude_session_live(directory, session):
+def claude_session_live(directory: Path, session: str) -> bool:
     for marker in directory.glob("*.json"):
         if not marker.stem.isdecimal():
             continue
@@ -71,7 +72,7 @@ def claude_session_live(directory, session):
     return False
 
 
-def is_session_live(registration):
+def is_session_live(registration: dict[str, Any]) -> bool:
     host = registration["host"]
     session = str(UUID(registration["session"]))
     log = Path(registration.get("log", "")).expanduser()

@@ -1,6 +1,7 @@
 """Project explicit Inbox handoffs including historical named waits and transfers."""
 
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from uuid import UUID
 
@@ -37,7 +38,7 @@ class Handoff:
     source_ids: tuple[str, ...] = ()
 
 
-def native_owner(host, session):
+def native_owner(host: object, session: object) -> Owner | None:
     if not isinstance(host, str) or host not in HOST_ALIASES or not isinstance(session, str):
         return None
     try:
@@ -46,15 +47,15 @@ def native_owner(host, session):
         return None
 
 
-def registered_by_session(owners):
-    matches = {}
+def registered_by_session(owners: Iterable[Owner | None]) -> dict[str, Owner]:
+    matches: dict[str, set[Owner]] = {}
     for owner in owners:
         if owner is not None:
             matches.setdefault(owner.session, set()).add(owner)
     return {session: next(iter(group)) for session, group in matches.items() if len(group) == 1}
 
 
-def message_owner(message, registered_sessions):
+def message_owner(message: team.InboxMessage, registered_sessions: Mapping[str, Owner] | None) -> Owner | None:
     author = message.get("author") or {}
     if author.get("kind") != "agent":
         return None
@@ -65,13 +66,13 @@ def message_owner(message, registered_sessions):
 
 
 def project_handoffs(
-    messages,
+    messages: Iterable[team.InboxMessage],
     *,
-    registered_sessions=None,
+    registered_sessions: Mapping[str, Owner] | None = None,
     rejected_acceptances: list[tuple[str, str, Owner | None]] | None = None,
-):
+) -> dict[str, Handoff]:
     """Replay one thread’s deduplicated messages in first-append order."""
-    entries = {}
+    entries: dict[str, Handoff] = {}
     for message in messages:
         owner = message_owner(message, registered_sessions)
         if owner is None and (rejected_acceptances is None or (message.get("author") or {}).get("kind") != "agent"):
