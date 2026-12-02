@@ -171,8 +171,10 @@ class PostLintTest(unittest.TestCase):
         warnings = {
             "format": "Use Delegation:",
             "shape": "Use one set of valid key=value",
+            "child path": "Put the native child ID without slashes",
             "leaf": "Name the routing leaf",
             "settings": "Give a usable model=",
+            "effort": "Set the Delegation effort= to one of",
             "reason": "End the Delegation record",
         }
         valid = "child=example leaf=Deep model=gpt-6.2-sol effort=high"
@@ -181,6 +183,8 @@ class PostLintTest(unittest.TestCase):
             ("Delegation: child=example leaf=Deep; reason=Check history.", ("settings",)),
             ("Delegation: child=example leaf=Deep model=pending; reason=Check history.", ("settings",)),
             ("Delegation: child=example leaf=Deep tier=not-a-tier; reason=Check history.", ("settings",)),
+            ("Delegation: child=example leaf=Deep model=opus effort=default; reason=Check history.", ("effort",)),
+            ("Delegation: child=run/agent leaf=Deep tier=pro; reason=Check history.", ("child path",)),
             ("Delegation: child=example leaf=deep-learning tier=pro; reason=Check history.", ("leaf",)),
             ("Delegation: Mechanical because I chose it.", ("format",)),
             (f"Delegation: {valid} leaf=Deep; reason=Check history.", ("shape",)),
@@ -252,7 +256,10 @@ class PostLintTest(unittest.TestCase):
         self.assertEqual(team.post_lint(at_limit + "x"), [])
 
     def test_standalone_lint_uses_stdin_or_file_without_opening_thread_state(self):
-        body = "To: person\nT0: x — Need → FIX"
+        body = (
+            "To: person\nT0: x — Need → FIX\n"
+            "Delegation: child=run/agent leaf=Deep model=opus effort=default; reason=Review."
+        )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "draft.md"
             path.write_text(body, encoding="utf-8")
@@ -1070,38 +1077,44 @@ class SharedThreadTest(unittest.TestCase):
                 )
 
     def test_post_pins_only_unpinned_canonical_delegations(self):
-        session = self.ids["agy"]
+        session = self.ids["claude"]
         receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread})
-        fields = "Delegation: leaf=Deep tier=pro child=example"
+        fields = "Delegation: leaf=Deep model=opus effort=high child=a012345678"
         dispatch = f"{fields}; reason=Check the actual CLI."
+        correction = fields.replace("effort=high", "effort=xhigh")
+        historical = "Delegation: (child=a012345678 leaf=Deep). Earlier format."
         unchanged = (
             f"{fields} route-table=2026-11-30; reason=Earlier dispatch.\r\n"
-            f"{fields} route-table={TABLE_PIN}; reason=Explicit current pin.\n"
+            f"{correction} route-table={TABLE_PIN}; reason=Correct the recorded effort.\n"
             f"{fields} route-table=2026-12-31; reason=Future pin.\n"
             f"> {dispatch}\n"
             f"```markdown\n{dispatch}\n```\n"
-            f":::question\n{dispatch}\n:::\n"
-            f"Delegation: (child=example leaf=Deep). Earlier format."
+            f":::question\n{dispatch}\n:::"
         )
         for source, stored in (
             (
                 f"{dispatch}\r\n{unchanged}",
-                f"**agy:** {fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\r\n{unchanged}",
+                f"**claude:** {fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\r\n{unchanged}",
             ),
             (
                 f"To: codex\n{dispatch}\n{unchanged}",
-                f"To: codex\n**agy:**\n{fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\n{unchanged}",
+                f"To: codex\n**claude:**\n{fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\n{unchanged}",
             ),
-            (f"**claude:**\n{dispatch}", f"**agy:** **claude:**\n{dispatch}"),
+            (f"**agy:**\n{dispatch}", f"**claude:** **agy:**\n{dispatch}"),
+            (historical, f"**claude:** {historical}"),
         ):
             with (
                 self.subTest(source=source),
                 patch.object(sys, "stdin", io.StringIO(source)),
                 patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
-                contextlib.redirect_stderr(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()) as err,
             ):
-                self.cli("post", "--host", "agy", "--session", session, "--key", "dispatch")
+                self.cli("post", "--host", "claude", "--session", session, "--key", "dispatch")
                 self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], stored)
+                if source == historical:
+                    self.assertIn("Use one set of valid key=value fields", err.getvalue())
+                else:
+                    self.assertEqual(err.getvalue(), "")
 
     def test_post_to_person_from_file_suppresses_only_confirmed_receipt(self):
         self.post("msg_prior")
@@ -1167,7 +1180,10 @@ class SharedThreadTest(unittest.TestCase):
     def test_post_lint_is_advisory_and_does_not_echo_source_text(self):
         session = self.ids["agy"]
         receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}, indent=2) + "\n"
-        details = "Shipped: private-result\nReach: private-destination\nDelegation: private-assignment"
+        details = (
+            "Shipped: private-result\nReach: private-destination\nDelegation: private-assignment\n"
+            "Delegation: child=private-root/private-agent leaf=Deep model=opus effort=default; reason=Review."
+        )
         body = "**agy:**\nTo: private-recipient\n" + details
         expected = {
             "project_path": str(Path.cwd().resolve()),
@@ -1207,10 +1223,10 @@ class SharedThreadTest(unittest.TestCase):
                 if isinstance(stderr, io.StringIO) and not stderr.closed:
                     warnings = stderr.getvalue().splitlines()
                     self.assertNotIn("private-", stderr.getvalue())
-                    self.assertEqual(len(warnings), 5 if mode == "enabled" else 0)
+                    self.assertEqual(len(warnings), 7 if mode == "enabled" else 0)
                     self.assertTrue(all(line.startswith("workstream-thread post: ") for line in warnings))
         self.assertEqual(calls, [calls[0]] * len(calls))
-        lint_fails.assert_called_once_with(expected["body"])
+        lint_fails.assert_called_once_with(expected["body"], delegation_only=False)
         stderr_fails.write.assert_called_once()
 
     def test_oversized_lint_inputs_preserve_send_and_receipt(self):

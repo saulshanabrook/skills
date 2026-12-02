@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from http.client import HTTPConnection, HTTPException
 from itertools import chain
 from pathlib import Path
-from typing import Any, NotRequired, TypedDict, cast
+from typing import Any, Literal, NotRequired, TypedDict, cast
 from uuid import UUID
 
 from . import workstream_model as model
@@ -34,7 +34,7 @@ from .legacy_compat import (
     LEGACY_DELIVERY,
     legacy_capture_fields,
 )
-from .routing_compliance import LEAVES, TABLE_PIN, parse_delegation
+from .routing_compliance import EFFORTS, LEAVES, TABLE_PIN, parse_delegation
 
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
@@ -335,11 +335,13 @@ NATIVE_CARD_START = re.compile(rf" {{0,3}}:::[ \t]*(?:question|{'|'.join(sorted(
 DELEGATION_DIAGNOSTICS = {
     "format": "Use Delegation: leaf=<leaf> model=<model> or tier=<tier>, followed by ; reason=<reason>.",
     "structured fields": "Use one set of valid key=value fields in each Delegation record.",
+    "child path": "Put the native child ID without slashes in the Delegation child= field.",
     "leaf": (
         f"Name the routing leaf with leaf= using one of {', '.join(leaf.title() for leaf in LEAVES)}. "
         "Put the child's role in reason=."
     ),
     "settings": "Give a usable model= or Antigravity tier= in the Delegation record.",
+    "effort": f"Set the Delegation effort= to one of {', '.join(EFFORTS)}.",
     "reason": "End the Delegation record with ; reason= followed by the routing reason.",
 }
 RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
@@ -618,7 +620,12 @@ def lint_capture_shape(line: str, candidate: str, capture_block: bool) -> tuple[
     return capture, bool(capture_like or (separator and CAPTURE_ARROW_SYMBOL.search(candidate, separator.end() + 1)))
 
 
-def post_lint(body: str) -> list[str]:
+def delegation_diagnostics(line: str) -> Iterator[str]:
+    if len(line) <= POST_LINT_LINE_LIMIT and (record := parse_delegation(line)) and not record.skipped:
+        yield from (DELEGATION_DIAGNOSTICS[missing] for missing in record.missing)
+
+
+def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
     """Advise on explicit record syntax in a post after its host label is applied."""
     from .handoffs import ACTIONS as HANDOFF_ACTIONS
     from .handoffs import MARKER as HANDOFF_MARKER
@@ -628,7 +635,7 @@ def post_lint(body: str) -> list[str]:
         return []
     diagnostics = []
     first = body.partition("\n")[0].removesuffix("\r")
-    if ADDRESS_CANDIDATE.match(first):
+    if not delegation_only and ADDRESS_CANDIDATE.match(first):
         address = ADDRESS_LINE.fullmatch(first)
         if not address or any(
             recipient.strip().casefold() not in POST_LINT_RECIPIENTS for recipient in address[1].split(",")
@@ -639,6 +646,16 @@ def post_lint(body: str) -> list[str]:
     if HOST_LABEL.match(content):
         # Keep the text attributed to a second host opaque to lint.
         return diagnostics
+    headers, _, closure, _, details = record_headers(content, historical=False)
+    if delegation_only:
+        return list(
+            dict.fromkeys(
+                diagnostic
+                for line in unfenced_lines(details, skip_cards=True)
+                if line is not None
+                for diagnostic in delegation_diagnostics(line.rstrip())
+            )
+        )
     content_lines = unfenced_lines(content, skip_cards=True)
     if content == body:
         next(content_lines, None)  # The first line was checked above.
@@ -669,7 +686,6 @@ def post_lint(body: str) -> list[str]:
         else:
             break
 
-    headers, _, closure, _, details = record_headers(content, historical=False)
     if closure and not headers.get("resolves"):
         diagnostics.append("Add a valid leading Resolves header to a closed record.")
     opening = capture_block = delivery_block = True
@@ -710,8 +726,7 @@ def post_lint(body: str) -> list[str]:
                 diagnostics.append(f"Put {name.title()} in the leading header block before the body.")
         if header := ROUND_HEADER.fullmatch(candidate):
             diagnostics.append(f"Put {header[1]} in the leading header block before the body.")
-        if bounded and (delegation := parse_delegation(line)) and not (delegation.skipped or delegation.canonical):
-            diagnostics.extend(DELEGATION_DIAGNOSTICS[missing] for missing in delegation.missing)
+        diagnostics.extend(delegation_diagnostics(line))
         shipped_marker = SHIPPED_SUMMARY.match(line)
         partial_marker = PARTIAL_SUMMARY.match(line)
         metadata = METADATA_LINE.fullmatch(line)
@@ -768,6 +783,15 @@ def post_lint(body: str) -> list[str]:
         if partial:
             diagnostics.append("Use only one of Shipped and Partial in a report.")
     return list(dict.fromkeys(diagnostics))
+
+
+def warn_post_lint(body: str, action: Literal["post", "piece"]) -> None:
+    # Keep the send path available even if lint or stderr fails.
+    with contextlib.suppress(Exception):
+        stderr = sys.stderr
+        if stderr is not None and not stderr.closed:
+            for diagnostic in post_lint(body, delegation_only=action == "piece"):
+                print(f"workstream-thread {action}: {diagnostic}", file=stderr)
 
 
 def question_entry(message: InboxMessage, name: str, question: model.InboxQuestion) -> DecisionEntry:
@@ -1972,12 +1996,7 @@ def main() -> None:
         if not a.key or (not body.strip() and not ADDRESS_LINE.fullmatch(source)):
             raise ValueError("Provide a message on stdin or --body-file and a stable --key")
         body = prefix + stamp_delegation_pins(body)
-        # Keep the send path available even if lint or stderr fails.
-        with contextlib.suppress(Exception):
-            stderr = sys.stderr
-            if stderr is not None and not stderr.closed:
-                for diagnostic in post_lint(body):
-                    print(f"workstream-thread post: {diagnostic}", file=stderr)
+        warn_post_lint(body, "post")
         payload = {
             "project_path": reg["project"],
             "reply_to": reply_to,

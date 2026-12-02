@@ -103,7 +103,10 @@ def parse_delegation(line: str) -> Delegation | None:
         ("tokens", r"[0-9]{1,15}"),
     ):
         if key in fields and not re.fullmatch(pattern, fields[key]):
-            malformed = True
+            if key == "child" and "/" in fields[key]:
+                missing.append("child path")
+            else:
+                malformed = True
     if malformed:
         missing.append("structured fields")
     if fields.get("leaf", "").casefold() not in LEAVES:
@@ -113,9 +116,11 @@ def parse_delegation(line: str) -> Delegation | None:
     if "tier" in fields:
         usable = fields["tier"] in AGY_TIERS and "model" not in fields and "effort" not in fields
     else:
-        usable = native_model and ("effort" not in fields or fields["effort"] in EFFORTS)
+        usable = native_model
     if not usable:
         missing.append("settings")
+    if "effort" in fields and fields["effort"] not in EFFORTS:
+        missing.append("effort")
     first_word, field_assignment, _ = reason.strip().partition("=")
     explicit_reason = bool(separator and reason_key.casefold() == "reason" and assignment)
     if (

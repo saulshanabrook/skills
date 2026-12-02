@@ -203,15 +203,26 @@ def test_quiet_piece_then_exact_addressed_wake_and_idempotent_retries(stream):
     assert len(stream.calls.read_text().splitlines()) == 3
 
 
-def test_piece_pins_canonical_delegation_without_changing_frozen_bytes(stream):
+def test_piece_warns_on_malformed_delegation_and_pins_canonical_records(stream):
     stream.append(DRIVER, driver_body())
     raw = stream.path / "codex.raw"
     summary = (
         "Delegation: leaf=Deep model=gpt-6.2-sol effort=high; reason=Check the proposal.\n"
         "Delegation: leaf=Deep model=gpt-6.2-sol effort=high route-table=2026-11-30; reason=Recheck history.\n"
-        "```text\nDelegation: leaf=Deep model=gpt-6.2-sol effort=high; reason=Example.\n```"
+        "Delegation: leaf=Deep model=opus effort=default child=private-root/private-agent; reason=Check references.\n"
+        "Shipped: This piece mentions a result.\n"
+        "```text\nDelegation: leaf=Deep model=gpt-6.2-sol effort=high; reason=Example.\nDelegation: Example.\n```\n"
+        ":::question\nDelegation: Example.\n:::\n> Delegation: Example.\n    Delegation: Example."
     )
-    first = result(stream.launch(CODEX, summary=summary))
+    proc = stream.launch(CODEX, summary=summary)
+    stdout, stderr = proc.communicate(timeout=15)
+    assert proc.returncode == 0, stderr
+    assert stderr.splitlines() == [
+        "workstream-thread piece: Put the native child ID without slashes in the Delegation child= field.",
+        "workstream-thread piece: Set the Delegation effort= to one of "
+        "none, minimal, low, medium, high, xhigh, max, ultra.",
+    ]
+    first = json.loads(stdout)
     assert result(stream.launch(CODEX, summary=summary)) == first
     folder = stream.member(CODEX) / "pieces"
     assert (folder / f"{DRIVER}.raw").read_bytes() == raw.read_bytes()
