@@ -11,18 +11,20 @@ Use one Inbox thread per workstream on the same Mac and OS account, identified b
 
 ## Join or resume
 
-For a manual join, set `PROJECT` to the Inbox project, `THREAD_ID` to its thread ID and `HOST` to `codex`, `claude` or `agy`.
+For a manual join, set `PROJECT="$PWD"` (dir path, defaults to cwd—not a short name), `THREAD_ID` (`msg_…`) and `HOST` (`codex`, `claude`, `agy`).
 
 ```sh
+# workstream: list | status [ROW] [--json] | start | resume | pause | config
+# workstream-thread: threads | join | start | status | catch-up | history --json (NDJSON) | post | decisions | usage | audit
 workstream-thread threads --project "$PROJECT"
 workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"
 case "$HOST" in codex|agy) workstream-thread start "$THREAD_ID" --host "$HOST" ;; esac
 workstream-thread status "$THREAD_ID"
 ```
 
-Claude’s Workstreams plugin manages `wait` and `ack`. The `session-managed` status describes registration. Check the session for a loaded plugin or an existing manual wait. Leave a plugin-managed wait alone. Without the plugin, keep one manual `workstream-thread wait "$THREAD_ID" --host claude` in the background. After handling its batch, run `workstream-thread ack "$THREAD_ID" --host claude --token "$TOKEN"` and restart that wait. For recovery, scope `stop` to this thread and session, then rejoin to enable delivery. A broad `pkill` can interrupt other sessions.
+Claude’s plugin manages `wait`/`ack`; `session-managed` marks registration. Check for a loaded plugin or existing manual wait first and leave plugin waits alone; otherwise keep one background `workstream-thread wait "$THREAD_ID" --host claude`, run `workstream-thread ack "$THREAD_ID" --host claude --token "$TOKEN"` per batch, and restart. Recover via thread-scoped `stop` + rejoin (never `pkill`).
 
-On a fresh join, catch up and post this standalone hello before any capture. Its automatic host label counts. Send it once. Each post takes stdin and a stable retry key.
+On a fresh join, run `workstream-thread catch-up` and post this hello once via stdin with `--key` before any capture (host label counts):
 
 ```sh
 printf '%s\n' 'Hello: registered and subscribed' | workstream-thread post "$THREAD_ID" --host "$HOST" --key "hello-$THREAD_ID"
@@ -54,8 +56,8 @@ Assign a single clear bug, prescribed edit or factual question directly to its o
 | What can you establish from the request and existing decisions? | Next action |
 | --- | --- |
 | The owner can answer from facts, or the person is supplying context. | Answer directly (`ANSWER`) or acknowledge as appropriate (`NOTE`). |
-| The request prescribes a scoped correction in the owner’s write set. An existing check or comparison with prescribed wording settles acceptance. Behavior, interfaces and shared policy stay as agreed. | Coordinator makes the direct `FIX` and checks it. No delegation record is needed. |
-| The request and the affected code’s documented contract settle user-visible behavior. Internal implementation choices, effects across callers or acceptance checks require judgment. | Delegate the `FIX` within the owner’s domain. Isolate the candidate on a branch or worktree, give a fresh bounded builder the implementation and checks, then obtain [independent candidate review](references/collaboration.md#4-independent-reviews-blind-fences-and-handoffs). |
+| Scoped owner-domain edit (e.g. `ruff format`, non-behavioral lint, doc typos; behavior-changing lint is reviewed). Existing checks or prescribed wording settle acceptance; interfaces and policy stay as agreed. | Coordinator makes the direct `FIX` and checks it (tool/tests + diff read; no worktree or child). |
+| The request and the affected code’s documented contract settle user-visible behavior. Internal implementation choices, effects across callers or acceptance checks require judgment. | Delegate the `FIX` within the owner’s domain. Use its own branch (a worktree only while other writers are active), give a fresh bounded builder the implementation and checks, then obtain [independent candidate review](references/collaboration.md#4-independent-reviews-blind-fences-and-handoffs). |
 | One proposal anchored in the request or delivered decisions specifies the change, owner and acceptance condition and needs shared assent. | Route `CONSENT` to the active hosts. |
 | Name two materially different viable user-visible or shared outcomes and cite the evidence leaving the choice open. A reasoned material objection can reopen a choice settled by peer consent. | Run one `EXPLORE` round. Each participating host dispatches a fresh designer (read-only on the repo; scratch probes and commands permitted) before forming its piece. Hold working-tree edits until the posted `decision:`; read-only inspection and scratch probes can proceed. [Proposal forming and blind pieces](references/collaboration.md#idea-intake) |
 

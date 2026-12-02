@@ -3,13 +3,16 @@
 import re
 from dataclasses import dataclass
 
-# Snapshot of references/model-routing.md. Its normative rows, fallbacks and
-# host review dates are checked together in test_routing_compliance.
-TABLE_PIN = "2026-11-30"
+# Snapshots of references/model-routing.md. A route-table pin names one revision of the
+# normative rows and fallbacks, so a dispatch that cites an older pin keeps its original
+# classification. The host documentation check dates are separate (DOC_CHECK_PIN).
+# The current rows, fallbacks and review dates are checked in test_routing_compliance.
+TABLE_PIN = "2026-12-02"
+DOC_CHECK_PIN = "2026-11-30"
 LEAVES = ("mechanical", "bounded", "deep", "frontier")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 PRIMARY = {
-    "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "medium")),
+    "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "high")),
     "claude": (("haiku", "medium"), ("sonnet", "medium"), ("opus", "high"), ("fable", "high")),
     "agy": ("flash_lite", "flash", "pro", "pro"),
 }
@@ -20,9 +23,27 @@ FALLBACK = {
         ("gpt-6.2-astra", "medium"),
         ("gpt-6.2-sol", "xhigh"),
     ),
+    "claude": (("sonnet", "medium"), ("opus", "medium"), ("sonnet", "xhigh"), ("opus", "xhigh")),
+    "agy": ("flash", "pro", None, None),
+}
+# The 2026-11-30 revision is frozen as literal data. It must never be derived from the current
+# rows or fallbacks, so a later table revision cannot rewrite how older dispatches are classified.
+PRIMARY_2026_11_30 = {
+    "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "medium")),
+    "claude": (("haiku", "medium"), ("sonnet", "medium"), ("opus", "high"), ("fable", "high")),
+    "agy": ("flash_lite", "flash", "pro", "pro"),
+}
+FALLBACK_2026_11_30 = {
+    "codex": (
+        ("gpt-6.2-sol", "medium"),
+        ("gpt-6.2-astra", "medium"),
+        ("gpt-6.2-astra", "medium"),
+        ("gpt-6.2-sol", "xhigh"),
+    ),
     "claude": (("sonnet", "medium"), ("opus", "medium"), ("sonnet", "high"), ("opus", "high")),
     "agy": ("flash", "pro", None, None),
 }
+POLICIES = {"2026-11-30": (PRIMARY_2026_11_30, FALLBACK_2026_11_30), TABLE_PIN: (PRIMARY, FALLBACK)}
 
 # Only recognize the Claude resolutions named by the dated policy.
 CLAUDE_MODEL = re.compile(r"claude-(?:(haiku|sonnet|opus)-5-5|(fable)-5-2)(?:-[0-9]{8})?")
@@ -111,19 +132,21 @@ def parse_delegation(line: str) -> Delegation | None:
 
 def classify_route(host, leaf, node, *, table_pin=None):
     """Return advisory metadata only. The caller supplies the stable dispatch/child join."""
-    pin = TABLE_PIN if table_pin == TABLE_PIN else None
+    policy = POLICIES.get(table_pin) if isinstance(table_pin, str) else None
+    pin = table_pin if policy else None
 
     def result(verdict, reason):
         return {"verdict": verdict, "reason": reason, "table_pin": pin}
 
     if pin is None:
         return result("unknown", "unverified_table_pin")
-    if not isinstance(host, str) or host not in PRIMARY:
+    primary_rows, fallback_rows = policy
+    if not isinstance(host, str) or host not in primary_rows:
         return result("unknown", "unknown_host")
     if not isinstance(leaf, str) or leaf.lower() not in LEAVES:
         return result("unknown", "unknown_leaf")
     index = LEAVES.index(leaf.lower())
-    primary = PRIMARY[host]
+    primary = primary_rows[host]
     expected = primary[index]
     if not isinstance(node, dict):
         return result("unknown", "missing_settings")
@@ -158,7 +181,7 @@ def classify_route(host, leaf, node, *, table_pin=None):
         actual = (family, effort)
     if actual == expected:
         return result("primary", "matches_primary")
-    if actual == FALLBACK[host][index]:
+    if actual == fallback_rows[host][index]:
         return result("fallback", "matches_fallback")
     if actual in primary:
         direction = "above" if primary.index(actual) > index else "below"

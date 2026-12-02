@@ -4,7 +4,18 @@ from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
-from routing_compliance import FALLBACK, LEAVES, PRIMARY, TABLE_PIN, classify_route, parse_delegation  # noqa: E402 - import the checked-out scripts
+from routing_compliance import (  # noqa: E402 - import the checked-out scripts
+    DOC_CHECK_PIN,
+    FALLBACK,
+    FALLBACK_2026_11_30,
+    LEAVES,
+    POLICIES,
+    PRIMARY,
+    PRIMARY_2026_11_30,
+    TABLE_PIN,
+    classify_route,
+    parse_delegation,
+)
 
 
 class RoutingComplianceTest(unittest.TestCase):
@@ -23,7 +34,7 @@ class RoutingComplianceTest(unittest.TestCase):
                 "leaf": "Deep",
                 "model": "gpt-6.2-sol",
                 "effort": "high",
-                "route-table": TABLE_PIN,
+                "route-table": "2026-11-30",
                 "tokens": "42",
             },
         )
@@ -41,7 +52,7 @@ class RoutingComplianceTest(unittest.TestCase):
                 {
                     "child": "native-123",
                     "leaf": "Deep",
-                    "route-table": TABLE_PIN,
+                    "route-table": "2026-11-30",
                     "tokens": "42",
                 },
                 ("structured fields", "settings", "reason"),
@@ -82,14 +93,15 @@ class RoutingComplianceTest(unittest.TestCase):
             ("claude", "Claude Code", tuple(leaf.title() for leaf in LEAVES)),
         ):
             body = source.split(f"### {section}\n", 1)[1].split("\n### ", 1)[0]
-            self.assertIn(f"Documentation checked {TABLE_PIN}.", body)
+            self.assertIn(f"Documentation checked {DOC_CHECK_PIN}.", body)
             for group in groups:
                 settings = [FALLBACK[host][LEAVES.index(leaf.lower())] for leaf in group.split(" or ")]
                 self.assertEqual(len(set(settings)), 1)
                 model, effort = settings[0]
                 self.assertIn(f"{group} → `{model}` {effort}.", body)
         body = source.split("### Antigravity\n", 1)[1].split("\n### ", 1)[0]
-        self.assertIn(f"Checked {TABLE_PIN} on Antigravity CLI", body)
+        self.assertIn(f"Checked {DOC_CHECK_PIN} on Antigravity CLI", body)
+        self.assertIn(f"Route table pin {TABLE_PIN}", source)
         mechanical, bounded, *higher = FALLBACK["agy"]
         self.assertIn(f"Mechanical falls back to `{mechanical}` and Bounded to `{bounded}`", body)
         self.assertIn("Deep and Frontier both request `pro`", body)
@@ -102,7 +114,8 @@ class RoutingComplianceTest(unittest.TestCase):
             ("Deep", "gpt-6.2-sol", "xhigh", "above"),
             ("Deep", "gpt-6.2-astra", "medium", "fallback"),
             ("Mechanical", "gpt-6.2-sol", "medium", "fallback"),
-            ("Mechanical", "gpt-6.2-astra", "medium", "above"),
+            ("Mechanical", "gpt-6.2-astra", "high", "above"),
+            ("Mechanical", "gpt-6.2-astra", "medium", "off-table"),
             ("Frontier", "gpt-6-luna", "high", "below"),
             ("Frontier", "gpt-6.2-sol", "xhigh", "fallback"),
             ("Bounded", "gpt-5.6-sol", "high", "off-table"),
@@ -114,7 +127,8 @@ class RoutingComplianceTest(unittest.TestCase):
     def test_claude_alias_and_resolution(self):
         for requested, observed, effort, expected in (
             ("fable", "claude-fable-5-2", "high", "primary"),
-            ("opus", "claude-opus-5-5-20261130", "high", "fallback"),
+            ("opus", "claude-opus-5-5-20261130", "xhigh", "fallback"),
+            ("opus", "claude-opus-5-5-20261130", "high", "below"),
             ("haiku", "claude-haiku-5-5", "medium", "below"),
             ("fable", "claude-fable-5-2", None, "unknown"),
             ("fable", "claude-fable-9-9", "high", "unknown"),
@@ -164,6 +178,43 @@ class RoutingComplianceTest(unittest.TestCase):
                 self.assertEqual(result["verdict"], "unknown")
                 self.assertEqual(result["table_pin"], pin if pin == TABLE_PIN else None)
                 self.assertNotIn(secret, str(result))
+
+    def test_effort_never_drops_within_a_model_family(self):
+        efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+        for host in ("codex", "claude"):
+            seen = {}
+            for leaf, (model, effort) in zip(LEAVES, PRIMARY[host], strict=True):
+                with self.subTest(host=host, leaf=leaf):
+                    self.assertGreaterEqual(efforts.index(effort), efforts.index(seen.get(model, effort)))
+                seen[model] = effort
+
+    def test_older_pin_keeps_its_own_classification(self):
+        self.assertEqual(set(POLICIES), {"2026-11-30", TABLE_PIN})
+        # The historical rows are explicit data, never derived from the current table.
+        self.assertEqual(
+            PRIMARY_2026_11_30["codex"],
+            (
+                ("gpt-6-luna", "high"),
+                ("gpt-6.2-sol", "medium"),
+                ("gpt-6.2-sol", "high"),
+                ("gpt-6.2-astra", "medium"),
+            ),
+        )
+        self.assertEqual(PRIMARY_2026_11_30["claude"], PRIMARY["claude"])
+        self.assertEqual(FALLBACK_2026_11_30["codex"][3], ("gpt-6.2-sol", "xhigh"))
+        self.assertIsNot(PRIMARY_2026_11_30, PRIMARY)
+        self.assertIsNot(FALLBACK_2026_11_30, FALLBACK)
+        for model, effort, old, new in (
+            ("gpt-6.2-astra", "medium", "primary", "below"),
+            ("gpt-6.2-astra", "high", "above", "primary"),
+        ):
+            node = {"settings": {"model": model, "effort": effort}}
+            with self.subTest(model=model, effort=effort):
+                self.assertEqual(classify_route("codex", "Frontier", node, table_pin="2026-11-30")["verdict"], old)
+                self.assertEqual(classify_route("codex", "Frontier", node, table_pin=TABLE_PIN)["verdict"], new)
+        node = {"settings": {"model": "gpt-6.2-astra", "effort": "high"}}
+        unknown = classify_route("codex", "Frontier", node, table_pin="2026-01-01")
+        self.assertEqual(unknown["reason"], "unverified_table_pin")
 
 
 if __name__ == "__main__":
