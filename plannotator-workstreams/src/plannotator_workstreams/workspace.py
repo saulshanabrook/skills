@@ -1455,17 +1455,23 @@ def main():
         "--json", action="store_true", help="Print Status and explicitly inspect native findings as JSON"
     )
     parser.add_argument("--view", choices=STATUS_VIEWS, help="List the rows counted in one status lane")
+    parser.add_argument("--plain", "--no-tui", action="store_true", help="Print status without opening the TUI")
+    parser.add_argument("--aim", action="store_true", help="Print only the current workstream aim")
     try:
         if len(sys.argv) == 1 and sys.stdin.isatty() and sys.stdout.isatty():
             browse_workstreams()
             return
-        args = parser.parse_args()
+        args = parser.parse_args(["list"] if len(sys.argv) == 1 else None)
         if args.task is not None and args.action != "start":
             parser.error("--task applies only to start")
         if args.json and args.action != "status":
             parser.error("--json applies only to status")
         if args.view and (args.action != "status" or args.item):
             parser.error("--view applies to status without an item")
+        if args.plain and args.action != "status":
+            parser.error("--plain applies only to status")
+        if args.aim and (args.action != "status" or args.item or args.view or args.json):
+            parser.error("--aim applies to status without an item, --view, or --json")
         if args.no_codex_memory and args.action != "start":
             parser.error("--no-codex-memory applies only to start")
         if args.action == "config":
@@ -1497,7 +1503,7 @@ def main():
             parser.error(f"{args.action} requires a thread name or ID")
         if args.action == "status":
             if args.host or args.session or args.cwd or args.layout or args.dry_run:
-                parser.error("Use status THREAD [ITEM | --view LANE] [--project DIR] [--json]")
+                parser.error("Use status THREAD [ITEM | --view LANE | --aim] [--project DIR] [--plain] [--json]")
             thread, project = args.thread, args.project
             if not team.THREAD_ID.fullmatch(thread):
                 thread, _, project = resolve_thread(
@@ -1505,11 +1511,18 @@ def main():
                     project.expanduser() if project else Path.cwd(),
                     registered=project is None,
                 )
-            if sys.stdin.isatty() and sys.stdout.isatty() and not (args.json or args.view):
+            if not (args.json or args.view or args.plain or args.aim) and sys.stdin.isatty() and sys.stdout.isatty():
                 browse_workstreams(thread, project, args.item)
                 return
             data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True).strip())
             record = team.read_window_decisions(data_dir / "inbox" / "inbox.json", thread, project)
+            if args.aim:
+                projection, _ = status_projection(record, data_dir, {})
+                aim = projection.entries.aim
+                if aim is None:
+                    raise ValueError(f"No current aim recorded for {thread}.")
+                print(aim.text)
+                return
             observation = observe(record, bounded_native=True) if args.json or not args.item else None
             registered = (
                 registered_by_session(
@@ -1574,19 +1587,30 @@ def main():
                     print(shlex.join(command))
                 else:
                     subprocess.run(command, check=True)
-                    Console(highlight=False).print(
-                        Text(f"Paused {host}", style="yellow"),
-                        "Inbox notifications. Quit its terminal session when ready.",
-                        soft_wrap=True,
-                    )
+                    label = f"Paused {host}"
+                    detail = "Inbox notifications. Quit its terminal session when ready."
+                    if sys.stdout.isatty():
+                        Console(highlight=False).print(Text(label, style="yellow"), detail, soft_wrap=True)
+                    else:
+                        print(label, detail)
             return
         panes = launch_plan(args, launch=True)
         if args.dry_run:
             for name, command in panes:
                 print(f"{name}\n  {command}")
+    except BrokenPipeError:
+        raise
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"{exc}\n")
 
 
+def cli():
+    try:
+        with team.cli_stdout():
+            main()
+    except BrokenPipeError as exc:
+        sys.exit(str(exc))
+
+
 if __name__ == "__main__":
-    main()
+    cli()

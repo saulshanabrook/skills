@@ -7,6 +7,7 @@ import sqlite3
 from collections import Counter, deque
 from datetime import datetime
 from pathlib import Path
+from uuid import UUID
 
 from . import team
 from .handoffs import message_owner, native_owner, registered_by_session
@@ -29,8 +30,8 @@ MODELS = {
 }
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 CLAUDE_ALIASES = {"haiku", "sonnet", "opus", "fable", "inherit"}
-CLAUDE_AGENT = re.compile(r"a[0-9a-f]{6,40}\Z")
-CLAUDE_COMPLETION = re.compile(r"\A<task-notification>\s*<task-id>(a[0-9a-f]{6,40})</task-id>")
+CLAUDE_AGENT = re.compile(r"a[0-9a-f]{6,40}")
+CLAUDE_COMPLETION = re.compile(rf"\A<task-notification>\s*<task-id>({CLAUDE_AGENT.pattern})</task-id>")
 CLAUDE_USAGE_TRAILER = re.compile(
     r"</result>\s*<usage>\s*<subagent_tokens>([0-9]{1,15})</subagent_tokens>\s*"
     r"<tool_uses>[0-9]{1,15}</tool_uses>\s*<duration_ms>[0-9]{1,15}</duration_ms>\s*"
@@ -845,4 +846,37 @@ def usage_snapshot(thread, *, as_of, after=None, until=None):
             "nodes": len(nodes),
             "nodes_with_tokens": sum(row["tokens"] is not None for row in nodes),
         },
+    }
+
+
+def select_child_usage(usage, child):
+    """Return one native child and the bounds used to observe it."""
+    claude_id = CLAUDE_AGENT.fullmatch(child)
+    try:
+        child_uuid = str(UUID(child))
+    except ValueError as exc:
+        if not claude_id:
+            raise ValueError("Use the native child UUID (Codex or agy) or Claude agent ID for --child") from exc
+        child_uuid = None
+    children = [row for row in usage["nodes"] if row["parent_id"] is not None]
+    matches = [row for row in children if claude_id and row["host"] == "claude" and row["session"] == child]
+    if child_uuid is not None:
+        matches.extend(
+            row
+            for row in children
+            if row["host"] in ("codex", "agy")
+            and (owner := native_owner(row["host"], row["session"])) is not None
+            and owner.session == child_uuid
+        )
+    if not matches:
+        raise ValueError(f"Native child {child} is outside the selected thread or observation bounds")
+    if len(matches) != 1:
+        raise ValueError(f"Native child {child} has multiple attributions in the selected thread")
+    (row,) = matches
+    child_id = child if row["host"] == "claude" else child_uuid
+    return {key: value for key, value in usage.items() if key not in ("nodes", "totals", "coverage", "reasons")} | {
+        "selection": {"scope": "selected_native_child", "child_id": child_id, "native_id": row["id"]},
+        "nodes": [row],
+        "coverage": row["coverage"],
+        "reasons": row["reasons"],
     }

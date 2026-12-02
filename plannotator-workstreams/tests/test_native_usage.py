@@ -1,9 +1,12 @@
+import io
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -23,11 +26,11 @@ class NativeUsageTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
-        self.roster = self.home / "roster"
+        self.thread = {"thread_id": "msg_Test", "messages": []}
+        self.roster = self.home / "plannotator-workstreams" / self.thread["thread_id"]
         p = patch.object(usage.team, "roster_dir", return_value=self.roster)
         p.start()
         self.addCleanup(p.stop)
-        self.thread = {"thread_id": "msg_Test", "messages": []}
 
     def register(self, host, path, sid=ROOT):
         dest = self.roster / host / sid / "registration.json"
@@ -255,11 +258,12 @@ class NativeUsageTests(unittest.TestCase):
             record(CHILD, 1000),
             record(ROOT, 12, LATER),
         )
+        child_started = "2026-12-01T12:45:00Z"
         self.log(
             child,
             {
                 "type": "session_meta",
-                "timestamp": LATER,
+                "timestamp": child_started,
                 "payload": {
                     "id": CHILD,
                     "source": {
@@ -272,12 +276,49 @@ class NativeUsageTests(unittest.TestCase):
                     },
                 },
             },
+            record(CHILD, 0, child_started),
             record(CHILD, 4, LATER),
         )
         self.assertEqual(self.snapshot()["totals"]["tokens"]["codex"], {"input_tokens": 16, "output_tokens": 0})
         old = self.snapshot(until=CUTOFF)
         self.assertEqual(len(old["nodes"]), 1)
         self.assertEqual(old["nodes"][0]["tokens"], {"input_tokens": 9, "output_tokens": 0})
+        journal = self.home / "messages.jsonl"
+        with journal.open("w") as handle:
+            thread = self.thread["thread_id"]
+            for seq, (mid, when) in enumerate(
+                ((thread, AT), ("msg_cutoff", CUTOFF.isoformat()), ("msg_later", LATER)), 1
+            ):
+                post = {"id": mid, "thread_id": thread, "created_at": when, "author": {"kind": "person"}}
+                print(json.dumps({"seq": seq, "kind": "message", "record": post}), file=handle)
+        argv = ["workstream-thread", "usage", thread, "--journal", str(journal), "--child", CHILD]
+        for mode in ("--json", "--ready"):
+            with (
+                self.subTest(mode=mode),
+                patch.object(sys, "argv", [*argv, "--after", "msg_cutoff", "--until", "msg_later", mode]),
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                usage.team.main()
+            if mode == "--json":
+                selected = json.loads(out.getvalue())
+                self.assertEqual(selected["selection"]["scope"], "selected_native_child")
+                self.assertEqual(selected["selection"]["native_id"], f"codex:{CHILD}")
+                self.assertNotIn("totals", selected)
+                self.assertEqual(selected["inventory_scope"], "dated_evidence_from_current_inventory")
+                self.assertEqual(selected["interval"]["after"], CUTOFF.isoformat())
+                self.assertEqual(selected["observed_through"], datetime.fromisoformat(LATER).isoformat())
+                (row,) = selected["nodes"]
+                self.assertEqual(row["tokens"], {"input_tokens": 4, "output_tokens": 0})
+            else:
+                self.assertIn(f"1/1 selected child metered · codex:{CHILD} input_tokens=4", out.getvalue())
+        with (
+            patch.object(sys, "argv", [*argv, "--until", "msg_cutoff", "--json"]),
+            redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            usage.team.main()
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("outside the selected thread or observation bounds", err.getvalue())
         self.log(
             child,
             {"type": "session_meta", "timestamp": LATER, "payload": {"id": CHILD, "source": "cli"}},
@@ -286,6 +327,101 @@ class NativeUsageTests(unittest.TestCase):
         damaged = self.snapshot()
         self.assertIsNone(damaged["totals"]["tokens"]["codex"])
         self.assertEqual(damaged["nodes"][1]["reasons"], ["unreadable_native_log"])
+
+    def test_claude_child_cli_uses_dated_usage_bounds(self):
+        root = self.home / "projects/proj" / f"{ROOT}.jsonl"
+        agent = "a012345678"
+        self.register("claude", root)
+        row = {
+            "type": "assistant",
+            "sessionId": ROOT,
+            "timestamp": AT,
+            "message": {"id": "root", "usage": {"input_tokens": 10, "output_tokens": 2}},
+        }
+        self.log(root, row)
+        child = dict(row, agentId=agent, isSidechain=True, timestamp=LATER)
+        self.log(
+            root.parent / ROOT / "subagents" / f"agent-{agent}.jsonl",
+            dict(child, message={"id": "child", "usage": {"input_tokens": 8, "output_tokens": 1}}),
+            dict(child, timestamp="2026-12-01T14:00:00Z", message={"id": "future", "usage": {"output_tokens": 9}}),
+        )
+        journal = self.home / "messages.jsonl"
+        thread = self.thread["thread_id"]
+        with journal.open("w") as handle:
+            for seq, (mid, when) in enumerate(
+                ((thread, AT), ("msg_cutoff", CUTOFF.isoformat()), ("msg_later", LATER)), 1
+            ):
+                post = {"id": mid, "thread_id": thread, "created_at": when, "author": {"kind": "person"}}
+                print(json.dumps({"seq": seq, "kind": "message", "record": post}), file=handle)
+        argv = [
+            sys.executable,
+            "-B",
+            "-m",
+            "plannotator_workstreams.team",
+            "usage",
+            thread,
+            "--journal",
+            str(journal),
+            "--child",
+            agent,
+            "--json",
+        ]
+        env = os.environ | {"XDG_STATE_HOME": str(self.home)}
+        selected = subprocess.run(
+            [*argv, "--after", "msg_cutoff", "--until", "msg_later"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual((selected.returncode, selected.stderr), (0, ""))
+        evidence = json.loads(selected.stdout)
+        self.assertEqual(evidence["selection"]["native_id"], f"claude:{ROOT}:{agent}")
+        self.assertEqual(evidence["selection"]["child_id"], agent)
+        self.assertNotIn("totals", evidence)
+        self.assertEqual(evidence["interval"]["after"], CUTOFF.isoformat())
+        self.assertEqual(evidence["observed_through"], datetime.fromisoformat(LATER).isoformat())
+        (node,) = evidence["nodes"]
+        self.assertEqual(node["tokens"], {"input_tokens": 8, "output_tokens": 1})
+        omitted = subprocess.run([*argv, "--until", "msg_cutoff"], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual((omitted.returncode, omitted.stdout), (1, ""))
+        self.assertIn("outside the selected thread or observation bounds", omitted.stderr)
+
+    def test_child_selection_rejects_roots_ambiguous_children_and_friendly_names(self):
+        root = usage.new_node("codex", ROOT, f"codex:{ROOT}", None)
+        one = usage.new_node("codex", CHILD, root["id"], root["id"])
+        two = usage.new_node("agy", CHILD, f"agy:{ROOT}", f"agy:{ROOT}")
+        claude_agent = "a012345678"
+        claude_roots = (f"claude:{ROOT}", f"claude:{CHILD}")
+        claude = [usage.new_node("claude", claude_agent, parent, parent) for parent in claude_roots]
+        data = {"nodes": [root, one, two, *claude]}
+        for child, message in (
+            (ROOT, "outside the selected thread"),
+            (GRANDCHILD, "outside the selected thread"),
+            ("a123456", "outside the selected thread"),
+            (CHILD, "multiple attributions"),
+            (claude_agent, "multiple attributions"),
+            ("/root/task", "native child UUID"),
+            ("a12345", "native child UUID"),
+        ):
+            with self.subTest(child=child), self.assertRaisesRegex(ValueError, message):
+                usage.select_child_usage(data, child)
+
+    def test_child_selection_preserves_compact_uuids_and_detects_matching_claude_ids(self):
+        compact = "a" + "f" * 31
+        canonical = str(UUID(compact))
+        root = f"agy:{ROOT}"
+        agy = usage.new_node("agy", canonical, root, root)
+        root = f"claude:{ROOT}"
+        claude = usage.new_node("claude", compact, root, root)
+        selected = usage.select_child_usage({"nodes": [agy]}, compact)
+        self.assertEqual(selected["selection"]["child_id"], canonical)
+        selected = usage.select_child_usage({"nodes": [claude]}, compact)
+        self.assertEqual(selected["selection"]["child_id"], compact)
+        with self.assertRaisesRegex(ValueError, "outside the selected thread"):
+            usage.select_child_usage({"nodes": [claude]}, canonical)
+        with self.assertRaisesRegex(ValueError, "multiple attributions"):
+            usage.select_child_usage({"nodes": [agy, claude]}, compact)
 
     def test_agy_parent_sources_unknown_vs_zero_and_node_cap(self):
         def transcript(sid, value):

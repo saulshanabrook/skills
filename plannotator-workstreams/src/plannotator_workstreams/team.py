@@ -120,7 +120,10 @@ def project_history(journal, thread=None, *, until=None):
 
 
 def history_command(args):
-    rows = project_history(journal_for(args.project.resolve(strict=True)), args.thread)
+    project = args.project.expanduser()
+    if args.action == "threads" and not project.is_dir():
+        raise ValueError(f"Project directory does not exist: {project}")
+    rows = project_history(journal_for(project.resolve(strict=True)), args.thread)
     if args.action == "threads":
         summaries = {}
         for seq, m in rows.values():
@@ -161,6 +164,8 @@ def history_command(args):
             continue
         if args.json:
             print(json.dumps({"cursor": seq, "message": m}, ensure_ascii=False))
+        elif args.compact:
+            print(compact_history_row(seq, m))
         else:
             author = m["author"]
             name = author.get("name") or author.get("kind")
@@ -174,6 +179,27 @@ def history_command(args):
         with lock(bookmark.with_suffix(".lock")):
             current = json.loads(bookmark.read_text()) if bookmark.exists() else 0
             save(bookmark, max(last, current))
+
+
+def compact_history_row(cursor, message):
+    """Render only the fields needed to identify and skim a message."""
+    author = message["author"]
+    name = author.get("name") or author.get("kind") or ""
+    reply = message.get("reply_to")
+    raw = message.get("body") or ""
+    sample = raw[:512]
+    first, _, remainder = message_content(sample).lstrip().partition("\n")
+    preview = first[:120]
+    if len(first) > 120 or remainder.strip() or len(raw) > len(sample):
+        preview += "…"
+    fields = [message["thread_id"], message["id"], message.get("created_at") or "", name[:40]]
+    if isinstance(reply, str) and THREAD_ID.fullmatch(reply):
+        fields.append(f"reply to {reply}")
+    if preview:
+        fields.append(preview)
+    # Keep each message on one printable line, including for terminal control characters.
+    safe = "  ".join("".join(char if char.isprintable() else " " for char in field[:128]) for field in fields)
+    return f"[{cursor}] {safe}"
 
 
 def transcript(host, session, override):
@@ -237,7 +263,7 @@ def scan(journal, state, thread, initial=False, limit=16):
 
 ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
 ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"}, "agy": {"agy", "antigravity"}}
-ADDRESS_RECIPIENTS = {"all"}.union(*ADDRESS_ALIASES.values())
+POST_LINT_RECIPIENTS = {"all", "person"}.union(*ADDRESS_ALIASES.values())
 ASK = re.compile(r"(claude(?: code)?|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
 ADDRESS_CANDIDATE = re.compile(r" {0,3}To[ \t]*:", re.IGNORECASE)
 DECISION_LINE = re.compile(
@@ -262,7 +288,9 @@ CAPTURE_CLASS_TAIL = re.compile(
     re.IGNORECASE,
 )
 CAPTURE_LINT_FORM = re.compile(r"[ \t][—–-][ \t].*?(?:→|⇒|->|=>)")
-# Lint runs before send. Cap both the scan and the input to shared record regexes.
+CAPTURE_SEPARATOR = re.compile(r"(?<=[ \t])[—–-](?=[ \t])")
+CAPTURE_ARROW_SYMBOL = re.compile(r"→|⇒|->|=>")
+# Lint runs before send. Cap the scan and keep backtracking regexes on short lines.
 POST_LINT_BODY_LIMIT = 8192
 POST_LINT_LINE_LIMIT = 512
 NATIVE_CARD_START = re.compile(rf" {{0,3}}:::[ \t]*(?:question|{'|'.join(sorted(model.OPERATIONAL_CARDS))})\b")
@@ -497,20 +525,38 @@ def delivery_fields(body, summary):
     return fields
 
 
+def lint_capture_shape(line, candidate, capture_block):
+    """Recognize long captures without backtracking over the title and need."""
+    slot = CAPTURE_LINT_SLOT.match(candidate)
+    tail = CAPTURE_CLASS_TAIL.search(candidate) if slot else None
+    canonical_slot = CAPTURE_SLOT.match(candidate)
+    capture_like = tail or (capture_block and canonical_slot)
+    if len(line) <= POST_LINT_LINE_LIMIT:
+        capture = tail and CAPTURE_LINE.fullmatch(line)
+        return bool(capture), bool(capture_like or (slot and CAPTURE_LINT_FORM.search(candidate)))
+    separator = CAPTURE_SEPARATOR.search(candidate) if slot else None
+    capture = False
+    if tail and canonical_slot and candidate == line and candidate[canonical_slot.end()] in " \t":
+        # Between the slot, separator, and arrow there must be two whitespace
+        # delimiters and a nonempty field, as in CAPTURE_LINE.
+        capture = CAPTURE_SEPARATOR.search(candidate, canonical_slot.end() + 3, tail.start() - 1) is not None
+    return capture, bool(capture_like or (separator and CAPTURE_ARROW_SYMBOL.search(candidate, separator.end() + 1)))
+
+
 def post_lint(body: str) -> list[str]:
     """Advise on explicit record syntax in a post after its host label is applied."""
     from .handoffs import MARKER as HANDOFF_MARKER
 
-    if len(body) > POST_LINT_BODY_LIMIT or any(len(line) > POST_LINT_LINE_LIMIT for line in body.splitlines()):
+    if len(body) > POST_LINT_BODY_LIMIT:
         return []
     diagnostics = []
     first = body.partition("\n")[0].removesuffix("\r")
     if ADDRESS_CANDIDATE.match(first):
         address = ADDRESS_LINE.fullmatch(first)
         if not address or any(
-            recipient.strip().casefold() not in ADDRESS_RECIPIENTS for recipient in address[1].split(",")
+            recipient.strip().casefold() not in POST_LINT_RECIPIENTS for recipient in address[1].split(",")
         ):
-            diagnostics.append("To must name comma-separated Workstreams hosts or all on the first line.")
+            diagnostics.append("To must name comma-separated Workstreams hosts, person, or all on the first line.")
 
     content = message_content(body)
     if HOST_LABEL.match(content):
@@ -547,13 +593,8 @@ def post_lint(body: str) -> list[str]:
             opening = capture_block = delivery_block = False
             continue
 
-        capture_tail = CAPTURE_LINT_SLOT.match(candidate) and CAPTURE_CLASS_TAIL.search(candidate)
-        capture = capture_tail and CAPTURE_LINE.fullmatch(line)
-        capture_like = (
-            capture_tail
-            or (capture_block and CAPTURE_SLOT.match(candidate))
-            or (CAPTURE_LINT_SLOT.match(candidate) and CAPTURE_LINT_FORM.search(candidate))
-        )
+        bounded = len(line) <= POST_LINT_LINE_LIMIT
+        capture, capture_like = lint_capture_shape(line, candidate, capture_block)
         if capture_like and not capture:
             diagnostics.append("Use an unindented Tn capture in the form Tn: Title — Need → CLASS.")
         elif capture and not capture_block:
@@ -578,7 +619,7 @@ def post_lint(body: str) -> list[str]:
                 diagnostics.append(f"Put {name.title()} in the leading header block before the body.")
         if header := ROUND_HEADER.fullmatch(candidate):
             diagnostics.append(f"Put {header[1]} in the leading header block before the body.")
-        if (delegation := parse_delegation(line)) and not (delegation.skipped or delegation.canonical):
+        if bounded and (delegation := parse_delegation(line)) and not (delegation.skipped or delegation.canonical):
             diagnostics.extend(DELEGATION_DIAGNOSTICS[missing] for missing in delegation.missing)
         shipped_marker = SHIPPED_SUMMARY.match(line)
         partial_marker = PARTIAL_SUMMARY.match(line)
@@ -587,7 +628,7 @@ def post_lint(body: str) -> list[str]:
             field = metadata[1].casefold()
             if (outcome or ("aim" in headers and field == "review-after")) and field in LEGACY_FIELD_REPLACEMENTS:
                 diagnostics.append(f"Use {LEGACY_FIELD_REPLACEMENTS[field]} instead of {metadata[1]}.")
-        if delivery_block and (shipped_marker or partial_marker) and INLINE_DELIVERY.search(line):
+        if bounded and delivery_block and (shipped_marker or partial_marker) and INLINE_DELIVERY.search(line):
             diagnostics.append("Use separate Ref and Reach fields instead of inline delivery metadata.")
         if headers.get("implements") and LEGACY_DELIVERY.match(line):
             diagnostics.append("Use Shipped with explicit Ref and Reach for delivery evidence.")
@@ -601,7 +642,7 @@ def post_lint(body: str) -> list[str]:
             misplaced_ask |= not opening or candidate != line
             saw_ask = True
             value = candidate.removeprefix("Asks: ")
-            if not ASK.sub("", value).strip(" ,\t"):
+            if bounded and not ASK.sub("", value).strip(" ,\t"):
                 for alias in dict.fromkeys(match[1].casefold() for match in ASK.finditer(value)):
                     if canonical := LEGACY_ASK_HOSTS.get(alias):
                         diagnostics.append(f"Use {canonical} instead of {alias} in Asks.")
@@ -619,7 +660,8 @@ def post_lint(body: str) -> list[str]:
 
     if misplaced_ask:
         diagnostics.append("Put Asks after leading structured fields and before prose.")
-    fields = delivery_fields(details, shipped or partial)
+    summary = shipped or partial
+    fields = delivery_fields(details, summary if len(summary) <= POST_LINT_LINE_LIMIT else "")
     if "reach" in fields and fields["reach"].lower() not in model.DELIVERY_REACHES:
         diagnostics.append("Reach must be local, branch, main, or released.")
     if partial and not headers.get("implements"):
@@ -1467,7 +1509,8 @@ def deliver(host, session, batch):
 
 def main():
     post_usage = "workstream-thread post THREAD --host HOST --key KEY < message.md"
-    p = argparse.ArgumentParser(description=__doc__, epilog=f"Post a body from stdin: {post_usage}")
+    post_body_help = f"Read a post body from stdin ({post_usage}) or --body-file FILE."
+    p = argparse.ArgumentParser(description=__doc__, epilog=post_body_help)
     p.add_argument(
         "action",
         choices=[
@@ -1475,6 +1518,7 @@ def main():
             "subscriptions",
             "post",
             "piece",
+            "lint",
             "pull",
             "release",
             "threads",
@@ -1504,9 +1548,13 @@ def main():
     p.add_argument("--ready", action="store_true", help="Print a one-line usage summary")
     p.add_argument("--limit", type=int)
     p.add_argument("--json", action="store_true", help="Structured JSON (JSON Lines for history)")
+    p.add_argument("--compact", action="store_true", help="Show one short line per history message")
     p.add_argument("--mark-read", action="store_true", help="Save the last printed catch-up cursor")
     p.add_argument("--all", action="store_true", help="History across all project threads")
     p.add_argument("--key", help="Stable retry key for one logical post")
+    p.add_argument("--reply-to", metavar="MSG_ID", help="Reply to a message in the registered thread")
+    p.add_argument("--body-file", metavar="FILE", type=Path, help="Read a post or lint body from FILE instead of stdin")
+    p.add_argument("--quiet", action="store_true", help="Suppress a confirmed post receipt on stdout")
     p.add_argument("--item", help="Explicit queue item for pull or release")
     p.add_argument("--expect", help="Expected queue predecessor message ID")
     p.add_argument("--host", choices=HOSTS)
@@ -1516,21 +1564,41 @@ def main():
     p.add_argument("--peer", choices=HOSTS)
     p.add_argument("--token")
     p.add_argument("--handoff", help="Thread-scoped ID for a delegated handoff")
-    p.add_argument("--child", help="Native child ID for a delegated handoff")
+    p.add_argument("--child", metavar="ID", help="Native child ID (Codex or agy UUID, or Claude agent ID)")
     p.add_argument("--summary", help="Result promised by the delegated handoff")
     p.add_argument("--await-join", action="store_true")
     p.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
     a, extra = p.parse_known_args()
+    if extra:
+        hint = f". {post_body_help}" if a.action == "post" else ""
+        p.error(f"unrecognized arguments: {' '.join(extra)}{hint}")
+    if a.action == "lint":
+        if any(
+            value is not None and value is not False
+            for key, value in vars(a).items()
+            if key not in {"action", "body_file"}
+        ):
+            p.error("Use lint [--body-file FILE]")
+        source = a.body_file.expanduser().open(encoding="utf-8") if a.body_file else contextlib.nullcontext(sys.stdin)
+        with source as stream:
+            diagnostics = post_lint(stream.read(POST_LINT_BODY_LIMIT + 1))
+        if diagnostics:
+            p.exit(1, "".join(f"workstream-thread lint: {diagnostic}\n" for diagnostic in diagnostics))
+        return
     if a.action != "piece" and a.project is None:
         a.project = Path.cwd()
-    if extra:
-        hint = f" (post reads its body from stdin: {post_usage})" if a.action == "post" else ""
-        p.error(f"unrecognized arguments: {' '.join(extra)}{hint}")
+    if a.action != "post" and (a.reply_to is not None or a.body_file is not None or a.quiet):
+        p.error("--reply-to, --body-file and --quiet apply to post (lint also accepts --body-file)")
+    if a.compact and (a.action != "history" or a.json):
+        p.error("--compact applies only to history without --json")
+    if a.child is not None and a.action not in ("usage", "handoff-dispatch", "handoff-complete"):
+        p.error("--child applies only to usage or a delegated handoff")
     if a.action in ("usage", "audit"):
         from .question_archive import archived_questions
         from .workstream_audit import report, report_markdown, usage_coverage
 
-        allowed = {"action", "thread", "project", "after", "until", "topic", "journal", "json", "ready"}
+        allowed = {"action", "thread", "project", "after", "until", "topic", "journal", "json", "ready", "child"}
+        child_help = " [--child ID]" if a.action == "usage" else ""
         if (
             not a.thread
             or not THREAD_ID.fullmatch(a.thread)
@@ -1538,7 +1606,7 @@ def main():
         ):
             p.error(
                 f"Use {a.action} THREAD_ID [--project DIR] [--journal FILE] "
-                "[--topic REF | --after ID --until ID] [--json]"
+                f"[--topic REF | --after ID --until ID]{child_help} [--json]"
             )
         if a.ready and (a.action != "usage" or a.json):
             p.error("--ready applies only to usage without --json")
@@ -1564,21 +1632,30 @@ def main():
                 audit=a.action == "audit",
                 offline=a.journal is not None,
                 archived_cards=cards,
+                child=a.child,
             )
             if a.json:
                 print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
             elif a.ready:
-                totals = data["totals"]
                 meter = []
-                for host, counts in sorted(totals["tokens"].items()):
-                    if counts and {"input_tokens", "output_tokens"} <= counts.keys():
-                        fields = ", ".join(f"{name}={value}" for name, value in sorted(counts.items()))
-                        meter.append(f"{host} {fields}")
-                    else:
-                        meter.append(f"{host} unknown")
+                if a.child is not None:
+                    (child_node,) = data["nodes"]
+                    counts = child_node["tokens"] or {}
+                    fields = ", ".join(f"{name}={value}" for name, value in sorted(counts.items()))
+                    meter.append(f"{child_node['id']} {fields or 'unknown'}")
+                    metered = f"{int(bool(counts))}/1 selected child metered"
+                else:
+                    totals = data["totals"]
+                    for host, counts in sorted(totals["tokens"].items()):
+                        if counts and {"input_tokens", "output_tokens"} <= counts.keys():
+                            fields = ", ".join(f"{name}={value}" for name, value in sorted(counts.items()))
+                            meter.append(f"{host} {fields}")
+                        else:
+                            meter.append(f"{host} unknown")
+                    metered = f"{totals['nodes_with_tokens']}/{totals['nodes']} nodes metered"
                 bounds = data["interval"]
                 print(
-                    f"Native usage: {totals['nodes_with_tokens']}/{totals['nodes']} nodes metered · "
+                    f"Native usage: {metered} · "
                     f"{', '.join(meter) or 'tokens unknown'} (provider token fields) · {data['scope']} · "
                     f"{usage_coverage(data)} · after {bounds['after'] or 'start'} through "
                     f"{data['observed_through']} · as of {data['as_of']}"
@@ -1587,6 +1664,8 @@ def main():
                 print(report_markdown(data))
         except KeyError, TypeError, AttributeError:
             p.exit(1, "Invalid Inbox journal record\n")
+        except BrokenPipeError:
+            raise
         except (OSError, ValueError) as exc:
             p.exit(1, f"{exc}\n")
         return
@@ -1680,6 +1759,8 @@ def main():
             p.error("Use piece THREAD_ID --host HOST --topic MSG_ID/Tn --round MSG_ID --frozen FILE < summary.md")
         try:
             code = piece_command(a, member, Owner(host, session))
+        except BrokenPipeError:
+            raise
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             p.exit(1, f"{exc}\n")
         if code:
@@ -1693,6 +1774,8 @@ def main():
             p.error("Use pull or release THREAD_ID --host HOST --item ITEM --expect MSG_ID --key KEY [--json]")
         try:
             code = transition_command(a, member, Owner(host, session))
+        except BrokenPipeError:
+            raise
         except (OSError, ValueError, KeyError, TypeError) as exc:
             p.exit(1, f"{exc}\n")
         if code:
@@ -1732,7 +1815,18 @@ def main():
         print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
     elif a.action == "post":
         reg = json.loads((member / "registration.json").read_text())
-        source = sys.stdin.read().strip()
+        if (reg.get("thread"), reg.get("host"), reg.get("session")) != (a.thread, host, session):
+            raise ValueError("Register the selected native session in this thread before posting")
+        reply_to = a.thread if a.reply_to is None else a.reply_to
+        if a.reply_to is not None:
+            journal = reg.get("journal")
+            if (
+                not journal
+                or not THREAD_ID.fullmatch(reply_to)
+                or not any(record["id"] == reply_to for _, record in journal_messages(Path(journal), a.thread))
+            ):
+                raise ValueError("Use --reply-to with an Inbox message ID in the registered thread")
+        source = (a.body_file.expanduser().read_text(encoding="utf-8") if a.body_file else sys.stdin.read()).strip()
         label = f"**{host}:**"
         own_label = re.compile(rf"^[\r\n]*{re.escape(label)}(?:[ \t]+|\r?\n|$)", re.IGNORECASE)
         body = own_label.sub("", source, count=1).lstrip("\r\n")
@@ -1742,7 +1836,7 @@ def main():
             prefix = f"{header}\n{label}{newline}"
             body = own_label.sub("", body, count=1)
         if not a.key or (not body.strip() and not ADDRESS_LINE.fullmatch(source)):
-            raise ValueError("Provide a message on stdin and a stable --key")
+            raise ValueError("Provide a message on stdin or --body-file and a stable --key")
         body = prefix + body
         # Keep the send path available even if lint or stderr fails.
         with contextlib.suppress(Exception):
@@ -1752,7 +1846,7 @@ def main():
                     print(f"workstream-thread post: {diagnostic}", file=stderr)
         payload = {
             "project_path": reg["project"],
-            "reply_to": a.thread,
+            "reply_to": reply_to,
             "body": body,
             "idempotency_key": f"team/{session}/{a.key}",
         }
@@ -1779,7 +1873,8 @@ def main():
                 f"Unconfirmed post to {a.thread} in {reg['project']}. "
                 "Check thread history before retrying with the same --key.\n",
             )
-        sys.stdout.write(sent.stdout)
+        if not a.quiet:
+            sys.stdout.write(sent.stdout)
     elif a.action == "stop":
         (member / "enabled").unlink(missing_ok=True)
     elif a.action == "ack":
@@ -1848,9 +1943,42 @@ def main():
                         acknowledge(member, batch["token"])
 
 
-if __name__ == "__main__":
+@contextlib.contextmanager
+def cli_stdout():
+    """Flush stdout at the CLI boundary and silence a disconnected output pipe."""
+    stdout = sys.stdout
+    closed = False
+    try:
+        yield
+    except BrokenPipeError:
+        if stdout is None:
+            raise
+        # A transport can also raise EPIPE. Suppress it only when stdout lost its reader.
+        poller = select.poll()
+        poller.register(stdout.fileno(), select.POLLOUT)
+        closed = any(event & (select.POLLERR | select.POLLHUP) for _, event in poller.poll(0))
+        if not closed:
+            raise
+    finally:
+        if stdout is not None:
+            try:
+                stdout.flush()
+            except BrokenPipeError:
+                closed = True
+            if closed:
+                # Python can retry a failed buffered write while shutting down.
+                with open(os.devnull, "wb") as sink:
+                    os.dup2(sink.fileno(), stdout.fileno())
+
+
+def cli():
     os.umask(0o077)
     try:
-        main()
+        with cli_stdout():
+            main()
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, sqlite3.Error) as exc:
         sys.exit(str(exc) or type(exc).__name__)
+
+
+if __name__ == "__main__":
+    cli()

@@ -10,8 +10,8 @@ requires-python = "==3.15.*"
 dependencies = ["rich>=13.9", "textual>=8.2.8,<9"]
 
 [project.scripts]
-workstream = "plannotator_workstreams.workspace:main"
-workstream-thread = "plannotator_workstreams.team:main"
+workstream = "plannotator_workstreams.workspace:cli"
+workstream-thread = "plannotator_workstreams.team:cli"
 workstream-stop-hook = "plannotator_workstreams.handoff_hook:main"
 
 [dependency-groups]

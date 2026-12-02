@@ -25,10 +25,12 @@ OTHER_CLAUDE = Owner("claude", "00000000-0000-0000-0000-000000000004")
 TRANSPORT = """
 import fcntl, json, os, sys
 
+mode = os.environ.get('TEST_MODE', '')
+if mode == 'early-exit':
+    sys.exit(29)
 payload = json.load(sys.stdin)
 session = sys.argv[sys.argv.index('--session') + 1]
 key = payload['idempotency_key']
-mode = os.environ.get('TEST_MODE', '')
 kind = 'wake' if key.endswith('/wake') else 'piece'
 with open(os.environ['TEST_JOURNAL'], 'a+') as journal:
     fcntl.flock(journal, fcntl.LOCK_EX)
@@ -199,6 +201,18 @@ def test_quiet_piece_then_exact_addressed_wake_and_idempotent_retries(stream):
     stream.append("msg_closed", f"Resolves: {TOPIC}\nclosed: No more work")
     assert result(stream.launch(CLAUDE)) == ready
     assert len(stream.calls.read_text().splitlines()) == 3
+
+
+def test_piece_recovers_when_transport_exits_before_reading(stream):
+    stream.append(DRIVER, driver_body())
+    summary = "x" * (1024 * 1024)
+    unknown = result(stream.launch(CODEX, summary=summary, mode="early-exit"), expected=2)
+    assert unknown == {
+        "status": "unknown",
+        "reason": "Inbox did not confirm the append. Retry with the same frozen return and summary.",
+    }
+    assert stream.calls.read_text() == ""
+    assert result(stream.launch(CODEX, summary=summary))["status"] == "waiting"
 
 
 def test_synthesis_owner_last_proceeds_directly(stream):

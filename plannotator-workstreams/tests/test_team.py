@@ -176,6 +176,137 @@ class PostLintTest(unittest.TestCase):
                 if not warnings:
                     self.assertEqual(actual, [])
 
+    def test_long_leading_headers_and_captures_are_linted(self):
+        links = ", ".join(f"msg_capture{i}/T1" for i in range(40))
+        title = "x" * 650
+        capture = f"T1: {title} — Need → FIX"
+        long_prose = "prose " * 500
+        self.assertEqual(team.post_lint(f"To: person\nResolves: {links}\nclosed: Done"), [])
+        self.assertEqual(team.post_lint(f"Topic: msg_capture/T1\n{capture}"), [])
+        self.assertEqual(team.post_lint(f"Prose\n```md\n{capture}\n```"), [])
+        for body, warning in (
+            (f"T1: {title} → FIX", "Use an unindented Tn"),
+            (f"T1: {title} — Need → BAD", "Use an unindented Tn"),
+            (f"{long_prose}\n{capture}", "Put Tn captures"),
+            (f"Preface\nTopic: {links}", "Put Topic"),
+            (f"Resolves: {links}, invalid\nclosed: Done", "Add a valid leading Resolves"),
+            ("T1: " + "a - " * 1900 + "→ BAD", "Use an unindented Tn"),
+        ):
+            with self.subTest(prefix=body[:20]):
+                start = time.process_time()
+                self.assertTrue(any(message.startswith(warning) for message in team.post_lint(body)))
+                self.assertLess(time.process_time() - start, 0.25)
+        self.assertEqual(team.post_lint("T1: missing\n" + "x" * team.POST_LINT_BODY_LIMIT), [])
+
+    def test_long_delegation_skips_field_validation(self):
+        prefix = "Delegation: "
+        at_limit = prefix + "x" * (team.POST_LINT_LINE_LIMIT - len(prefix))
+        self.assertTrue(team.post_lint(at_limit))
+        self.assertEqual(team.post_lint(at_limit + "x"), [])
+
+    def test_standalone_lint_uses_stdin_or_file_without_opening_thread_state(self):
+        body = "To: person\nT0: x — Need → FIX"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "draft.md"
+            path.write_text(body, encoding="utf-8")
+            for flags in ([], ["--body-file", str(path)]):
+                with (
+                    self.subTest(flags=flags),
+                    patch.object(sys, "argv", ["workstream-thread", "lint", *flags]),
+                    patch.object(sys, "stdin", io.StringIO(body if not flags else "")),
+                    patch.object(team, "roster_dir") as roster,
+                    patch.object(subprocess, "run") as send,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                    self.assertRaises(SystemExit) as raised,
+                ):
+                    team.main()
+                self.assertEqual(raised.exception.code, 1)
+                self.assertEqual(
+                    err.getvalue().splitlines(),
+                    [f"workstream-thread lint: {warning}" for warning in team.post_lint(body)],
+                )
+                roster.assert_not_called()
+                send.assert_not_called()
+        with (
+            patch.object(sys, "argv", ["workstream-thread", "lint"]),
+            patch.object(sys, "stdin", io.StringIO("To: person\nHello")),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            team.main()
+        self.assertEqual(err.getvalue(), "")
+
+    def test_lint_rejects_explicit_project(self):
+        with (
+            patch.object(sys, "argv", ["workstream-thread", "lint", "--project", str(Path.cwd())]),
+            patch.object(sys, "stdin", io.StringIO("A draft.")),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            team.main()
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("Use lint [--body-file FILE]", err.getvalue())
+
+
+class ThreadCLIEntrypointTest(unittest.TestCase):
+    def test_transport_broken_pipe_is_an_error_when_stdout_is_open(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "from plannotator_workstreams import team\n"
+                "def failed_transport():\n"
+                "    raise BrokenPipeError('transport pipe failed')\n"
+                "team.main = failed_transport\n"
+                "team.cli()\n",
+            ],
+            env=os.environ | {"PYTHONPATH": str(Path(team.__file__).parent.parent)},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", "transport pipe failed\n"))
+
+    def test_wrapper_and_module_handle_closed_stdout_without_diagnostic(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        env = os.environ | {"PYTHONPATH": str(Path(team.__file__).parent.parent), "XDG_STATE_HOME": state.name}
+        for launch in (
+            ["-m", "plannotator_workstreams.team"],
+            ["-c", "from plannotator_workstreams.team import cli; cli()"],
+        ):
+            for flags, args in (
+                ([], ["--help"]),
+                (["-u"], ["subscriptions", "--host", "codex", "--session", str(uuid4())]),
+            ):
+                with self.subTest(launch=launch, args=args):
+                    reader, writer = os.pipe()
+                    os.close(reader)
+                    with os.fdopen(writer, "wb") as closed_pipe:
+                        result = subprocess.run(
+                            [sys.executable, "-B", *flags, *launch, *args],
+                            stdout=closed_pipe,
+                            stderr=subprocess.PIPE,
+                            env=env,
+                            timeout=10,
+                        )
+                    self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    def test_threads_fails_cleanly_for_missing_project_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "missing"
+            with (
+                patch.object(sys, "argv", ["workstream-thread", "threads", "--project", str(path)]),
+                patch.object(team, "journal_for") as journal,
+                patch.object(os, "umask") as umask,
+                self.assertRaises(SystemExit) as raised,
+            ):
+                team.cli()
+        self.assertIn("Project directory does not exist", str(raised.exception))
+        self.assertIn(str(path), str(raised.exception))
+        journal.assert_not_called()
+        umask.assert_called_once_with(0o077)
+
 
 class SharedThreadTest(unittest.TestCase):
     def setUp(self):
@@ -474,6 +605,46 @@ class SharedThreadTest(unittest.TestCase):
         self.assertEqual((root / "cursor.json").read_bytes(), cursor_before)
         with self.assertRaises(ValueError):
             read("history", self.thread, "--after", "msg_second")
+
+    def test_compact_history_keeps_count_cursor_and_bounded_allowlisted_metadata(self):
+        self.post(
+            "msg_reply",
+            "codex",
+            reply_to=self.thread,
+            created_at="2026-12-01T12:00:00Z",
+            body="To: person\n**codex:**\nSummary\u001b[2J " + "long " * 200 + "\nprivate second line",
+            tags=[{"label": "private tag"}],
+            idempotency_key="private retry key",
+        )
+        self.post("msg_later", body="later")
+        with patch.object(team, "journal_for", return_value=self.journal):
+            row = self.cli("history", "--compact", "--after", self.thread, "--limit", "1")
+            full = self.cli("history", "--after", self.thread, "--limit", "1")
+        self.assertEqual(len(row.splitlines()), 1)
+        self.assertLess(len(row), 240)
+        for field in ("[2]", "msg_reply", "codex", "2026-12-01T12:00:00Z", f"reply to {self.thread}", "Summary", "…"):
+            self.assertIn(field, row)
+        self.assertNotIn("\u001b", row)
+        self.assertNotIn("private", row)
+        self.assertIn("private second line", full)
+
+    def test_scoped_flags_reject_inapplicable_actions(self):
+        for action, flags in (
+            ("post", ("--compact",)),
+            ("history", ("--compact", "--json")),
+            ("history", ("--quiet",)),
+            ("history", ("--child", str(uuid4()))),
+            ("catch-up", ("--reply-to", self.thread)),
+            ("status", ("--body-file", "message.md")),
+        ):
+            with (
+                self.subTest(action=action, flags=flags),
+                patch.object(team, "journal_for", return_value=self.journal),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                self.cli(action, *flags)
+            self.assertEqual(raised.exception.code, 2)
 
     def test_decisions_uses_native_question_states_and_keeps_rationale_in_thread_order(self):
         author = {"kind": "agent", "name": "Antigravity"}
@@ -798,6 +969,76 @@ class SharedThreadTest(unittest.TestCase):
                     },
                 )
 
+    def test_post_to_person_from_file_suppresses_only_confirmed_receipt(self):
+        self.post("msg_prior")
+        draft = self.root / "draft.md"
+        draft.write_text("To: person\nShipped: Report", encoding="utf-8")
+        session = self.ids["agy"]
+        flags = ("--host", "agy", "--session", session, "--key", "draft", "--reply-to", "msg_prior")
+        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}) + "\n"
+        with (
+            patch.object(sys, "stdin", Mock()) as stdin,
+            patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(self.cli("post", *flags, "--body-file", str(draft), "--quiet"), "")
+            stdin.read.assert_not_called()
+        self.assertEqual(
+            err.getvalue(),
+            "workstream-thread post: Add a valid leading Implements header to a Shipped report.\n"
+            "workstream-thread post: Add a Ref to a Shipped report.\n"
+            "workstream-thread post: Add a Reach to a Shipped report.\n",
+        )
+        send.assert_called_once()
+        self.assertIn(session, send.call_args.args[0])
+        payload = json.loads(send.call_args.kwargs["input"])
+        self.assertEqual(payload["body"], "To: person\n**agy:**\nShipped: Report")
+        self.assertEqual(payload["reply_to"], "msg_prior")
+        self.assertEqual(payload["idempotency_key"], f"team/{session}/draft")
+        agent_post = {"id": "msg_reply", "author": {"kind": "agent", "session": session}, "body": payload["body"]}
+        for host in team.HOSTS:
+            self.assertEqual(team.notices([agent_post], self.ids[host], host), ("", None))
+        with (
+            patch.object(subprocess, "run", return_value=Mock(stdout="{}")),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            self.cli("post", *flags, "--body-file", str(draft), "--quiet")
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("Check thread history before retrying with the same --key", err.getvalue())
+
+    def test_post_checks_reply_and_registration_before_transport(self):
+        self.post("msg_other", thread="msg_other")
+        session = self.ids["agy"]
+        flags = ("--host", "agy", "--session", session, "--key", "reply")
+        with patch.object(subprocess, "run") as send:
+            for reply in ("msg_other", "msg_missing", "not-a-message", ""):
+                with self.subTest(reply=reply), self.assertRaisesRegex(ValueError, "in the registered thread"):
+                    self.cli("post", *flags, "--reply-to", reply)
+            member = team.roster_dir(self.thread) / "agy" / session
+            reg = member / "registration.json"
+            team.save(reg, json.loads(reg.read_text()) | {"session": self.ids["codex"]})
+            with self.assertRaisesRegex(ValueError, "Register the selected native session"):
+                self.cli("post", *flags, "--reply-to", self.thread)
+            send.assert_not_called()
+
+    def test_handoff_with_task_path_points_to_the_native_uuid(self):
+        for action in ("handoff-dispatch", "handoff-complete"):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "child UUID from the spawn event"):
+                self.cli(
+                    action,
+                    "--host",
+                    "codex",
+                    "--session",
+                    self.ids["codex"],
+                    "--handoff",
+                    "audit",
+                    "--summary",
+                    "Verify audit",
+                    "--child",
+                    "/root/audit_child",
+                )
+
     def test_post_lint_is_advisory_and_does_not_echo_source_text(self):
         session = self.ids["agy"]
         receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}, indent=2) + "\n"
@@ -895,6 +1136,34 @@ class SharedThreadTest(unittest.TestCase):
             send.assert_called_once()
             calls.append(send.call_args)
         self.assertEqual(calls[0], calls[1])
+
+    def test_post_reports_early_transport_exit_with_large_body(self):
+        transport = self.root / "plannotator"
+        transport.write_text("#!/bin/sh\nexit 29\n")
+        transport.chmod(0o755)
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "plannotator_workstreams.team",
+                "post",
+                self.thread,
+                "--host",
+                "agy",
+                "--session",
+                self.ids["agy"],
+                "--key",
+                "early-exit",
+            ],
+            input="x" * (1024 * 1024),
+            env=os.environ | {"PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual((completed.returncode, completed.stdout), (1, ""))
+        self.assertIn("returned non-zero exit status 29", completed.stderr)
 
     def test_post_rejects_empty_labelled_body(self):
         for body in ("**agy:**", "To: all\n**AGY:**", "**agy:**\nTo: all"):

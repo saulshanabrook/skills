@@ -722,6 +722,47 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("Another workstream", output.getvalue())
         self.assertNotIn(self.title, output.getvalue())
 
+    def test_bare_command_lists_workstreams_when_either_stream_is_not_a_terminal(self):
+        self.register("codex")
+        browse = self.patch(workspace, "browse_workstreams")
+        for stdin_tty, stdout_tty in ((False, False), (True, False), (False, True), (True, True)):
+            with (
+                self.subTest(stdin_tty=stdin_tty, stdout_tty=stdout_tty),
+                patch.object(sys, "argv", ["workstream"]),
+                patch.object(sys.stdin, "isatty", return_value=stdin_tty),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+                patch.object(output, "isatty", return_value=stdout_tty),
+            ):
+                browse.reset_mock()
+                workspace.main()
+                if stdin_tty and stdout_tty:
+                    browse.assert_called_once_with()
+                    self.assertEqual(output.getvalue(), "")
+                else:
+                    browse.assert_not_called()
+                    bare_output = output.getvalue()
+                    output.seek(0)
+                    output.truncate()
+                    sys.argv.append("list")
+                    workspace.main()
+                    self.assertIn(self.thread, bare_output)
+                    self.assertEqual(bare_output, output.getvalue())
+
+    def test_module_entry_handles_closed_stdout_without_diagnostic(self):
+        for flags, args in (([], ["--help"]), (["-u"], ["config", "get", "orchestration"])):
+            with self.subTest(args=args):
+                reader, writer = os.pipe()
+                os.close(reader)
+                with os.fdopen(writer, "wb") as closed_pipe:
+                    result = subprocess.run(
+                        [sys.executable, "-B", *flags, "-m", "plannotator_workstreams.workspace", *args],
+                        stdout=closed_pipe,
+                        stderr=subprocess.PIPE,
+                        env=os.environ | {"XDG_STATE_HOME": str(self.root)},
+                        timeout=10,
+                    )
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+
     def test_pause_and_resume_find_registered_thread_without_project(self):
         project = self.root / "another project"
         project.mkdir()
@@ -843,6 +884,113 @@ class WorkspaceTest(unittest.TestCase):
             self.assertIn("Option A is my answer.", output.getvalue())
             self.assertNotIn("## Your input", output.getvalue())
             self.assertNotIn("Which option?", output.getvalue())
+
+    def test_status_plain_aliases_use_existing_overview_and_detail_with_interactive_terminal(self):
+        record = {
+            "thread_id": self.thread,
+            "subject": self.title,
+            "messages": [
+                {
+                    "id": "msg_decision",
+                    "created_at": "2026-11-28T01:00:00Z",
+                    "author": {"kind": "agent"},
+                    "body": "decision: Keep the renderer stable",
+                }
+            ],
+        }
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        self.patch(workspace.team, "read_window_decisions", return_value=record)
+        self.patch(sys.stdin, "isatty", return_value=True)
+        browse = self.patch(workspace, "browse_workstreams")
+        for flags, heading in (([], "Status for"), (["1"], "# Keep the renderer stable")):
+            args = ["workstream", "status", self.thread, *flags]
+            with (
+                patch.dict(os.environ, TERM="dumb", COLUMNS="80"),
+                patch.object(sys, "argv", args),
+                contextlib.redirect_stdout(io.StringIO()) as expected,
+            ):
+                workspace.main()
+            self.assertTrue(expected.getvalue().startswith(heading))
+            with (
+                patch.object(sys, "argv", args),
+                contextlib.redirect_stdout(io.StringIO()) as interactive,
+                patch.object(interactive, "isatty", return_value=True),
+            ):
+                workspace.main()
+            browse.assert_called_once_with(self.thread, None, flags[0] if flags else None)
+            browse.reset_mock()
+            for flag in ("--plain", "--no-tui"):
+                with (
+                    self.subTest(item=flags, flag=flag),
+                    patch.dict(os.environ, TERM="dumb", COLUMNS="80"),
+                    patch.object(sys, "argv", [*args, flag]),
+                    contextlib.redirect_stdout(io.StringIO()) as output,
+                    patch.object(output, "isatty", return_value=True),
+                ):
+                    workspace.main()
+                self.assertEqual(output.getvalue(), expected.getvalue())
+                browse.assert_not_called()
+
+    def test_status_aim_prints_exact_current_projected_aim_without_native_observation(self):
+        current = "Keep **decisions**  and [outcomes](https://example.com) visible " + "長い目的 " * 20 + "here."
+        bodies = (
+            "Aim: Old aim.",
+            f"Aim: {current}\nSupersedes: msg_0\nReview date: 2026-12-06",
+            "Aim: Stale competing update.\nSupersedes: msg_0\nReview date: 2026-12-07",
+        )
+        record = {
+            "thread_id": self.thread,
+            "messages": [
+                {"id": f"msg_{i}", "body": body, "author": {"kind": "agent"}, "created_at": "2026-11-28T01:00:00Z"}
+                for i, body in enumerate(bodies)
+            ],
+        }
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        self.patch(workspace.team, "read_window_decisions", return_value=record)
+        browse = self.patch(workspace, "browse_workstreams")
+        observe = self.patch(workspace, "observe", wraps=workspace.observe)
+        with (
+            patch.object(sys, "argv", ["workstream", "status", self.thread, "--aim", "--plain"]),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            patch.object(output, "isatty", return_value=True),
+        ):
+            workspace.main()
+        observe.assert_not_called()
+        browse.assert_not_called()
+        self.assertEqual(output.getvalue(), current + "\n")
+        with (
+            patch.object(sys, "argv", ["workstream", "status", self.thread, "--json"]),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            workspace.main()
+        self.assertEqual(json.loads(output.getvalue())["aim"], current)
+
+    def test_status_aim_reports_absence_and_rejects_conflicting_modes(self):
+        record = {"thread_id": self.thread, "messages": []}
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        read = self.patch(workspace.team, "read_window_decisions", return_value=record)
+        args = ["workstream", "status", self.thread]
+        for flags, exit_code, message in (
+            ([*args, "--aim"], 1, f"No current aim recorded for {self.thread}."),
+            ([*args, "1", "--aim"], 2, "--aim applies to status without an item"),
+            ([*args, "--aim", "--json"], 2, "--aim applies to status without an item"),
+            ([*args, "--aim", "--view", "you"], 2, "--aim applies to status without an item"),
+            (["workstream", "list", "--aim"], 2, "--aim applies to status without an item"),
+            (["workstream", "list", "--no-tui"], 2, "--plain applies only to status"),
+        ):
+            with (
+                self.subTest(argv=flags),
+                patch.object(sys, "argv", flags),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+                contextlib.redirect_stderr(io.StringIO()) as error,
+                self.assertRaises(SystemExit) as exc,
+            ):
+                workspace.main()
+            self.assertEqual(exc.exception.code, exit_code)
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn(message, error.getvalue())
+        read.assert_called_once()
 
     def test_status_json_keeps_native_observation_with_v2_projection(self):
         record = {

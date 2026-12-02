@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from . import team
 from .handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
 from .native_idle import stamp
-from .native_usage import usage_snapshot
+from .native_usage import select_child_usage, usage_snapshot
 from .routing_compliance import LEAVES, classify_route, parse_delegation
 from .workstream_health import health_question_records, health_snapshot, runtime_and_usage
 from .workstream_model import QUESTION_STATES
@@ -182,8 +182,21 @@ def delegation_records(messages, owners, nodes):
     }
 
 
-def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=False, offline=False, archived_cards=None):
+def report(
+    thread,
+    *,
+    after=None,
+    until=None,
+    topic=None,
+    as_of=None,
+    audit=False,
+    offline=False,
+    archived_cards=None,
+    child=None,
+):
     """Project exact Inbox bounds and separately scoped native observations."""
+    if audit and child is not None:
+        raise ValueError("--child applies only to usage")
     as_of = as_of or datetime.now(UTC)
     if topic is not None and (after is not None or until is not None):
         raise ValueError("Use --topic or message bounds")
@@ -207,6 +220,7 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
             raise ValueError("Saved journal has no dated message to bound native evidence")
         upper = max(stamps)
     usage = usage_snapshot(prefix, as_of=as_of, after=lower, until=upper)
+    child_usage = select_child_usage(usage, child) if child is not None else None
     if historical:
         # Mutable cards on a message cannot prove any historical state.
         projection = prefix | {
@@ -260,6 +274,20 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
     owners = registered_by_session(native_owner(node["host"], node["session"]) for node in roots)
     delegation = delegation_records(selected, owners, usage["nodes"])
     if not audit:
+        if child_usage is not None:
+            native_id = child_usage["selection"]["native_id"]
+            delegation = {
+                "records": [record for record in delegation["records"] if record["native_id"] == native_id],
+                "unmatched_native_children": [
+                    candidate for candidate in delegation["unmatched_native_children"] if candidate == native_id
+                ],
+            }
+            interval["native_attribution"] = (
+                "selected native child session evidence. Topic selects Inbox records"
+                if topic
+                else "selected native child session evidence"
+            )
+            usage = child_usage
         return usage | {"inbox_interval": interval, "delegation": delegation}
 
     timeline = []
@@ -377,6 +405,8 @@ def usage_coverage(usage):
 def report_markdown(report):
     usage = report.get("usage", report)
     lines = [f"Observed `{usage['as_of']}` · `{usage['scope']}` · {usage_coverage(usage)}."]
+    if selection := usage.get("selection"):
+        lines.append(f"Selected native child `{selection['native_id']}`.")
     interval = report.get("interval", report.get("inbox_interval", {}))
     if interval.get("question_state") in ("verified", "unknown (mutable cards)"):
         count = interval.get("question_count")

@@ -59,6 +59,10 @@ def delegated_receipt(member, action, handoff_id, child_id, summary=None):
     """Persist explicit dispatch and a replayable completion receipt."""
     if not handoff_id or not HANDOFF_ID.fullmatch(handoff_id):
         raise ValueError("Supply a valid handoff ID")
+    if child_id and child_id.startswith("/root/"):
+        raise ValueError(
+            "Use the native child UUID from the spawn event for --child. The /root/ path is its task name."
+        )
     if not child_id or not HANDOFF_ID.fullmatch(child_id):
         raise ValueError("Supply a valid native child ID")
     if not (member / "registration.json").is_file():

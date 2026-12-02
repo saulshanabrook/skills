@@ -71,6 +71,14 @@ class WorkstreamAuditTest(unittest.TestCase):
         }
         self.usage = {"nodes": [node(ROOT), node(CHILD, child=True), node(CHILD, child=True, host="agy")], "totals": {}}
 
+    def test_audit_rejects_child_selection_before_collecting_usage(self):
+        with (
+            patch.object(audit, "usage_snapshot") as collect,
+            self.assertRaisesRegex(ValueError, "--child applies only to usage"),
+        ):
+            audit.report(self.thread, audit=True, child=CHILD)
+        collect.assert_not_called()
+
     def test_topic_audit_keeps_post_close_chatter_and_late_revision_measurement(self):
         thread = self.thread | {
             "messages": [
