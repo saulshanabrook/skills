@@ -804,17 +804,16 @@ class WorkspaceTest(unittest.TestCase):
                 },
             ],
         }
-        entries = workspace.team.decision_entries(record)
-        overview = workspace.render_decision_overview(record, entries, 80)
+        board, _ = workspace.status_projection(record, self.root, {})
+        overview = workspace.render_decision_overview(record, board, board.entries, 80, workspace.observe(record))
         self.assertIn("UPDATED (LOCAL)", overview)
         self.assertNotIn("Option A", overview)
         self.assertNotIn("Which option?", overview)
         self.assertIn("…", overview)
-        self.assertIn("2 unlinked questions in Inbox", overview)
+        self.assertIn("Needs you 1", overview)
         self.assertIn("Recorded", overview)
         self.assertIn("Impl", overview)
         self.assertIn("Measure", overview)
-        self.assertNotIn("Active & In Progress", overview)
         self.assertNotIn("The reasoning is available", overview)
         self.assertTrue(all(len(line) <= 80 for line in overview.splitlines()))
 
@@ -863,7 +862,9 @@ class WorkspaceTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             workspace.main()
-        native.assert_called_once_with(record, inspect_native=True)
+        self.assertEqual([call.kwargs for call in native.call_args_list[:1]], [{"bounded_native": True}])
+        self.assertTrue(native.call_args.kwargs["inspect_native"])
+        self.assertEqual(native.call_args.kwargs["now"].isoformat(), "2026-11-28T02:00:00+00:00")
         payload = json.loads(out.getvalue())
         self.assertEqual(payload["version"], 2)
         self.assertNotIn("open", payload)
@@ -874,6 +875,76 @@ class WorkspaceTest(unittest.TestCase):
             [(row["row"], row["id"], row["stage"]) for row in payload["rows"]], [(1, "msg_fix/T1", "Captured")]
         )
         self.assertEqual(payload["observation"]["findings"][0]["source"], "msg_fix")
+
+    def test_each_status_selector_lists_exactly_the_rows_counted_in_the_header(self):
+        sid = str(uuid4())
+        author = {"kind": "agent", "host": "codex", "session": sid}
+        records = [
+            ("msg_capture", "T1: Work — Finish → FIX"),
+            ("msg_ship", "Implements: msg_capture/T1\nShipped: Done.\nRef: commit c0ffee1\nReach: main"),
+            ("msg_accept", "Handoff: review accept Review the candidate"),
+            ("msg_invalid", "T1: Missing need separator → EXPLORE"),
+            ("msg_bare", "Handoff: bare accept"),
+            ("msg_question", "One more question"),
+        ]
+        messages = [
+            {"id": mid, "body": body, "author": author, "created_at": "2026-11-28T01:00:00Z"} for mid, body in records
+        ]
+        messages[-1]["questions"] = [{"key": "q-open", "prompt": "Works?", "state": "open"}]
+        record = {"thread_id": self.thread, "messages": messages}
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        self.patch(workspace.team, "read_window_decisions", return_value=record)
+        paused = {"type": "paused_owner", "host": "codex", "session": sid, "source": "msg_accept", "handoff": "review"}
+        startup = {"type": "not_started", "host": "claude", "attempt": "launch"}
+        full_only = {"type": "stopped_owing", "host": "codex", "session": sid, "source": "msg_accept"}
+        observation = {
+            "as_of": "2026-11-28T02:00:00Z",
+            "state": "active",
+            "idle": "unknown",
+            "sessions": [],
+            "findings": [paused, startup, paused],
+        }
+        self.patch(
+            workspace,
+            "observe",
+            side_effect=lambda thread, inspect_native=False, **kwargs: (
+                observation | {"findings": [full_only]} if inspect_native else observation
+            ),
+        )
+
+        def status(*flags):
+            with (
+                patch.object(sys, "argv", ["workspace", "status", self.thread, *flags]),
+                patch.object(sys.stdin, "isatty", return_value="--view" in flags),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+                patch.object(out, "isatty", return_value="--view" in flags),
+            ):
+                workspace.main()
+            return out.getvalue()
+
+        counts = dict(you=1, doing=1, queued=0, done=1, owed=4)
+        board = json.loads(status("--json"))
+        self.assertIn("Needs you 1 · Doing 1 · Queued 0 (0 decide, 0 build) · Done 1", status())
+        self.assertIn("Owed by agents 4", status())
+        self.assertEqual(board["observation"]["findings"], [full_only])
+        self.assertEqual(board["projection"]["counts"], counts)
+        self.assertNotIn("msg_invalid/T1", [row["id"] for row in board["rows"]])
+        for view, count in counts.items():
+            with self.subTest(view=view):
+                selected = json.loads(status("--view", view, "--json"))
+                plain = status("--view", view)
+                rows = board["projection"]["rows"][view]
+                self.assertEqual(selected["version"], 2)
+                self.assertEqual(selected["view"], view)
+                self.assertEqual(selected["rows"], rows)
+                self.assertEqual(selected["projection"]["through"], board["projection"]["through"])
+                self.assertEqual(count, len(rows))
+                self.assertEqual([line.partition("\t")[0] for line in plain.splitlines()], [row["id"] for row in rows])
+                if view == "owed":
+                    self.assertIn("Owner codex", plain)
+                    self.assertIn("Attempt launch", plain)
+                    self.assertIn("Name the promised result", plain)
+                    self.assertIn("Unparsed topic capture", plain)
 
     def test_status_uses_cursor_bounded_capture_ordinals_in_json_and_plain(self):
         capture = {
@@ -891,10 +962,13 @@ class WorkspaceTest(unittest.TestCase):
         edited = capture | {"body": "The first capture has been corrected."}
         removed = capture | {"id": "msg_removed", "body": "T1: Removed capture — Other need → FIX"}
         future = kept | {"body": "T1: Future edit — Changed need → FIX"}
+        with_old_card = capture | {
+            "questions": [{"key": "q-old", "prompt": "Old card no longer in the HTTP snapshot", "state": "open"}]
+        }
         self.journal.write_text(
             "".join(
                 json.dumps({"kind": "message", "seq": seq, "record": post}) + "\n"
-                for seq, post in enumerate([capture, kept, edited, removed, future], 1)
+                for seq, post in enumerate([with_old_card, kept, edited, removed, future], 1)
             )
         )
         record = {
@@ -1031,10 +1105,10 @@ class WorkspaceTest(unittest.TestCase):
         self.patch(sys, "argv", ["workspace", "status", self.thread])
         observed = datetime(2026, 11, 28, 1, 10, tzinfo=UTC)
         host_line = "codex · live · working · Inbox quiet 10m"
-        count_line = "Workstream · waiting · 1 open topic · 1 open card"
+        count_line = "Needs you 1 · Doing 0 · Queued 0 (0 decide, 0 build) · Done 0"
 
         async def read_browser(app):
-            async with app.run_test(size=(120, 24)) as pilot:
+            async with app.run_test(size=(80, 24)) as pilot:
                 await app.workers.wait_for_complete()
                 await pilot.pause()
                 return str(app.screen.query_one("#index-summary", Static).content)
@@ -1043,7 +1117,7 @@ class WorkspaceTest(unittest.TestCase):
         with marker.open("wb") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
             with (
-                patch.dict(os.environ, TERM="dumb", TTY_COMPATIBLE="1", COLUMNS="120"),
+                patch.dict(os.environ, TERM="dumb", TTY_COMPATIBLE="1", COLUMNS="80"),
                 patch("workstream_audit.datetime", wraps=datetime) as clock,
                 patch.object(sqlite3, "connect", side_effect=AssertionError("native database opened")),
                 patch.object(
@@ -1070,9 +1144,10 @@ class WorkspaceTest(unittest.TestCase):
                             self.assertTrue(lines[0].endswith("…"))
                             self.assertTrue(lines[1].startswith("Aim · 長い目的"))
                             self.assertTrue(lines[1].endswith("…"))
-                            self.assertGreater(cell_len(lines[1]), 100)
-                            self.assertEqual(lines[2:4], [count_line, host_line])
-                            self.assertTrue(all(cell_len(line) <= 120 for line in lines))
+                            self.assertGreater(cell_len(lines[1]), 70)
+                            self.assertEqual(lines[2], count_line)
+                            self.assertIn("working", lines[3])
+                            self.assertTrue(all(cell_len(line) <= 80 for line in lines))
 
     def test_status_orders_by_latest_activity_and_keeps_three_independent_columns(self):
         records = (
@@ -1096,7 +1171,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(
             [entry.title for entry in entries], ["Prevent stale reads", "Explore index changes", "Keep stable keys"]
         )
-        _, rows, _, select, _, header, _ = workspace.decision_snapshot(thread, entries)
+        _, rows, _, select, header, _ = workspace.decision_snapshot(thread, entries)
         self.assertIn("Decision", header)
         self.assertEqual(select("1"), 2)
         self.assertEqual(select("2"), 0)
@@ -1225,51 +1300,6 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("Shipped: The reader now shows short descriptions.", detail(0)[4])
         self.assertNotIn("Late release", detail(0)[4])
         self.assertIn("Decision Superseded", detail(1)[1])
-
-    def test_near_miss_capture_is_reported_in_index_without_creating_a_row(self):
-        fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
-        malformed = dict(fixture["messages"][1], body="T1: Missing the need separator → EXPLORE")
-        ordinary_reply = dict(fixture["messages"][2], body="T1: Put the acceptance checks in the plan.")
-        record = dict(fixture, messages=[fixture["messages"][0], malformed, ordinary_reply])
-        entries = workspace.team.decision_entries(record)
-        self.assertEqual(entries, [])
-        self.assertEqual(entries.unparsed_captures, ("msg_capture",))
-        self.assertIn("Unparsed topic captures: msg_capture", workspace.render_decision_overview(record, entries, 80))
-        self.assertEqual(
-            workspace.decision_snapshot(record, entries)[4], "Unparsed topic captures: 1 (IDs in piped status)"
-        )
-
-    def test_pending_follow_through_renders_in_status_and_question_detail(self):
-        def post(mid, body, kind="agent", **fields):
-            return {"id": mid, "created_at": "2026-11-30T00:00:00Z", "author": {"kind": kind}, "body": body, **fields}
-
-        record = {
-            "thread_id": "msg_capture",
-            "messages": [
-                post("msg_capture", "T1: A policy change — Need a shared choice → EXPLORE"),
-                post(
-                    "msg_question",
-                    "Topic: msg_capture/T1",
-                    questions=[
-                        {
-                            "key": "q-choice",
-                            "prompt": "What do you prefer?",
-                            "state": "sent",
-                            "answer": {"selected": ["A"]},
-                            "sent_reply_id": "msg_answer",
-                        },
-                    ],
-                ),
-                post("msg_answer", "Answered 1 question", "person"),
-            ],
-        }
-        entries = workspace.team.decision_entries(record)
-        self.assertIn(
-            "! answer needs follow-through · msg_answer", workspace.render_decision_overview(record, entries, 100)
-        )
-        _, _, detail, _, footer, *_ = workspace.decision_snapshot(record, entries)
-        self.assertEqual(footer, "")
-        self.assertIn("Pending follow-through", detail(0)[4])
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
         sid = self.register("claude", self.root)

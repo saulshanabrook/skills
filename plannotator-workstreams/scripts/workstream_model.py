@@ -21,7 +21,7 @@ AGREEMENT_FIELDS = ("Working if", "Review date", "Live", "Consent", "Implementat
 LINK_MARKERS = {
     "Applies": (
         "msg_answer, msg_question/q-key",
-        "Records follow-through on a native answer batch or a single answered card in a decision or capture.",
+        "Records follow-through on an exact native answer batch or answered card in a linked topic record.",
     ),
     "Corrects capture": ("msg_bad", "Retires the warning for the valid replacement slot named in Topic:."),
     "Topic": ("msg_capture/T1", "Links work or a question to a topic. A restated capture reclassifies it."),
@@ -110,7 +110,7 @@ PROCESS_DIAGRAM = """flowchart TD
     reported -->|"Supersedes: + decision:"| decided
     shipped -->|"reopened: + Topic: or Resolves:"| reopened["Reopened"]
     reopened -->|"Supersedes: + decision:"| decided
-    decided -->|"closed: / dropped: + Resolves:"| closed["Closed"]
+    decided -->|"closed: + Resolves:"| closed["Closed"]
     classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a"""
 
 STORAGE_DIAGRAM = (
@@ -215,7 +215,7 @@ def render_reference():
             "| `Topic: T1` | Links a question to a slot captured in the same message. |",
             f"| `{REOPEN}: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. "
             "The previous decision and delivery reports remain readable until a new decision or closure. |",
-            f"| {' / '.join(f'`{marker}: Reason`' for marker in CLOSURES)} | Closes topics named in `Resolves:`. |",
+            "| `closed: Reason` | Closes topics named in `Resolves:`. |",
             f"| `{SHIPPED}: Summary` | Attests completion for all targets named in the report's "
             "`Implements:` header. |",
             "| `Working if: Criterion` / `Review date: Date or condition` | "
@@ -238,11 +238,10 @@ def render_reference():
             "Start with `Partial:` when work remains. Use `Shipped:` only when the whole target is done.",
             "A report with both markers is flagged and does not complete the target.",
             "Delivery references and reach are reported by the author. The projection does not resolve them.",
-            "Delivery fields can also appear together at the end of the attestation, as in",
-            "`Shipped: Added the cache (ref: c0ffee1, reach: branch)`.",
             "Each measurement names one target. A missing or ambiguous target is flagged.",
             "A measurement asking to reopen leaves the existing decision in place until a reopening is recorded.",
-            "Older `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers remain readable.",
+            "Older `dropped:`, `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers",
+            "and inline delivery fields remain readable. Post lint advises on the current spelling.",
             "Some historical reports name a commit in prose. A published commit or local commit",
             "can be shown as reported evidence when the report names it explicitly.",
             "",

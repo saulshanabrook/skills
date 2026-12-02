@@ -27,7 +27,6 @@ from workstream_model import (
 NATIVE_LOG_BYTES = 2 * 1024 * 1024
 STATUS_LOG_BYTES = 128 * 1024
 STATUS_NATIVE_SECONDS = 0.025
-ASK = re.compile(r"(claude(?: code)?|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
 CLOSEOUT = re.compile(r"(?:all finished|\*\*all finished\*\*)([.!]?| for \S.*| \([^()]+\)[.!]?)", re.I)
 TOKEN_FIELDS = {
     "codex": (
@@ -162,8 +161,8 @@ def asks_without_reply(messages):
         for line in team.unfenced_lines(body):
             if line and line.startswith("Asks: "):
                 value = line.removeprefix("Asks: ")
-                matches = list(ASK.finditer(value))
-                if not ASK.sub("", value).strip(" ,\t"):
+                matches = list(team.ASK.finditer(value))
+                if not team.ASK.sub("", value).strip(" ,\t"):
                     asks.extend(
                         {
                             "type": "ask_without_direct_reply",
@@ -828,10 +827,11 @@ def health_question_records(thread):
     return thread | {"messages": posts}, list(dict.fromkeys(unknown))
 
 
-def health_snapshot(thread, now=None, *, sessions=None):
+def health_snapshot(thread, now=None, *, sessions=None, entries=None):
     now = now or datetime.now(UTC)
     thread, unknown_questions = health_question_records(thread)
-    entries = team.decision_entries(thread)
+    if entries is None:
+        entries = team.decision_entries(thread)
     flow, governance = flow_and_outcomes(thread, entries, now)
     asks = asks_without_reply(thread["messages"])
     governance.extend(asks)

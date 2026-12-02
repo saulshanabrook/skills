@@ -6,7 +6,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import team  # noqa: E402 - import the checked-out scripts
-from workspace import decision_detail_sections, render_decision_overview  # noqa: E402 - import the checked-out scripts
+from workspace import decision_detail_sections  # noqa: E402 - import the checked-out scripts
 from workstream_health import flow_and_outcomes  # noqa: E402 - import the checked-out scripts
 
 
@@ -73,9 +73,6 @@ class QuestionFollowThroughTest(unittest.TestCase):
         )
         self.assertIn("msg_person", entry.topic.sources)
         self.assertNotIn("msg_closure", entry.topic.sources)
-        overview = render_decision_overview(thread, entries, 100)
-        self.assertIn("! answer needs follow-through", overview)
-        self.assertIn("+2 more", overview)
 
         (detail,) = decision_detail_sections(thread, entries, entries, human=True)
         _, body, discussion, sources = detail

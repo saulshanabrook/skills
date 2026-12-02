@@ -341,8 +341,11 @@ class WorkstreamModelTest(unittest.TestCase):
             post("msg_answer", "Answered 1 question", "person"),
             post("msg_other", "T1: Separate question — Other work → EXPLORE"),
             post("msg_unrelated", "Resolves: msg_other/T1\ndecision: Other decision"),
-            post("msg_followup", "Topic: msg_capture/T1\nGathered more evidence"),
+            post("msg_followup", "Topic: msg_capture/T1\nGathered more evidence", reply_to="msg_answer"),
             post("msg_fyi", "Applies: msg_answer\nFYI, no decision or capture here"),
+            post("msg_empty", "Topic: msg_capture/T1\nApplies: msg_answer"),
+            post("msg_wrongtopic", "Topic: msg_other/T1\nApplies: msg_card/q-next\nUpdated the other proposal."),
+            post("msg_wrongdecision", "Resolves: msg_other/T1\nApplies: msg_answer\ndecision: Choose for other work"),
             post("msg_unlinked", "Transient question", questions=[{**question, "key": "q-unlinked"}]),
         ]
         entries = team.decision_entries({"messages": messages})
@@ -359,6 +362,8 @@ class WorkstreamModelTest(unittest.TestCase):
                 self.assertEqual([q.question_key for q in entries[0].topic.pending_questions], ["q-next"])
         for body in (
             "Resolves: msg_capture/T1\nApplies: msg_answer\ndecision: Answer recorded",
+            "Topic: msg_capture/T1\nApplies: msg_card/q-next\nThe updated draft uses the answer.",
+            "Implements: msg_old\nApplies: msg_answer\nPartial: Updated the draft according to the choice.",
             "Applies: msg_card/q-next\nT1: Revised need — Follow the answer → CONSENT",
             "Resolves: msg_capture/T1\nclosed: No work remains",
             "Topic: msg_old\nWithdrawn: Choice withdrawn",
@@ -366,6 +371,17 @@ class WorkstreamModelTest(unittest.TestCase):
             with self.subTest(body=body):
                 entries = team.decision_entries({"messages": [*messages, post("msg_handled", body)]})
                 self.assertFalse(entries[0].topic.pending_questions)
+
+        question["sent_reply_id"] = "msg_newanswer"
+        messages.extend(
+            (
+                post("msg_priorapply", "Topic: msg_capture/T1\nApplies: msg_card/q-next\nApplied the first answer."),
+                post("msg_newanswer", "Revised answer", "person"),
+                post("msg_lateapply", "Topic: msg_capture/T1\nApplies: msg_answer\nRecorded the first answer again."),
+            )
+        )
+        entries = team.decision_entries({"messages": messages})
+        self.assertEqual([q.question_key for q in entries[0].topic.pending_questions], ["q-next"])
 
     def test_applies_handles_batch_and_single_card_refs_in_the_same_post(self):
         def post(mid, body, kind="agent", **fields):

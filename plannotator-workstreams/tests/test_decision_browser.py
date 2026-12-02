@@ -26,7 +26,7 @@ def snapshot(labels):
     def select_item(item):
         return int(item) - 1 if item.isdecimal() else int(item.split("_")[-1])
 
-    return "Workstream", {(f"msg_{i}", ""): label for i, label in enumerate(labels)}, read_detail, select_item, ""
+    return "Workstream", {(f"msg_{i}", ""): label for i, label in enumerate(labels)}, read_detail, select_item
 
 
 class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
@@ -34,25 +34,23 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
         app = DecisionBrowser("Workstream", lambda: None)
         index = IndexScreen()
         app.index_screen = index
-        app.apply_snapshot(("Workstream", {}, None, None, ""), index)
+        app.apply_snapshot(("Workstream", {}, None, None), index)
         self.assertIsNone(app.snapshot)
 
     async def test_unified_index_header_keeps_topics_visible_and_selected(self):
         decision = (*snapshot(["First", "Second"]), "Updated  Topic", "Aim · " + "long aim " * 20)
         lines = (
-            "State · Active · 2 topics · 1 decision",
+            "Needs you 2 · Doing 0 · Queued 0 (0 decide, 0 build) · Done 1",
+            "Owed by agents 1",
             "codex live · " + "long host detail " * 10,
-            "claude idle",
-            "agy offline",
-            "Findings · 1 unresolved",
+            "claude idle · agy offline",
         )
         app = DecisionBrowser("Workstream", lambda: (*decision, lines))
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             index = app.screen
-            await pilot.press("down", "h")
+            await pilot.press("down")
             self.assertIs(app.screen, index)
-            self.assertFalse(any(b.key == "h" for b in IndexScreen.BINDINGS))
             summary = index.query_one("#index-summary", Static)
             columns = index.query_one("#index-columns", Static)
             choices = index.query_one(OptionList)
@@ -60,18 +58,18 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.resize_terminal(width, 24)
                 await pilot.pause()
                 self.assertEqual(summary.content, "\n".join(lines))
-                self.assertEqual(summary.size.height, 5)
-                self.assertEqual(columns.region.y - index.query_one("#index-aim").region.y, 6)
+                self.assertEqual(summary.size.height, 4)
+                self.assertEqual(columns.region.y - index.query_one("#index-title").region.y, 6)
                 self.assertGreater(choices.size.height, 2)
                 self.assertEqual(choices.highlighted, 1)
-                self.assertIn("…", summary.render_line(1).text)
-                self.assertIn("Findings", summary.render_line(4).text)
+                self.assertIn("…", summary.render_line(2).text)
+                self.assertIn("Owed by agents", summary.render_line(1).text)
 
-            lines = lines[:-1]
+            lines = (lines[0], *lines[2:])
             await pilot.press("r")
             await app.workers.wait_for_complete()
             await pilot.pause()
-            self.assertEqual(summary.size.height, 4)
+            self.assertEqual(summary.size.height, 3)
             self.assertEqual(choices.highlighted, 1)
 
     async def test_hub_retraces_navigation_and_keeps_selection_by_thread_id(self):

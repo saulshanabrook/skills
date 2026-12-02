@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from team import DecisionEntries
 from workspace import status_header
+from workstream_projection import AppendBoundary, CardSnapshot, project
 
 
 class HostStatusTests(unittest.TestCase):
@@ -13,6 +13,7 @@ class HostStatusTests(unittest.TestCase):
         observation = {
             "as_of": datetime(2026, 11, 30, 7, 30, 0, 123456, tzinfo=UTC).isoformat(),
             "state": "active",
+            "idle": "unknown",
             "findings": [],
             "sessions": [
                 {
@@ -34,15 +35,24 @@ class HostStatusTests(unittest.TestCase):
                 {"host": "agy", "presence": "offline", "delivery_enabled": True, "idle": "unknown", "last_post": None},
             ],
         }
-        entries = DecisionEntries([], [])
-        lines = status_header(entries, observation)
+        projection = project([], CardSnapshot(AppendBoundary(0, None), {}), None)
+        lines = status_header(projection, observation)
         self.assertEqual(
             lines[1:],
             (
                 "codex · live · Inbox quiet 10m",
-                "claude · live · delivery paused · Inbox quiet 1s",
-                "agy · offline · no matched Inbox post",
+                "claude live/paused, quiet 1s · agy offline, no post",
             ),
         )
         observation["sessions"][0]["idle"] = "idle"
-        self.assertEqual(status_header(entries, observation)[1], "codex · live · idle · Inbox quiet 10m")
+        observation["idle"] = "all_idle"
+        lines = status_header(projection, observation)
+        self.assertIn("all expected hosts idle", lines[1])
+        self.assertEqual(lines[2], "codex · live · idle · Inbox quiet 10m")
+
+        observation["sessions"].append(
+            observation["sessions"][1] | {"presence": "offline", "delivery_enabled": True, "last_post": None}
+        )
+        compact = status_header(projection, observation)[-1]
+        self.assertIn("claude (2) mixed presence/1 paused, quiet 1s", compact)
+        self.assertIn("agy offline, no post", compact)

@@ -120,7 +120,13 @@ def message_owner(message, registered_sessions):
     return native_owner(host, session)
 
 
-def project_handoffs(messages, receipts=(), registered_sessions=None):
+def project_handoffs(
+    messages,
+    receipts=(),
+    registered_sessions=None,
+    *,
+    rejected_acceptances: list[tuple[str, str, Owner | None]] | None = None,
+):
     """Replay one thread's deduplicated messages in first-append order.
 
     The supplied receipts belong to the same thread. Retain completed receipts
@@ -133,7 +139,7 @@ def project_handoffs(messages, receipts=(), registered_sessions=None):
 
     for message in messages:
         owner = message_owner(message, registered_sessions)
-        if owner is None:
+        if owner is None and (rejected_acceptances is None or (message.get("author") or {}).get("kind") != "agent"):
             continue
         _, _, _, _, body = team.record_headers(message.get("body") or "")
         first, _, content = body.partition("\n")
@@ -142,6 +148,10 @@ def project_handoffs(messages, receipts=(), registered_sessions=None):
             continue
         handoff_id, action, detail = match.groups()
         source = message.get("id")
+        if action == "accept" and not detail and rejected_acceptances is not None and source:
+            rejected_acceptances.append((source, handoff_id, owner))
+        if owner is None:
+            continue
         evidence = (source,) if source else ()
         current = entries.get(handoff_id)
         if action == "accept" and current is None and detail:

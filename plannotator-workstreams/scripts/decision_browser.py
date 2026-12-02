@@ -15,8 +15,8 @@ from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, S
 from textual.widgets.option_list import Option
 from workstream_model import TEXTUAL_STAGE_STYLES
 
-# The workstream summary lines follow the decision rows, reader callbacks, notice, columns, and aim.
-SUMMARY_LINES_INDEX = 7
+# The workstream summary lines follow the decision rows, reader callbacks, columns, and aim.
+SUMMARY_LINES_INDEX = 6
 
 
 class DecisionIndex(OptionList):
@@ -80,8 +80,7 @@ class IndexScreen(Screen):
     ]
 
     def compose(self) -> ComposeResult:
-        yield Static(self.app.thread_title, classes="thread-title", markup=False)
-        yield Static("Status", classes="screen-title", markup=False)
+        yield Static(self.app.thread_title, classes="thread-title", id="index-title", markup=False)
         aim = Static("", id="index-aim", markup=False)
         aim.display = False
         yield aim
@@ -91,7 +90,6 @@ class IndexScreen(Screen):
         yield Static("Loading status…", id="index-status", classes="live-status", markup=False)
         yield Static("", id="index-columns", markup=False)
         yield DecisionIndex(id="decisions", markup=False)
-        yield Static("", id="index-notice", classes="live-status", markup=False)
         yield Footer()
 
     def on_mount(self):
@@ -374,6 +372,7 @@ class DecisionBrowser(App):
     .screen-title, .section-title { height: auto; text-style: bold; }
     .screen-title { padding: 0 2; }
     #index-summary { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
+    #index-title { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
     #index-aim { height: 1; padding: 0 2; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     AimScreen { align: center middle; }
     #aim-dialog { width: 1fr; max-width: 92; height: auto; max-height: 80%; padding: 1 2; background: $panel; }
@@ -485,7 +484,7 @@ class DecisionBrowser(App):
         if changed:
             previous = self.rows
             self.snapshot = snapshot
-            self.thread_title, self.rows, self._read_detail, select_item, _, *header_data = snapshot
+            self.thread_title, self.rows, self._read_detail, select_item, *header_data = snapshot
             index_screen.query_one("#index-columns", Static).update(header_data[0] if header_data else "")
             aim = index_screen.query_one("#index-aim", Static)
             aim_text = header_data[1] if len(header_data) > 1 else ""
@@ -501,13 +500,9 @@ class DecisionBrowser(App):
                 title = next(iter(screen.query(".thread-title").results(Static)), None)
                 if title is not None and title.content != self.thread_title:
                     title.update(self.thread_title)
-        notice = self.snapshot[4] if self.snapshot is not None else ""
         status = index_screen.query_one("#index-status", Static)
         status.update(self.refresh_status)
         status.display = bool(self.refresh_status)
-        footer = index_screen.query_one("#index-notice", Static)
-        footer.update(notice)
-        footer.display = bool(notice)
         if self.screen is index_screen and snapshot is not None and self.item is not None:
             item, self.item = self.item, None
             selected = select_item(item)

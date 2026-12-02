@@ -22,7 +22,16 @@ from typing import cast
 from uuid import UUID
 
 import workstream_model as model
-from legacy_compat import COMMIT_URL, INLINE_DELIVERY, LEGACY_DELIVERY
+from legacy_compat import (
+    COMMIT_URL,
+    INLINE_DELIVERY,
+    LEGACY_AGREEMENT_FIELDS,
+    LEGACY_ASK_HOSTS,
+    LEGACY_CHECK_MARKERS,
+    LEGACY_CLOSURES,
+    LEGACY_DELIVERY,
+    LEGACY_NATIVE_HOSTS,
+)
 from routing_compliance import parse_delegation
 
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
@@ -216,6 +225,7 @@ def scan(journal, state, thread, initial=False, limit=16):
 ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
 ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"}, "agy": {"agy", "antigravity"}}
 ADDRESS_RECIPIENTS = {"all"}.union(*ADDRESS_ALIASES.values())
+ASK = re.compile(r"(claude(?: code)?|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
 ADDRESS_CANDIDATE = re.compile(r" {0,3}To[ \t]*:", re.IGNORECASE)
 DECISION_LINE = re.compile(
     rf"^(?:{model.DECISION}:|`{model.DECISION}:`|`{model.DECISION}`:)[ \t]+(.+)$",
@@ -253,6 +263,9 @@ DELEGATION_DIAGNOSTICS = {
 RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
 PARTIAL_SUMMARY = re.compile(rf"{model.PARTIAL}:[ \t]+\S", re.IGNORECASE)
+LEGACY_CLOSURE_LINE = re.compile(rf"(?:{'|'.join(LEGACY_CLOSURES)}):[ \t]+.+", re.IGNORECASE)
+LEGACY_CHECK_PREFIX = tuple(f"{marker.lower()}:" for marker in LEGACY_CHECK_MARKERS)
+LEGACY_FIELD_REPLACEMENTS = {field.casefold(): canonical for field, canonical in LEGACY_AGREEMENT_FIELDS.items()}
 CHECK_LINE = re.compile(
     rf"(?:{'|'.join(model.CHECK_MARKERS)}):[ \t]+({'|'.join(model.CHECK_OUTCOMES)})(?:[ \t]+[—–-][ \t]+(\S.*))?",
     re.IGNORECASE,
@@ -485,7 +498,12 @@ def post_lint(body: str) -> list[str]:
     if any(line and ADDRESS_CANDIDATE.match(line) for line in content_lines):
         diagnostics.append("Put To on the first line, before the host label.")
 
-    headers, _, closure, reopening, details = record_headers(content)
+    headers, outcome, closure, reopening, details = record_headers(content)
+    if closure:
+        lines = content.rstrip().splitlines()
+        leading = lines[: len(lines) - len(details.splitlines())]
+        if any(LEGACY_CLOSURE_LINE.fullmatch(line) for line in leading):
+            diagnostics.append("Use closed instead of the legacy dropped marker.")
     if closure and not headers.get("resolves"):
         diagnostics.append("Add a valid leading Resolves header to a closed or dropped record.")
     if reopening and not (headers.get("topic") or headers.get("resolves")):
@@ -520,8 +538,16 @@ def post_lint(body: str) -> list[str]:
             capture_block = False
 
         handoff = HANDOFF_MARKER.fullmatch(candidate)
-        if handoff and (index or candidate != line):
-            diagnostics.append("Put Handoff at the start of the body after any leading headers.")
+        if handoff:
+            if index or candidate != line:
+                diagnostics.append("Put Handoff at the start of the body after any leading headers.")
+            _, action, detail = handoff.groups()
+            if action == "accept" and not detail:
+                diagnostics.append("Name the promised result on the Handoff accept line.")
+            if action == "transfer" and detail and detail.partition("/")[0] in LEGACY_NATIVE_HOSTS:
+                diagnostics.append("Use claude or agy for the host in a Handoff transfer.")
+        if index == 0 and CHECK_LINE.fullmatch(line) and line.casefold().startswith(LEGACY_CHECK_PREFIX):
+            diagnostics.append("Use Measured instead of the legacy Checked marker.")
         if header := RECORD_HEADER.fullmatch(line):
             name = header[1].lower()
             if name in ("topic", "resolves", "implements"):
@@ -531,6 +557,14 @@ def post_lint(body: str) -> list[str]:
         shipped_marker = SHIPPED_SUMMARY.match(line)
         partial_marker = PARTIAL_SUMMARY.match(line)
         metadata = METADATA_LINE.fullmatch(line)
+        if metadata:
+            field = metadata[1].casefold()
+            if (outcome or ("aim" in headers and field == "review-after")) and field in LEGACY_FIELD_REPLACEMENTS:
+                diagnostics.append(f"Use {LEGACY_FIELD_REPLACEMENTS[field]} instead of {metadata[1]}.")
+        if delivery_block and (shipped_marker or partial_marker) and INLINE_DELIVERY.search(line):
+            diagnostics.append("Use separate Ref and Reach fields instead of inline delivery metadata.")
+        if headers.get("implements") and LEGACY_DELIVERY.match(line):
+            diagnostics.append("Use Shipped with explicit Ref and Reach for delivery evidence.")
         if shipped_marker and not shipped:
             shipped = line
         if delivery_block and partial_marker and not partial:
@@ -540,6 +574,11 @@ def post_lint(body: str) -> list[str]:
         if candidate.startswith("Asks: "):
             misplaced_ask |= not opening or candidate != line
             saw_ask = True
+            value = candidate.removeprefix("Asks: ")
+            if not ASK.sub("", value).strip(" ,\t"):
+                for alias in dict.fromkeys(match[1].casefold() for match in ASK.finditer(value)):
+                    if canonical := LEGACY_ASK_HOSTS.get(alias):
+                        diagnostics.append(f"Use {canonical} instead of {alias} in Asks.")
         elif (
             capture
             or handoff
@@ -733,10 +772,6 @@ def decision_entries(thread, *, ordinals=None):
                     if tracked:
                         captured.append(key)
 
-        if outcome or captured or any(topics[key].process in model.TRACKED_CLASSES for key in reclassified):
-            for ref in headers.get("applies", ()):
-                applied_answers[ref] = message_order[mid]
-
         if outcome:
             for previous in headers.get("supersedes", ()):
                 if previous in decisions:
@@ -804,6 +839,8 @@ def decision_entries(thread, *, ordinals=None):
             else:
                 warnings.append((mid, "Aim revision needs its current predecessor and a review date"))
 
+        delivery = None
+        implementation_targets = tuple(dict.fromkeys(headers.get("implements", ())))
         if details:
             first, _, rest = details.partition("\n")
             check = CHECK_LINE.fullmatch(first.rstrip())
@@ -827,8 +864,6 @@ def decision_entries(thread, *, ordinals=None):
                 for key in targets:
                     if key in decisions:
                         withdrawals[key] = (message, withdrawal[1])
-            delivery = None
-            implementation_targets = tuple(dict.fromkeys(headers.get("implements", ())))
             for target in implementation_targets:
                 topic = topics.get(target)
                 if target in decisions or (
@@ -901,6 +936,33 @@ def decision_entries(thread, *, ordinals=None):
                             repaired.update(refs)
                 for source in repaired:
                     unlinked_deliveries.pop(source, None)
+
+        if applies := headers.get("applies"):
+            resolves = headers.get("resolves", ()) if outcome or closure or reopening else ()
+            implements = implementation_targets if delivery and (delivery.attested or delivery.partial) else ()
+            topic_links = targets if details or outcome or closure or reopening else ()
+            links = {*topic_links, *resolves, *implements}
+            scopes: set[str | None] = {
+                topic.key
+                for topic in topics.values()
+                if topic.key in links or topic.revision and topic.revision in links
+            }
+            # Historic decisions and tracked captures can explicitly apply an answer
+            # while opening separate work. A named but unmatched scope never falls back.
+            legacy_record = (
+                outcome or captured or any(topics[key].process in model.TRACKED_CLASSES for key in reclassified)
+            )
+            external_scope = (
+                "resolves" in headers
+                or "implements" in headers
+                or "topic" in headers
+                and (not targets or any(not LOCAL_TOPIC.fullmatch(ref) for ref in targets))
+            )
+            if legacy_record and not external_scope:
+                scopes.add(None)
+            for scope in scopes:
+                for ref in applies:
+                    applied_answers[scope, ref] = message_order[mid]
 
         for topic in scoped:
             topic.activity = max(topic.activity, date)
@@ -1005,8 +1067,12 @@ def decision_entries(thread, *, ordinals=None):
                     if (
                         reply_id in by_id
                         and by_id[reply_id]["author"]["kind"] == "person"
-                        and message_order[reply_id]
-                        > max(applied_answers.get(reply_id, -1), applied_answers.get(card_id, -1))
+                        and max(message_order[reply_id], message_order[question.message_id])
+                        >= max(
+                            applied_answers.get((scope, ref), -1)
+                            for scope in (topic.key, None)
+                            for ref in (reply_id, card_id)
+                        )
                     ):
                         topic.pending_questions.append(question)
             entries.append(

@@ -186,9 +186,49 @@ class ProjectionTest(unittest.TestCase):
             [(row.kind, row.source_ids, row.reply) for row in result.owed.rows],
             [("answer", ("msg_ask", "msg_reply"), "msg_reply"), ("rejected_record", ("msg_invalid",), None)],
         )
-        self.assertEqual(result.owed.rows[0].id, "msg_ask/q-b")
+        self.assertEqual(result.owed.rows[0].id, "msg_capture/T1/msg_reply")
+        self.assertEqual([card.id for card in result.owed.rows[0].cards], ["msg_ask/q-b"])
         malformed = CardSnapshot(cards.through, cards.records | {"msg_capture": {}})
         self.assertIsNone(project(messages, malformed, None).you.count)
         unknown = project(messages, None, None)
         self.assertIsNone(unknown.owed.count)
         self.assertEqual([row.source_ids for row in unknown.owed.rows], [("msg_invalid",)])
+
+    def test_answer_batches_keep_exact_cards_and_their_independent_owners(self):
+        codex = {"kind": "agent", "host": "codex", "session": CODEX}
+        claude = {"kind": "agent", "host": "claude-code", "session": CLAUDE}
+        messages = [
+            post("capture", "T1: A decision — Need a choice → CONSENT"),
+            post("codex", "Topic: msg_capture/T1", codex),
+            post("claude", "Topic: msg_capture/T1", claude),
+            post("reply", "Person answers both cards.", {"kind": "person"}),
+        ]
+        record = {"key": "q-one", "prompt": "One?", "state": "sent", "sent_reply_id": "msg_reply"}
+        cards = {"msg_codex": [record, record], "msg_claude": [{**record, "prompt": "Two?"}]}
+        (batch,) = project(messages, CardSnapshot(AppendBoundary(4, "msg_reply"), cards), None).owed.rows
+        self.assertIsNone(batch.owner)
+        self.assertEqual(batch.source_ids, ("msg_codex", "msg_claude", "msg_reply"))
+        self.assertEqual(
+            [(card.id, card.owner) for card in batch.cards],
+            [("msg_codex/q-one", Owner("codex", CODEX)), ("msg_claude/q-one", Owner("claude", CLAUDE))],
+        )
+        messages.append(post("apply", "Topic: msg_capture/T1\nApplies: msg_codex/q-one\nRecorded choice one."))
+        (remaining,) = project(messages, CardSnapshot(AppendBoundary(5, "msg_apply"), cards), None).owed.rows
+        self.assertEqual(remaining.id, batch.id)
+        self.assertEqual(remaining.owner, Owner("claude", CLAUDE))
+        self.assertEqual([card.id for card in remaining.cards], ["msg_claude/q-one"])
+        self.assertIn("Applies", remaining.next_action)
+
+    def test_boundary_validator_validates_only_the_requested_append_prefix(self):
+        capture = post("capture", "T1: Decide — Choose a design → CONSENT")
+        for malformed in (
+            {},
+            capture | {"id": "other"},
+            capture | {"created_at": "2026-12-01T00:00:00"},
+            capture | {"author": {"kind": False}},
+            capture | {"body": []},
+        ):
+            with self.subTest(malformed=malformed):
+                self.assertEqual(project([capture, malformed], None, 1).entries[0].title, "Decide")
+                with self.assertRaisesRegex(ValueError, "Invalid Inbox message metadata at append 2"):
+                    project([capture, malformed], None, 2)

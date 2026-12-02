@@ -35,11 +35,11 @@ def inbox_interval(thread, after, until):
     return thread | {"messages": messages[:stop]}, messages[start:stop], lower, upper
 
 
-def observe(thread, now=None, *, inspect_native=False, bounded_native=False):
+def observe(thread, now=None, *, inspect_native=False, bounded_native=False, entries=None):
     """Live evidence, optionally using the status view's bounded native read."""
     now = now or datetime.now(UTC)
     sessions = runtime_and_usage(thread, now, include_native=inspect_native, bounded_native=bounded_native)
-    snapshot = health_snapshot(thread, now=now, sessions=sessions)
+    snapshot = health_snapshot(thread, now=now, sessions=sessions, entries=entries)
     activity = snapshot["activity"]
     visible = {(row["host"], row["sessions"][0]): row for row in activity.get("hosts", ()) if len(row["sessions"]) == 1}
     owners = registered_by_session(native_owner(row["host"], row["session"]) for row in sessions)
@@ -84,10 +84,19 @@ def observe(thread, now=None, *, inspect_native=False, bounded_native=False):
                 "reasons": boundary.get("reasons", []),
             }
         hosts.append(host)
-    findings = [
-        {"type": row["type"], "source": row.get("source"), "host": row.get("host"), "attempt": row.get("attempt_id")}
-        for row in snapshot["coordination"]
-    ]
+    findings = []
+    for row in snapshot["coordination"]:
+        finding = {
+            "type": row["type"],
+            "source": row.get("source"),
+            "host": row.get("host"),
+            "attempt": row.get("attempt_id"),
+            **{key: row[key] for key in ("session", "handoff") if key in row},
+        }
+        registrations = row.get("evidence", {}).get("registrations", [])
+        if len(registrations) == 1:
+            finding.setdefault("session", registrations[0]["session"])
+        findings.append(finding)
     findings.extend(
         {"type": "apply_answer", "source": row["source"], "host": None, "attempt": None}
         for row in snapshot["follow_through"]

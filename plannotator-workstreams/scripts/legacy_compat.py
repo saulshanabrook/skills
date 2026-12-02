@@ -4,7 +4,7 @@ import re
 
 LEGACY_CLOSURES = ("dropped",)
 LEGACY_CHECK_MARKERS = ("Checked",)
-LEGACY_AGREEMENT_FIELDS = ("Review-after", "In effect", "Delivery")
+LEGACY_AGREEMENT_FIELDS = {"Review-after": "Review date", "In effect": "Live", "Delivery": "Implementation"}
 LEGACY_NATIVE_HOSTS = {"claude-code": "claude", "antigravity": "agy"}
 LEGACY_ASK_HOSTS = {**LEGACY_NATIVE_HOSTS, "claude code": "claude"}
 

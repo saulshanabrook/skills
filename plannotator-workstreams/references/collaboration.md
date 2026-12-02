@@ -65,9 +65,9 @@ Review this intake practice after three intakes or earlier on an authority confl
 Keep the Inbox thread as the **single store**—do not maintain a separate decision ledger or classify routine messages (instructions, reviews, handoffs, and FYIs stay loose).
 
 - **In-domain choices and one-off logistical questions:** write nothing extra—they stay in Plannotator Inbox and out of `workstream status`. Any `:::question` that shapes design, policy, or tracked work attaches to a topic (`Topic: msg_<capture>/Tn`, same-message single tracked `Tn:` capture, or same-message local `Topic: Tn`), and once answered the receiving agent closes the loop with `Resolves: msg_<capture>/Tn` + `decision: <outcome>` (or `Implements:` + `Shipped:` for a direct `FIX`).
-- **Durable consent decisions.** For a cross-domain choice, policy, intake close, or reversal, an agent starts the closing post after any line-1 `To:` with `decision: <one-line outcome>` (or `closed:` / `dropped:` when declining or deferring a topic without a decision). Use bare lifecycle markers. The `decision:` marker may also be backticked. Agents record lifecycle markers. The person steers in prose or answers native questions. Keep `ready:` handoffs in separate posts. Add a brief rationale, and list cited message IDs in a `Sources: msg_…, …` footer (instead of inline in prose) so linked discussion stays reliable without cluttering readability. When closing one or more captured topics, include `Resolves: msg_<capture>/T1[, …]` (record headers are accepted in any leading order after line-1 `To:`). When replacing an earlier recorded decision, put `Supersedes: msg_…` immediately below the outcome on its own line.
-- **Proposal-formed decisions (intake close):** include compact labels in that closing post so both the person arriving cold and later reviewing agents can see what changed and how the team got there (see [glossary.md](glossary.md) for primary-source definitions): `What changes:` (2–4 concrete bullets first), `Need:`, `Dimensions:`, `Pieces:` (one consolidated line per member), `Why:`, `Consent: <evidence>`, `Live: <evidence>` / `Implementation: none` (for pure rules with no deliverable), `Working if:` (outcome criterion and any abandon threshold, per MVOS §3.4.1 / §3.5.3), `Objections:` (any objections raised and how each was integrated—*modify, shorten term, or measure*—per MVOS §3.2.5 / §3.5.3; legacy `Objections kept:` lines remain readable), `Review date:` (`Review-after:` accepted as alias), and `Sources: msg_…, …`. To withdraw a specific decision revision while keeping its implementation and measurement history readable, post `Topic: msg_<decision>` + `Withdrawn: <reason>`.
-- **Pending follow-through in status:** Link work-shaping cards when you send them so the notice can find them. On a subsequent decision or tracked capture, use a leading `Applies: msg_<answer>` for the whole reply or `Applies: msg_<question>/q-<key>` for a single card. List each person reply that materially steers the work under `Applies:`. A post can apply several references and can open a different topic. If the answer confirms the status quo, record it. Use `Sources:` for background.
+- **Durable consent decisions.** For a cross-domain choice, policy, intake close, or reversal, an agent starts the closing post after any line-1 `To:` with `decision: <one-line outcome>` (or `closed:` when declining or deferring a topic without a decision). Use bare lifecycle markers. The `decision:` marker may also be backticked. Agents record lifecycle markers. The person steers in prose or answers native questions. Keep `ready:` handoffs in separate posts. Add a brief rationale, and list cited message IDs in a `Sources: msg_…, …` footer (instead of inline in prose) so linked discussion stays reliable without cluttering readability. When closing one or more captured topics, include `Resolves: msg_<capture>/T1[, …]` (record headers are accepted in any leading order after line-1 `To:`). When replacing an earlier recorded decision, put `Supersedes: msg_…` immediately below the outcome on its own line.
+- **Proposal-formed decisions (intake close):** include compact labels in that closing post so both the person arriving cold and later reviewing agents can see what changed and how the team got there (see [glossary.md](glossary.md) for primary-source definitions): `What changes:` (2–4 concrete bullets first), `Need:`, `Dimensions:`, `Pieces:` (one consolidated line per member), `Why:`, `Consent: <evidence>`, `Live: <evidence>` / `Implementation: none` (for pure rules with no deliverable), `Working if:` (outcome criterion and any abandon threshold, per MVOS §3.4.1 / §3.5.3), `Objections:` (any objections raised and how each was integrated—*modify, shorten term, or measure*—per MVOS §3.2.5 / §3.5.3; legacy `Objections kept:` lines remain readable), `Review date:`, and `Sources: msg_…, …`. To withdraw a specific decision revision while keeping its implementation and measurement history readable, post `Topic: msg_<decision>` + `Withdrawn: <reason>`.
+- **Pending follow-through in status:** Link work-shaping cards to a topic. Once the person answers, record how you applied the answer in a later post linked to that topic. Use a leading `Applies: msg_<answer>` for the full native reply or `Applies: msg_<question>/q-<key>` for a single card. A post can apply several references. If the answer confirms the status quo, record that result. Use `Sources:` for background. `workstream status THREAD --view owed` lists the outstanding cards by topic and native reply, with the card author when verified.
 - **Questions settled in prose.** When the person settles questions in native prose, the steward quotes the decisive words, links that exact person message with `Applies:` and identifies each settled card by message ID and key. Carry the decision forward without asking again. For the sender’s own open questions, first read the reply in that sender’s session with `read_thread`. Then send `answered_in_reply: [{"question":"<message ID>/<key>","quote":"<exact words>","reply":"<person message ID>"}]` with a stable retry key. If the MCP schema omits this field, use `plannotator inbox call --session "$SESSION" send_message -` with the payload on stdin and use the same session for the preceding read. Supply the session in the CLI option only. Use `send_message.supersedes` with an individual card ID only to withdraw a sender-owned open or picked question that became moot. Preserve unrelated cards and report the native states actually returned. If another host owns the cards, send it the IDs. Board `card` operates on separate work items.
 - **MCP & isolated-run pitfalls:** `steps` requires `thread_id` and `steps: [{"step": "...", "status": "todo|doing|done|waiting|dropped", "note": "..."}]` (`step`/`note` each `<= 80` chars, single-line, max 12; never `title`/`label`/`detail`). `send_message` requires `body` (never `message`/`to`), `reply_to` (not `thread_id`), and `attachments: ["/abs/path"]` strings. `read_thread` takes `thread_id` (not `id`). Pass the project directory path accepted by the host MCP shim. In isolated `PLANNOTATOR_DATA_DIR` runs, Codex's global stdio MCP writes to default `~/.plannotator/inbox`; use `workstream-thread` or `plannotator inbox call` so `PLANNOTATOR_DATA_DIR` applies.
 - **Delivery and measurement.** Address `Implements:` to the decision revision, or to `msg_<capture>/Tn` for a direct fix with no decision. `Partial:` and `Shipped:` are attestations. Use just one and report a checkable reference and the actual destination. Late reports on superseded revisions stay with that revision. `Measured: reopen` records an observation; open a new round with `reopened:` or record a superseding decision. Follow the [closing sequence](#stream-reviews) to apply these records.
@@ -99,7 +99,7 @@ flowchart TD
     reported -->|"Supersedes: + decision:"| decided
     shipped -->|"reopened: + Topic: or Resolves:"| reopened["Reopened"]
     reopened -->|"Supersedes: + decision:"| decided
-    decided -->|"closed: / dropped: + Resolves:"| closed["Closed"]
+    decided -->|"closed: + Resolves:"| closed["Closed"]
     classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a
 ```
 
@@ -168,7 +168,7 @@ The person can steer in prose or answer a native question.
 | --- | --- |
 | `T1: Title — Need → EXPLORE` | Captures a topic. Classes are EXPLORE, CONSENT, FIX, ANSWER, NOTE. Tracked classes: EXPLORE, CONSENT, FIX. |
 | `decision: Outcome` | Records a decision revision. |
-| `Applies: msg_answer, msg_question/q-key` | Records follow-through on a native answer batch or a single answered card in a decision or capture. |
+| `Applies: msg_answer, msg_question/q-key` | Records follow-through on an exact native answer batch or answered card in a linked topic record. |
 | `Corrects capture: msg_bad` | Retires the warning for the valid replacement slot named in Topic:. |
 | `Topic: msg_capture/T1` | Links work or a question to a topic. A restated capture reclassifies it. |
 | `Resolves: msg_capture/T1, msg_capture/T2` | Links a decision or closing note to its topics. |
@@ -176,7 +176,7 @@ The person can steer in prose or answer a native question.
 | `Supersedes: msg_old` | Marks an earlier decision revision as replaced. |
 | `Topic: T1` | Links a question to a slot captured in the same message. |
 | `reopened: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. The previous decision and delivery reports remain readable until a new decision or closure. |
-| `closed: Reason` / `dropped: Reason` | Closes topics named in `Resolves:`. |
+| `closed: Reason` | Closes topics named in `Resolves:`. |
 | `Shipped: Summary` | Attests completion for all targets named in the report's `Implements:` header. |
 | `Working if: Criterion` / `Review date: Date or condition` | Records an outcome criterion or review term on a decision. |
 | `Consent: Evidence` / `Live: Evidence` | Records evidence of consent or that a decision is in effect. |
@@ -190,11 +190,10 @@ The person can steer in prose or answer a native question.
 Start with `Partial:` when work remains. Use `Shipped:` only when the whole target is done.
 A report with both markers is flagged and does not complete the target.
 Delivery references and reach are reported by the author. The projection does not resolve them.
-Delivery fields can also appear together at the end of the attestation, as in
-`Shipped: Added the cache (ref: c0ffee1, reach: branch)`.
 Each measurement names one target. A missing or ambiguous target is flagged.
 A measurement asking to reopen leaves the existing decision in place until a reopening is recorded.
-Older `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers remain readable.
+Older `dropped:`, `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers
+and inline delivery fields remain readable. Post lint advises on the current spelling.
 Some historical reports name a commit in prose. A published commit or local commit
 can be shown as reported evidence when the report names it explicitly.
 
@@ -314,7 +313,7 @@ For one bounded child use the host's native delegation permissions. Before gated
 An `Asks: <host> (<result>)` line names a requested response. When you take
 ownership of a consequential result owed to the thread, add a leading
 `Handoff: <id> accept <result>` to your Inbox acceptance (after any `To:` and topic headers).
-Use a unique ID per thread. Deliver with `Handoff: <id> deliver` followed by
+Keep the promised result on the acceptance line and use a unique ID per thread. Deliver with `Handoff: <id> deliver` followed by
 the result in the same post. A failed send leaves the result outstanding.
 If you are waiting, post `Handoff: <id> wait <named dependency>`. Post
 `Handoff: <id> reopen` when the dependency is cleared. To hand it over, post

@@ -34,7 +34,6 @@ class PostLintTest(unittest.TestCase):
             "Implements: msg_decision\nPartial: Reader is ready.",
             "Implements: msg_decision\nPartial: Reader is ready (reach: branch).",
             "Implements: msg_decision\nShipped: Reader and tests.\n- **Ref:** commit c0ffee1\nReach: MAIN",
-            "Implements: msg_topic/T1\nShipped: Complete (ref: c0ffee1, reach: branch)",
             "Implements: msg_decision\nRef: c0ffee1\nReach: local\nShipped: Complete\nAsks: agy (Check)",
             "Topic: msg_topic/T1\n"
             "Delegation: child=example leaf=Deep model=gpt-6.2-sol effort=high; reason=Check concurrent commits.",
@@ -47,6 +46,8 @@ class PostLintTest(unittest.TestCase):
             "closed: No work remains.\nResolves: msg_capture/T1",
             "Implements: msg_decision\nHandoff: audit accept A result",
             "Handoff: audit accept A result\n\nPartial: Only mentioned as part of the assignment.",
+            "Handoff: audit deliver\nThe result. These old records are examples:\n"
+            "> dropped: Historical.\n```md\nChecked: working — Verified.\nHandoff: audit accept\n```",
             "Prose.\nPartial: A delivery example within the report.",
             "Intro\n:::question\nTopic: msg_capture/T1\nWhich branch?\n:::\n",
             "Examples:\n"
@@ -75,6 +76,15 @@ class PostLintTest(unittest.TestCase):
             ("Preface\nT1: Title — Need → FIX", "Put Tn captures"),
             ("Topic: msg_root\nPreface\nHandoff: result deliver\nThe result.", "Put Handoff"),
             ("Handoff: result accept The result\nImplements: msg_decision", "Put Implements"),
+            ("Topic: msg_root/T1\nHandoff: result accept\nA summary on the next line.", "Name the promised result"),
+            ("Resolves: msg_root/T1\ndropped: Historical spelling.", "Use closed"),
+            ("Topic: msg_root/T1\nChecked: working — Verified.", "Use Measured"),
+            ("decision: Choice\nReview-after: Tomorrow", "Use Review date"),
+            ("Aim: Choose\nReview-after: Tomorrow", "Use Review date"),
+            ("Handoff: result transfer claude-code/sid", "Use claude or agy"),
+            ("Asks: antigravity (Reply), claude (Review)", "Use agy instead of antigravity"),
+            ("Implements: msg_root\nShipped: Complete (ref: c0ffee1, reach: branch)", "Use separate Ref"),
+            ("Implements: msg_root\nShipped: Local commit c0ffee1.", "Use Shipped with explicit"),
             ("Implements: msg_decision\nShipped: Ready\nHandoff: result deliver", "Put Handoff"),
             ("Topic: msg_root\nPreface\nAsks: agy (Reply)", "Put Asks"),
             ("Asks: agy (Reply)\nHandoff: result accept The result", "Put Asks"),

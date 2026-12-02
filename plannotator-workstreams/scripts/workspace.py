@@ -22,14 +22,15 @@ import workstream_model as model
 from handoffs import native_owner, registered_by_session
 from native_idle import stamp
 from native_session import launch_directory
+from rich.cells import cell_len
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 from session_live import is_session_live
 from startup_health import HELLO
 from workstream_audit import observe
-from workstream_health import COMPLETED_STAGES, age, health_question_records
-from workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot
+from workstream_health import age, health_question_records
+from workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, with_coordination
 from workstream_projection import project as project_status
 
 ITERM = """
@@ -636,83 +637,58 @@ def status_aim(aim):
     return text
 
 
-def unlinked_questions_notice(entries):
-    count = len(entries.unlinked_questions)
-    if not count:
-        return ""
-    noun = "question" if count == 1 else "questions"
-    return f"{count} unlinked {noun} in Inbox"
+STATUS_VIEWS = ("you", "doing", "queued", "done", "owed")
 
 
-def status_counts(entries):
-    topics = sum(
-        entry.topic is not None
-        and (
-            entry.stage not in COMPLETED_STAGES
-            and (not entry.agreement or not entry.agreement.no_delivery or entry.stage == "Reopened")
-        )
-        for entry in entries
-    )
-    cards = list(entries.unlinked_questions)
-    for entry in entries:
-        if entry.topic:
-            cards.extend(entry.topic.questions)
-    open_cards = {(card.message_id, card.question_key) for card in cards if card.stage == "Open"}
-    return {"topics": topics, "cards": len(open_cards)}
-
-
-def status_header(entries, observation):
-    counts = status_counts(entries)
-    topics, cards = counts["topics"], counts["cards"]
+def status_header(projection, observation):
+    counts = {name: "?" if lane.count is None else lane.count for name, lane in projection.lanes.items()}
     lines = [
-        f"Workstream · {observation['state']} · {topics} open {'topic' if topics == 1 else 'topics'} · "
-        f"{cards} open {'card' if cards == 1 else 'cards'}"
+        f"Needs you {counts['you']} · Doing {counts['doing']} · "
+        f"Queued {counts['queued']} (0 decide, 0 build) · Done {counts['done']}"
     ]
+    secondary = []
+    if counts["owed"] != 0:
+        secondary.append(f"Owed by agents {counts['owed']}")
+    if observation["idle"] == "all_idle":
+        secondary.append("Active · all expected hosts idle")
+    if secondary:
+        lines.append(" · ".join(secondary))
     now = stamp(observation["as_of"])
     groups = {}
     for session in observation["sessions"]:
         groups.setdefault(session["host"], []).append(session)
-    for host, sessions in groups.items():
-        details = []
-        for row in sessions:
-            state = row["presence"]
-            if state == "live":
-                turn = row["idle"]
-                if turn != "unknown":
-                    state += f" · {turn}"
-            elif state == "unknown":
-                state += f" ({row['state_reason']})"
-            if not row["delivery_enabled"]:
-                state += " · delivery paused"
-            if post := row["last_post"]:
-                then = stamp(post["at"])
-                seconds = max(0, int((now - then).total_seconds()))
-                state += f" · Inbox quiet {age(seconds)}"
-            else:
-                state += " · no matched Inbox post"
-            details.append(state)
-        if len(details) == 1:
-            lines.append(f"{host} · {details[0]}")
+
+    compact_hosts = []
+    for index, (host, sessions) in enumerate(groups.items()):
+        compact = len(groups) > 2 and index > 0
+        count = len(sessions)
+        presences = {row["presence"] for row in sessions}
+        presence = next(iter(presences)) if len(presences) == 1 else "mixed presence"
+        turns = {row["idle"] for row in sessions if row["presence"] == "live"}
+        state = [] if not turns or turns == {"unknown"} else [next(iter(turns)) if len(turns) == 1 else "mixed turns"]
+        paused = sum(not row["delivery_enabled"] for row in sessions)
+        if paused:
+            state.append(f"{paused} paused" if count > 1 else "paused" if compact else "delivery paused")
+        if count == 1 and presence == "unknown" and not compact:
+            presence += f" ({sessions[0]['state_reason']})"
+        latest = max((stamp(post["at"]) for row in sessions if (post := row["last_post"])), default=None)
+        quiet = "no post" if compact else "no matched Inbox post"
+        if latest:
+            elapsed = age(max(0, int((now - latest).total_seconds())))
+            quiet = f"quiet {elapsed}" if compact else f"Inbox quiet {elapsed}"
+        if compact:
+            host_label = f"{host} ({count})" if count > 1 else host
+            compact_hosts.append(f"{host_label} " + "/".join([presence, *state]) + f", {quiet}")
         else:
-            lines.append(f"{host} · {len(sessions)} registrations · " + " / ".join(dict.fromkeys(details)))
-    labels = {
-        "not_started": "not yet registered",
-        "silent_joiner": "registered, no hello",
-        "launch_failed": "launch failed",
-        "stopped_owing": "stopped with an open handoff",
-        "all_idle": "active with all expected hosts idle",
-        "paused_owner": "delivery paused with an open handoff",
-        "apply_answer": "answer needs follow-through",
-    }
-    findings = observation["findings"]
-    if findings:
-        first = findings[0]
-        label = labels.get(first["type"], first["type"])
-        source = first["source"] or first["attempt"]
-        lines.append(
-            f"! {first['host'] + ': ' if first['host'] else ''}{label}"
-            f"{' · ' + source if source else ''}{f' · +{len(findings) - 1} more' if len(findings) > 1 else ''}"
-        )
+            head = [host, f"{count} registrations"] if count > 1 else [host]
+            lines.append(" · ".join([*head, presence, *state, quiet]))
+    if compact_hosts:
+        first, second = map(Text, compact_hosts)
+        budget = 73  # Two host summaries and the separator fit the 80-column TUI's padding.
+        first_width = min(cell_len(first.plain), max(budget // 2, budget - cell_len(second.plain)))
+        first.truncate(first_width, overflow="ellipsis")
+        second.truncate(budget - first_width, overflow="ellipsis")
+        lines.append(f"{first.plain} · {second.plain}")
     return tuple(lines)
 
 
@@ -745,7 +721,27 @@ def status_appends(record, data_dir):
     return messages, None
 
 
-def status_json(thread, projection, entries, observation, selected=None, *, journal_cursor=None):
+def status_projection(record, data_dir, registered):
+    messages, cursor = status_appends(record, data_dir)
+    through = AppendBoundary(len(messages), messages[-1]["id"] if messages else None)
+    cards = CardSnapshot(through, {post["id"]: post["questions"] for post in record["messages"] if "questions" in post})
+    return project_status(messages, cards, through.count, owners=OwnerSnapshot(through, registered)), cursor
+
+
+def status_json(thread, projection, entries, observation, selected=None, *, journal_cursor=None, view=None):
+    lanes = projection.lanes
+    payload = {
+        "version": 2,
+        "thread_id": thread["thread_id"],
+        "as_of": observation["as_of"],
+        "projection": {
+            "through": asdict(projection.through),
+            "journal_cursor": journal_cursor,
+            "counts": {name: lane.count for name, lane in lanes.items()},
+        },
+    }
+    if view:
+        return {**payload, "view": view, "rows": [asdict(row) for row in lanes[view].rows]}
     rows = []
     for entry in entries:
         if selected is not None and entry not in selected:
@@ -765,24 +761,10 @@ def status_json(thread, projection, entries, observation, selected=None, *, jour
                 "revision": (topic.revision or None) if topic else None,
             }
         )
-    lanes = {
-        "you": projection.you,
-        "doing": projection.doing,
-        "queued": projection.queued,
-        "done": projection.done,
-        "owed": projection.owed,
-    }
+    payload["projection"]["rows"] = {name: [asdict(row) for row in lane.rows] for name, lane in lanes.items()}
     return {
-        "version": 2,
-        "thread_id": thread["thread_id"],
+        **payload,
         "aim": entries.aim.text if entries.aim else None,
-        "as_of": observation["as_of"],
-        "projection": {
-            "through": asdict(projection.through),
-            "journal_cursor": journal_cursor,
-            "counts": {name: lane.count for name, lane in lanes.items()},
-            "rows": {name: [asdict(row) for row in lane.rows] for name, lane in lanes.items()},
-        },
         "observation": observation,
         "rows": rows,
         "warnings": [{"source": source, "warning": warning} for source, warning in entries.record_warnings],
@@ -790,16 +772,35 @@ def status_json(thread, projection, entries, observation, selected=None, *, jour
     }
 
 
-def render_decision_overview(thread, entries, columns, observation=None):
+def render_status_view(lane):
+    for row in lane.rows:
+        fields = [row.state, index_summary(row.title)]
+        if row.because != row.title:
+            fields.append(row.because)
+        if row.owner or row.host:
+            fields.append(f"Owner {row.owner.host if row.owner else row.host}")
+        if row.cards:
+            cards = ", ".join(
+                f"{card.id} ({card.owner.host})" if card.owner and card.owner != row.owner else card.id
+                for card in row.cards
+            )
+            fields.append(f"Cards {cards}")
+        if row.dependency:
+            fields.append(f"Waiting on {index_summary(row.dependency)}")
+        if row.next_action:
+            fields.append(row.next_action)
+        if row.source_ids:
+            fields.append("Sources " + ", ".join(row.source_ids))
+        if row.attempt:
+            fields.append(f"Attempt {row.attempt}")
+        print(row.id + "\t" + " · ".join(fields))
+
+
+def render_decision_overview(thread, projection, entries, columns, observation):
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
     title = " ".join("".join(ch for ch in title if ch.isprintable()).split())
-    unlinked_notice = unlinked_questions_notice(entries)
-    capture_warning = ""
-    if entries.unparsed_captures:
-        capture_warning = "Unparsed topic captures: " + ", ".join(entries.unparsed_captures)
-    record_warnings = "\n".join(f"{warning}: {mid}" for mid, warning in entries.record_warnings)
     aim = status_aim(entries.aim)
-    header = status_header(entries, observation if observation is not None else observe(thread, bounded_native=True))
+    header = status_header(projection, observation)
     console = Console(width=columns, highlight=False)
     table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
     table.add_column(
@@ -823,15 +824,8 @@ def render_decision_overview(thread, entries, columns, observation=None):
             console.print(table)
             console.print()
             console.print("Run workstream status THREAD ROW to read the details.")
-            console.print("Older decisions recorded only in prose may be missing.")
         else:
             console.print("No tracked topics or recorded decisions.")
-        if unlinked_notice:
-            console.print(Text(unlinked_notice, style="dim"))
-        if capture_warning:
-            console.print(Text(capture_warning))
-        if record_warnings:
-            console.print(Text(record_warnings))
     return output.get().rstrip()
 
 
@@ -1246,16 +1240,7 @@ def decision_snapshot(thread, entries):
         return entries.index(matches[0]) if matches else None
 
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
-    count = len(entries.unparsed_captures)
-    notices = []
-    if count:
-        notices.append(f"Unparsed topic captures: {count} (IDs in piped status)")
-    if entries.record_warnings:
-        count = len(entries.record_warnings)
-        notices.append(f"{count} lifecycle record {'warning' if count == 1 else 'warnings'} in Inbox")
-    if unlinked_notice := unlinked_questions_notice(entries):
-        notices.append(unlinked_notice)
-    return title, rows, read_detail, select_item, " · ".join(notices), header, status_aim(entries.aim)
+    return title, rows, read_detail, select_item, header, status_aim(entries.aim)
 
 
 def browse_workstreams(thread=None, project=None, item=None):
@@ -1270,20 +1255,25 @@ def browse_workstreams(thread=None, project=None, item=None):
     inbox_file = Path(data_dir) / "inbox" / "inbox.json"
 
     def snapshot_loader(thread_id, root):
-        previous = entries = snapshot = displayed = None
+        previous = registered = projection = snapshot = displayed = None
         root = Path(root) if root is not None else None
 
         def refresh():
-            nonlocal previous, entries, snapshot, displayed
+            nonlocal previous, registered, projection, snapshot, displayed
             record = team.read_window_decisions(inbox_file, thread_id, root)
-            if snapshot is None or record != previous:
+            observation = observe(
+                record, bounded_native=True, entries=projection.entries if projection and record == previous else None
+            )
+            current_owners = registered_by_session(
+                native_owner(session["host"], session["session"]) for session in observation["sessions"]
+            )
+            if projection is None or snapshot is None or record != previous or current_owners != registered:
+                projection, _ = status_projection(record, Path(data_dir), current_owners)
                 clean_record, _ = health_question_records(record)
-                appends, cursor = status_appends(record, Path(data_dir))
-                ordinals = team.capture_ordinals(appends) if cursor is not None else None
-                entries = decision_rows(team.decision_entries(clean_record, ordinals=ordinals))
-                snapshot = decision_snapshot(clean_record, entries)
-                previous = record
-            next_display = (*snapshot, status_header(entries, observe(record, bounded_native=True)))
+                snapshot = decision_snapshot(clean_record, decision_rows(projection.entries))
+                previous, registered = record, current_owners
+            board = with_coordination(projection, observation["findings"])
+            next_display = (*snapshot, status_header(board, observation))
             if displayed != next_display:
                 displayed = next_display
             return displayed
@@ -1336,6 +1326,7 @@ def main():
     parser.add_argument(
         "--json", action="store_true", help="Print Status and explicitly inspect native findings as JSON"
     )
+    parser.add_argument("--view", choices=STATUS_VIEWS, help="List the rows counted in one status lane")
     try:
         if len(sys.argv) == 1 and sys.stdin.isatty() and sys.stdout.isatty():
             browse_workstreams()
@@ -1345,6 +1336,8 @@ def main():
             parser.error("--task applies only to start")
         if args.json and args.action != "status":
             parser.error("--json applies only to status")
+        if args.view and (args.action != "status" or args.item):
+            parser.error("--view applies to status without an item")
         if args.no_codex_memory and args.action != "start":
             parser.error("--no-codex-memory applies only to start")
         if args.action == "config":
@@ -1376,7 +1369,7 @@ def main():
             parser.error(f"{args.action} requires a thread name or ID")
         if args.action == "status":
             if args.host or args.session or args.cwd or args.layout or args.dry_run:
-                parser.error("Use status THREAD [ITEM] [--project DIR] [--json]")
+                parser.error("Use status THREAD [ITEM | --view LANE] [--project DIR] [--json]")
             thread, project = args.thread, args.project
             if not team.THREAD_ID.fullmatch(thread):
                 thread, _, project = resolve_thread(
@@ -1384,45 +1377,52 @@ def main():
                     project.expanduser() if project else Path.cwd(),
                     registered=project is None,
                 )
-            if sys.stdin.isatty() and sys.stdout.isatty() and not args.json:
+            if sys.stdin.isatty() and sys.stdout.isatty() and not (args.json or args.view):
                 browse_workstreams(thread, project, args.item)
                 return
             data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True).strip())
             record = team.read_window_decisions(data_dir / "inbox" / "inbox.json", thread, project)
-            messages, cursor = status_appends(record, data_dir)
-            if args.json:
-                observation = observe(record, inspect_native=True)
-                through = AppendBoundary(len(messages), messages[-1]["id"] if messages else None)
-                cards = CardSnapshot(
-                    through, {post["id"]: post["questions"] for post in messages if "questions" in post}
-                )
-                owners = registered_by_session(
+            observation = observe(record, bounded_native=True) if args.json or not args.item else None
+            registered = (
+                registered_by_session(
                     native_owner(session["host"], session["session"]) for session in observation["sessions"]
                 )
-                projection = project_status(messages, cards, through.count, owners=OwnerSnapshot(through, owners))
-                entries = decision_rows(projection.entries)
-            else:
-                clean_record, _ = health_question_records(record)
-                ordinals = team.capture_ordinals(messages) if cursor is not None else None
-                entries = decision_rows(team.decision_entries(clean_record, ordinals=ordinals))
+                if observation is not None
+                else {}
+            )
+            projection, cursor = status_projection(record, data_dir, registered)
+            if observation is not None:
+                projection = with_coordination(projection, observation["findings"])
+            entries = decision_rows(projection.entries)
             selected = match_decision_item(entries, args.item) if args.item else None
             if args.item and not selected:
                 raise ValueError(
                     f"No decision record matches {args.item!r}. Run workstream status THREAD to see the rows."
                 )
             if args.json:
+                assert observation is not None
+                if not args.view:
+                    observation = observe(
+                        record, now=stamp(observation["as_of"]), inspect_native=True, entries=projection.entries
+                    )
                 print(
                     json.dumps(
-                        status_json(record, projection, entries, observation, selected, journal_cursor=cursor),
+                        status_json(
+                            record, projection, entries, observation, selected, journal_cursor=cursor, view=args.view
+                        ),
                         ensure_ascii=False,
                         indent=2,
                     )
                 )
+            elif args.view:
+                render_status_view(projection.lanes[args.view])
             elif selected is not None:
+                clean_record, _ = health_question_records(record)
                 print_decision_detail(clean_record, entries, selected)
             else:
+                assert observation is not None
                 columns = shutil.get_terminal_size(fallback=(100, 24)).columns
-                print(render_decision_overview(record, entries, columns))
+                print(render_decision_overview(record, projection, entries, columns, observation))
             return
         if args.action == "pause":
             if args.cwd:
