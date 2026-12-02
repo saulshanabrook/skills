@@ -110,6 +110,23 @@ class PostLintTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertTrue(any(line.startswith(warning) for line in team.post_lint(body)))
 
+    def test_round_fields_open_only_when_structured_and_leading(self):
+        summary = "Synthesis: The two proposals agree on the outcome.\nMore context."
+        self.assertEqual(team.record_headers(summary)[-1], summary)
+        self.assertEqual(team.post_lint(summary), [])
+
+        identity = "codex/00000000-0000-0000-0000-000000000001"
+        body = f"Driver: Choose an option.\nPiece round: {identity}\nSynthesis: {identity}\nAsks: agy (Read)"
+        self.assertEqual(team.record_headers(body)[-1], body)
+        self.assertEqual(
+            team.post_lint(body),
+            [
+                "Put Piece round in the leading header block before the body.",
+                "Put Synthesis in the leading header block before the body.",
+                "Put Asks after leading structured fields and before prose.",
+            ],
+        )
+
     def test_delegation_warns_about_missing_canonical_fields_per_record(self):
         warnings = {
             "format": "Use Delegation:",

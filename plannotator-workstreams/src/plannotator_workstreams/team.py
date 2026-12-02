@@ -274,6 +274,8 @@ DELEGATION_DIAGNOSTICS = {
     "reason": "End the Delegation record with ; reason= followed by the routing reason.",
 }
 RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
+ROUND_OWNER = rf"(?:{'|'.join(HOSTS)})/[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}"
+ROUND_HEADER = re.compile(rf"(Piece round|Synthesis):[ \t]+({ROUND_OWNER}(?:,[ \t]*{ROUND_OWNER})*)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
 PARTIAL_SUMMARY = re.compile(rf"{model.PARTIAL}:[ \t]+\S", re.IGNORECASE)
 LEGACY_CLOSURE_LINE = re.compile(rf"(?:{'|'.join(LEGACY_CLOSURES)}):[ \t]+.+", re.IGNORECASE)
@@ -419,6 +421,8 @@ def record_headers(body):
             grammar = ANSWER_REFERENCE if name.lower() == "applies" else MESSAGE_OR_TOPIC
             if all(grammar.fullmatch(ref) or (name.lower() == "topic" and LOCAL_TOPIC.fullmatch(ref)) for ref in refs):
                 refs_for_header.extend(refs)
+        elif match := ROUND_HEADER.fullmatch(line.rstrip()):
+            cast("list[str]", headers.setdefault(match[1].lower(), [])).append(match[2])
         elif match := DECISION_LINE.fullmatch(line.rstrip()):
             outcome = match[1]
         elif match := CLOSE_LINE.fullmatch(line):
@@ -572,6 +576,8 @@ def post_lint(body: str) -> list[str]:
             name = header[1].lower()
             if name in ("topic", "resolves", "implements"):
                 diagnostics.append(f"Put {name.title()} in the leading header block before the body.")
+        if header := ROUND_HEADER.fullmatch(candidate):
+            diagnostics.append(f"Put {header[1]} in the leading header block before the body.")
         if (delegation := parse_delegation(line)) and not (delegation.skipped or delegation.canonical):
             diagnostics.extend(DELEGATION_DIAGNOSTICS[missing] for missing in delegation.missing)
         shipped_marker = SHIPPED_SUMMARY.match(line)
@@ -1468,6 +1474,7 @@ def main():
             "join",
             "subscriptions",
             "post",
+            "piece",
             "pull",
             "release",
             "threads",
@@ -1490,7 +1497,9 @@ def main():
     p.add_argument("thread", nargs="?")
     p.add_argument("--after", help="Exclusive Inbox message ID, or numeric cursor for history")
     p.add_argument("--until", metavar="MSG_ID", help="Inclusive Inbox cutoff for usage or audit")
-    p.add_argument("--topic", metavar="REF", help="Filter usage links or audit records to a topic")
+    p.add_argument("--topic", metavar="REF", help="Piece topic, or filter usage and audit by topic")
+    p.add_argument("--round", metavar="MSG_ID", help="Driver message for a piece round")
+    p.add_argument("--frozen", type=Path, metavar="FILE", help="Frozen raw return for a piece")
     p.add_argument("--journal", type=Path, help="Read usage or audit Inbox evidence from a saved journal")
     p.add_argument("--ready", action="store_true", help="Print a one-line usage summary")
     p.add_argument("--limit", type=int)
@@ -1502,7 +1511,7 @@ def main():
     p.add_argument("--expect", help="Expected queue predecessor message ID")
     p.add_argument("--host", choices=HOSTS)
     p.add_argument("--session")
-    p.add_argument("--project", type=Path, default=Path.cwd())
+    p.add_argument("--project", type=Path)
     p.add_argument("--log")
     p.add_argument("--peer", choices=HOSTS)
     p.add_argument("--token")
@@ -1512,6 +1521,8 @@ def main():
     p.add_argument("--await-join", action="store_true")
     p.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
     a, extra = p.parse_known_args()
+    if a.action != "piece" and a.project is None:
+        a.project = Path.cwd()
     if extra:
         hint = f" (post reads its body from stdin: {post_usage})" if a.action == "post" else ""
         p.error(f"unrecognized arguments: {' '.join(extra)}{hint}")
@@ -1579,8 +1590,10 @@ def main():
         except (OSError, ValueError) as exc:
             p.exit(1, f"{exc}\n")
         return
-    if a.until is not None or a.topic is not None or a.journal is not None or a.ready:
-        p.error("--until, --topic, --journal and --ready apply only to usage or audit")
+    if a.until is not None or a.journal is not None or a.ready:
+        p.error("--until, --journal and --ready apply only to usage or audit")
+    if a.action != "piece" and any(value is not None for value in (a.topic, a.round, a.frozen)):
+        p.error("--topic, --round and --frozen apply to piece. Usage and audit also accept --topic.")
     if a.action == "decisions":
         if not a.thread or any(
             value is not None and value is not False
@@ -1649,11 +1662,29 @@ def main():
     try:
         session = str(UUID(a.session or os.environ.get(HOSTS[host]) or ""))
     except ValueError:
-        if a.action in ("pull", "release"):
+        if a.action in ("piece", "pull", "release"):
             p.error("Use the native session for the selected host")
         raise
     member = task / host / session
-    if a.action in ("pull", "release"):
+    if a.action == "piece":
+        from .handoffs import Owner
+        from .pieces import piece_command
+
+        allowed = {"action", "thread", "host", "session", "topic", "round", "frozen", "json", "project"}
+        if (
+            not a.topic
+            or not a.round
+            or a.frozen is None
+            or any(value is not None and value is not False for key, value in vars(a).items() if key not in allowed)
+        ):
+            p.error("Use piece THREAD_ID --host HOST --topic MSG_ID/Tn --round MSG_ID --frozen FILE < summary.md")
+        try:
+            code = piece_command(a, member, Owner(host, session))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            p.exit(1, f"{exc}\n")
+        if code:
+            p.exit(code)
+    elif a.action in ("pull", "release"):
         from .handoffs import Owner
         from .workstream_queue import transition_command
 

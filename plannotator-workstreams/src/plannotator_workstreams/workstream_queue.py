@@ -198,21 +198,26 @@ def replay_queue(messages: Sequence[dict], registered: Mapping[str, Owner]) -> Q
     return Queue(offers, available, awaiting_release, tuple(rejected), requests)
 
 
-def registrations(thread: str, journal: Path) -> dict[str, Owner]:
-    """Match locally registered identities to this exact thread and project journal."""
+def registrations(thread: str, journal: Path, *, project: Path | None = None) -> dict[str, Owner]:
+    """Match identities to the exact thread, journal, and optionally the canonical project."""
     owners: list[Owner] = []
     for file in team.roster_dir(thread).glob("*/*/registration.json"):
         try:
             registration = json.loads(file.read_text())
             owner = native_owner(file.parent.parent.name, file.parent.name)
             if (
-                owner is not None
-                and registration["thread"] == thread
-                and registration["host"] == owner.host
-                and registration["session"] == owner.session
-                and Path(registration["journal"]).resolve() == journal.resolve()
+                owner is None
+                or registration["thread"] != thread
+                or registration["host"] != owner.host
+                or registration["session"] != owner.session
+                or Path(registration["journal"]).resolve() != journal.resolve()
             ):
-                owners.append(owner)
+                continue
+            if project is not None:
+                peer_project = Path(registration["project"])
+                if not peer_project.is_absolute() or peer_project.resolve(strict=True) != project:
+                    continue
+            owners.append(owner)
         except OSError, ValueError, KeyError, TypeError:
             continue
     return registered_by_session(owners)

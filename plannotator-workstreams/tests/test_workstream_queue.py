@@ -11,7 +11,7 @@ from plannotator_workstreams.workstream_projection import (
     QueueSnapshot,
     project,
 )
-from plannotator_workstreams.workstream_queue import REQUEST, read_back, replay_queue
+from plannotator_workstreams.workstream_queue import REQUEST, read_back, registrations, replay_queue
 
 THREAD = "msg_root"
 CODEX = Owner("codex", "00000000-0000-0000-0000-000000000001")
@@ -159,6 +159,24 @@ def test_unregistered_native_author_cannot_claim():
     assert len(queue.available) == 1
     ((rejection, owner),) = queue.rejected
     assert (rejection.source, rejection.reason, owner) == ("msg_unregistered", "Unauthenticated transition", None)
+
+
+def test_project_filter_ignores_peers_from_another_project_before_session_matching(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    journal = tmp_path / "messages.jsonl"
+    project = tmp_path / "project"
+    other_project = tmp_path / "other"
+    for host, directory in ((CODEX.host, project), (CLAUDE.host, other_project)):
+        directory.mkdir()
+        member = tmp_path / "plannotator-workstreams" / THREAD / host / CODEX.session
+        member.mkdir(parents=True)
+        (member / "registration.json").write_text(
+            json.dumps(
+                dict(host=host, session=CODEX.session, thread=THREAD, project=str(directory), journal=str(journal))
+            )
+        )
+    assert registrations(THREAD, journal, project=project.resolve()) == {CODEX.session: CODEX}
+    assert registrations(THREAD, journal) == {}
 
 
 def test_shipped_claim_moves_to_owed_and_holds_its_slot_until_release():
