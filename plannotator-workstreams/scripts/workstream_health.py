@@ -53,6 +53,41 @@ def flow_and_outcomes(thread, entries, now):
     clocks = {
         key: [] for key in ("capture_to_first_decision", "current_decision_to_delivery", "delivery_to_measurement")
     }
+    cycles = [(revision, entry.deliveries, entry.checks) for revision, entry in entries.revisions.items()] + [
+        (None, reports, checks) for reports, checks in entries.direct_cycles
+    ]
+    for revision, reports, checks in cycles:
+        decision = dates.get(revision)
+        delivery = next(
+            (
+                report
+                for report in reports
+                if report.attested
+                and not report.late
+                and (when := dates[report.source["id"]]) is not None
+                and (decision is None or when >= decision)
+            ),
+            None,
+        )
+        if delivery is None:
+            continue
+        delivery_id = delivery.source["id"]
+        milestone = dates[delivery_id]
+        measured_clock = next(
+            (
+                elapsed
+                for check in checks
+                if not check.late
+                and order[check.source["id"]] > order[delivery_id]
+                and (elapsed := interval(milestone, dates[check.source["id"]])) is not None
+            ),
+            None,
+        )
+        decision_clock = interval(decision, milestone)
+        if decision_clock is not None:
+            clocks["current_decision_to_delivery"].append(decision_clock)
+        if measured_clock is not None:
+            clocks["delivery_to_measurement"].append(measured_clock)
     topics = []
     follow_through = []
     for entry in entries:
@@ -64,7 +99,10 @@ def flow_and_outcomes(thread, entries, now):
         capture = dates.get(entry.message_id) if topic else None
         is_open = entry.stage not in COMPLETED_STAGES
         if topic:
-            topic_clock = interval(capture, dates.get(topic.revisions[0])) if topic.revisions else None
+            topic_clock = next(
+                (elapsed for rev in topic.revisions if (elapsed := interval(capture, dates.get(rev))) is not None),
+                None,
+            )
             if topic_clock is not None:
                 clocks["capture_to_first_decision"].append(topic_clock)
             topics.append(
@@ -79,16 +117,8 @@ def flow_and_outcomes(thread, entries, now):
                 }
             )
 
-        delivered = [report for report in entry.deliveries if report.attested]
-        delivery = delivered[0] if delivered else None
-        check = entry.checks[-1] if entry.checks else None
-        milestone = dates.get(delivery.source["id"]) if delivery else None
-        decision_clock = interval(dates.get(revision), milestone)
-        if decision_clock is not None:
-            clocks["current_decision_to_delivery"].append(decision_clock)
-        measured_clock = interval(milestone, dates.get(check.source["id"])) if check else None
-        if measured_clock is not None:
-            clocks["delivery_to_measurement"].append(measured_clock)
+        delivered = [report for report in entry.deliveries if report.attested and not report.late]
+        check = next((check for check in reversed(entry.checks) if not check.late), None)
 
         if topic:
             follow_through.extend(
@@ -566,12 +596,12 @@ def workstream_activity(messages, entries, handoffs, owners, asks):
             continue
         topic = entry.topic
         sources = {entry.message_id, *topic.sources, *topic.revisions}
-        sources.update(report.source["id"] for report in entry.deliveries)
+        sources.update(report.source["id"] for report in entry.deliveries if not report.late)
         activation = topic.revision or entry.message_id
-        partials = [report.source["id"] for report in entry.deliveries if report.partial]
+        partials = [report.source["id"] for report in entry.deliveries if report.partial and not report.late]
         partials.extend(partial_topics[topic.key])
         partials.extend(partial_topics[topic.revision])
-        shipped = [report.source["id"] for report in entry.deliveries if report.attested]
+        shipped = [report.source["id"] for report in entry.deliveries if report.attested and not report.late]
         if entry.stage == "Shipped" and partials:
             # The lifecycle board retains the earlier shipment even after a new Partial.
             latest = max([*partials, *shipped], key=positions.__getitem__)

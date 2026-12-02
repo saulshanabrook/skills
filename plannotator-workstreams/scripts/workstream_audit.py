@@ -221,6 +221,7 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
             entry.message_id,
             *entry.topic.sources,
             *entry.topic.revisions,
+            *entry.related,
             *(delivery.source["id"] for delivery in entry.deliveries),
             *(check.source["id"] for check in entry.checks),
         }
@@ -251,9 +252,10 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
         body = (post.get("body") or "") if agent else ""
         fields, decision, closure, reopening, _ = team.record_headers(body)
         reply = post.get("reply_to")
+        mid = post["id"]
         timeline.append(
             {
-                "id": post["id"],
+                "id": mid,
                 "at": post["created_at"],
                 "author": {
                     "kind": "agent" if agent else "person" if author["kind"] == "person" else "other",
@@ -266,6 +268,8 @@ def report(thread, *, after=None, until=None, topic=None, as_of=None, audit=Fals
                 "decision": bool(decision),
                 "closure": bool(closure),
                 "reopening": bool(reopening),
+                **({"after_close": sorted(entries.after_close[mid])} if mid in entries.after_close else {}),
+                **({"late": entries.late_measurements[mid]} if mid in entries.late_measurements else {}),
             }
         )
     selected_ids = {post["id"] for post in selected}

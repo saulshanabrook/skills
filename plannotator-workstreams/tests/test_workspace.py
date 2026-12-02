@@ -1171,12 +1171,13 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(
             [entry.title for entry in entries], ["Prevent stale reads", "Explore index changes", "Keep stable keys"]
         )
-        _, rows, _, select, header, _ = workspace.decision_snapshot(thread, entries)
-        self.assertIn("Decision", header)
-        self.assertEqual(select("1"), 2)
-        self.assertEqual(select("2"), 0)
-        self.assertEqual(select("msg_fix/T1"), 0)
-        first_row = next(iter(rows.values())).plain
+        projection = workspace.project_status(messages, None, None)
+        snapshot = workspace.decision_snapshot(thread, projection)
+        self.assertIn("Decision", snapshot.columns)
+        self.assertEqual(snapshot.select_item("1"), "msg_rule")
+        self.assertEqual(snapshot.select_item("2"), "msg_fix/T1")
+        self.assertEqual(snapshot.select_item("msg_fix/T1"), "msg_fix/T1")
+        first_row = next(iter(snapshot.rows.values())).plain
         self.assertTrue(first_row.startswith("2  "))
         self.assertNotIn("\n", first_row)
         self.assertEqual([value for value, _ in workspace.status_cells(entries[0])], ["—", "Done: branch", "Working"])
@@ -1270,36 +1271,46 @@ class WorkspaceTest(unittest.TestCase):
     def test_live_topic_reader_keeps_native_questions_and_revision_aliases(self):
         fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
         record = dict(fixture, messages=fixture["messages"][:7])
-        entries = workspace.team.decision_entries(record)
-        title, rows, detail, select, *_ = workspace.decision_snapshot(record, entries)
-        self.assertEqual(title, "Decision history")
-        self.assertEqual(list(rows)[:2], [("msg_capture/T1", ""), ("msg_capture/T2", "")])
-        self.assertEqual(select("msg_question/q-visibility"), 1)
-        self.assertIn("## Your input", detail(1)[4])
-        self.assertIn("A partial report may arrive early.", detail(1)[4])
-        self.assertNotIn("Topic: msg_capture/T2", detail(1)[4])
-        self.assertIn("Explicit attestation", detail(1)[4])
-        self.assertNotIn("## Implementation", detail(1)[4])
-        self.assertFalse(any(mid == "msg_tangent" for _, _, mid in detail(0)[5]))
+
+        def project(record):
+            messages = record["messages"]
+            boundary = workspace.AppendBoundary(len(messages), messages[-1]["id"])
+            cards = workspace.CardSnapshot(boundary, {m["id"]: m["questions"] for m in messages if m.get("questions")})
+            return workspace.project_status(messages, cards, None)
+
+        first, second = "msg_capture/T1", "msg_capture/T2"
+        snapshot = workspace.decision_snapshot(record, project(record))
+        detail = snapshot.read_detail
+        self.assertEqual(snapshot.title, "Decision history")
+        self.assertIn(first, snapshot.rows)
+        self.assertIn(second, snapshot.rows)
+        self.assertEqual(snapshot.select_item("msg_question/q-visibility"), second)
+        self.assertIn("## Your input", detail(second)[4])
+        self.assertIn("A partial report may arrive early.", detail(second)[4])
+        self.assertNotIn("Topic: msg_capture/T2", detail(second)[4])
+        self.assertIn("Explicit attestation", detail(second)[4])
+        self.assertNotIn("## Implementation", detail(second)[4])
+        self.assertFalse(any(mid == "msg_tangent" for _, _, mid in detail(first)[5]))
 
         record = dict(fixture, messages=fixture["messages"][:12])
         entries = workspace.team.decision_entries(record)
-        _, updated_rows, detail, select, *_ = workspace.decision_snapshot(record, entries)
-        self.assertEqual(list(rows), list(updated_rows))
-        self.assertEqual(select("msg_revise"), 0)
-        self.assertEqual(select("msg_capture/T1"), 0)
+        newer = workspace.decision_snapshot(record, project(record))
+        detail = newer.read_detail
+        self.assertTrue({first, second} <= newer.rows.keys())
+        self.assertEqual(newer.select_item("msg_revise"), first)
+        self.assertEqual(newer.select_item(first), first)
         self.assertEqual(
             [entry.topic.key for entry in workspace.match_decision_item(entries, "msg_joint")],
             ["msg_capture/T1", "msg_capture/T2"],
         )
-        self.assertEqual(detail(0)[1], "Decision Recorded · Impl Reported (no ref) · Measure —")
-        self.assertIn("## Decision", detail(0)[4])
-        self.assertIn("## Implementation", detail(0)[4])
-        self.assertIn("## Measure", detail(0)[4])
-        self.assertIn("No measurement of the outcome recorded.", detail(0)[4])
-        self.assertIn("Shipped: The reader now shows short descriptions.", detail(0)[4])
-        self.assertNotIn("Late release", detail(0)[4])
-        self.assertIn("Decision Superseded", detail(1)[1])
+        self.assertEqual(detail(first)[1], "Decision Recorded · Impl Reported (no ref) · Measure —")
+        self.assertIn("## Decision", detail(first)[4])
+        self.assertIn("## Implementation", detail(first)[4])
+        self.assertIn("## Measure", detail(first)[4])
+        self.assertIn("No measurement of the outcome recorded.", detail(first)[4])
+        self.assertIn("Shipped: The reader now shows short descriptions.", detail(first)[4])
+        self.assertNotIn("Late release", detail(first)[4])
+        self.assertIn("Decision Superseded", detail(second)[1])
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
         sid = self.register("claude", self.root)

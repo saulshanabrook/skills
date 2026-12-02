@@ -323,6 +323,7 @@ class Delivery:
     reach: str = ""
     reference_from_prose: bool = False
     partial: bool = False
+    late: bool = False
 
 
 @dataclass(frozen=True)
@@ -330,6 +331,7 @@ class OutcomeCheck:
     source: dict
     outcome: str
     evidence: str
+    late: bool = False
 
 
 @dataclass(frozen=True)
@@ -360,6 +362,7 @@ class DecisionEntry:
     checks: tuple = ()
     withdrawal_source: str = ""
     ordinal: int = 0
+    related: tuple[str, ...] = ()
 
     @property
     def status(self):
@@ -373,6 +376,10 @@ class DecisionEntries(list):
         self.unlinked_questions = tuple(unlinked_questions)
         self.record_warnings = tuple(record_warnings)
         self.aim = aim
+        self.revisions: dict[str, DecisionEntry] = {}
+        self.direct_cycles: list[tuple[tuple, tuple]] = []
+        self.after_close: dict[str, set[str]] = {}
+        self.late_measurements: dict[str, str] = {}
 
 
 def message_content(body, *, host_label=HOST_LABEL):
@@ -702,12 +709,37 @@ def decision_entries(thread, *, ordinals=None):
     warnings = []
     applied_answers = {}
     unlinked_deliveries = {}
+    revision_topics: dict[str, set[str]] = {}
+    closed_revisions = set()
+    revision_sources = {}
+    after_close: dict[str, set[str]] = {}
+    late_measurements = {}
+    direct_cycles = []
+    answer_replies = {}
     aim = None
     by_id = {message["id"]: message for message in thread["messages"]}
     message_order = {mid: index for index, mid in enumerate(by_id)}
 
+    def revision_ended(key):
+        return key in closed_revisions or key in superseded or key in withdrawals
+
+    def revision_done(key):
+        return revision_ended(key) or key in shipped or decisions[key].agreement.no_delivery
+
+    def topic_done(topic):
+        if topic.reopening:
+            return False
+        if topic.revision:
+            return revision_done(topic.revision)
+        return bool(topic.closure) or topic.key in shipped or topic.process not in model.TRACKED_CLASSES
+
+    def retain_direct_cycle(key):
+        if key in reports or key in checks:
+            direct_cycles.append((tuple(reports.pop(key, ())), tuple(checks.pop(key, ()))))
+        shipped.discard(key)
+
     for mid, message in by_id.items():
-        date = message["created_at"]
+        date = message.get("created_at") or ""
         author = message["author"]
         name = author.get("name") or author["kind"]
         is_agent = author["kind"] == model.AGENT_KIND
@@ -718,6 +750,7 @@ def decision_entries(thread, *, ordinals=None):
         targets = tuple(dict.fromkeys(headers.get("topic", ())))
         scoped = [topics[key] for key in targets if key in topics]
         reclassified = set()
+        state_changes = set()
         captured = []
         local_ref = any(LOCAL_TOPIC.fullmatch(key) for key in targets)
 
@@ -754,12 +787,12 @@ def decision_entries(thread, *, ordinals=None):
                     reclassified.add(topic.key)
                     was_tracked = topic.process in model.TRACKED_CLASSES
                     if process != "FIX":
-                        reports.pop(topic.key, None)
-                        checks.pop(topic.key, None)
-                        shipped.discard(topic.key)
+                        retain_direct_cycle(topic.key)
                     topic.title, topic.need, topic.process = title, need, process
                     topic.visible |= tracked
                     if tracked != was_tracked:
+                        if topic.revision:
+                            revision_topics[topic.revision].discard(topic.key)
                         topic.closure_source = ""
                         topic.revision = topic.closure = topic.reopening = ""
                         topic.exploring = False
@@ -776,6 +809,8 @@ def decision_entries(thread, *, ordinals=None):
             for previous in headers.get("supersedes", ()):
                 if previous in decisions:
                     superseded[previous] = mid
+                    state_changes.add(previous)
+                    state_changes.update(revision_topics.get(previous, ()))
             fields = record_metadata(details)
             for field_name in ("working if", "review date", "review-after"):
                 if field_name in fields and not fields[field_name]:
@@ -808,15 +843,21 @@ def decision_entries(thread, *, ordinals=None):
                 topic.activity = max(topic.activity, date)
                 topic.sources[mid] = message
                 topic.reopening = ""
-                reports.pop(key, None)
-                checks.pop(key, None)
-                shipped.discard(key)
+                previous = topic.revision
+                if previous:
+                    revision_topics[previous].discard(key)
+                    state_changes.add(previous)
+                state_changes.add(key)
                 if outcome:
+                    retain_direct_cycle(key)
                     topic.closure_source = ""
                     topic.revision, topic.closure = mid, ""
                     topic.revisions.append(mid)
+                    revision_topics.setdefault(mid, set()).add(key)
                     absorbed.add(mid)
                 else:
+                    if previous and not revision_topics[previous]:
+                        closed_revisions.add(previous)
                     topic.closure_source = mid
                     topic.revision, topic.closure = "", closure
 
@@ -827,6 +868,7 @@ def decision_entries(thread, *, ordinals=None):
                     topic.reopening = reopening
                     topic.activity = max(topic.activity, date)
                     topic.sources[mid] = message
+                    state_changes.add(key)
 
         if not (closure or reopening) and (aim_text := headers.get("aim")):
             predecessors = tuple(dict.fromkeys(headers.get("supersedes", ())))
@@ -851,24 +893,28 @@ def decision_entries(thread, *, ordinals=None):
                 evidence = "\n\n".join(part for part in (check[2], rest.strip()) if part)
                 key = targets[0] if len(targets) == 1 else ""
                 topic = topics.get(key)
-                direct_fix = topic and topic.process == "FIX" and not topic.revision and not topic.closure
+                direct_fix = topic and topic.process == "FIX" and not topic.revision
                 if not evidence:
                     warnings.append((mid, "Outcome check missing evidence"))
                 elif key not in decisions and not direct_fix:
                     warnings.append((mid, "Unlinked outcome check"))
                 else:
-                    checks.setdefault(key, []).append(OutcomeCheck(message, check[1].lower(), evidence))
-                    if topic:
+                    late = revision_ended(key) or bool(topic and topic.closure)
+                    checks.setdefault(key, []).append(OutcomeCheck(message, check[1].lower(), evidence, late))
+                    if late:
+                        late_measurements[mid] = key
+                    elif topic:
                         topic.activity = max(topic.activity, date)
+                    state_changes.add(key)
             if withdrawal and not outcome:
                 for key in targets:
                     if key in decisions:
                         withdrawals[key] = (message, withdrawal[1])
+                        state_changes.add(key)
+                        state_changes.update(revision_topics.get(key, ()))
             for target in implementation_targets:
                 topic = topics.get(target)
-                if target in decisions or (
-                    topic and topic.process == "FIX" and not topic.revision and not topic.closure
-                ):
+                if target in decisions or (topic and topic.process == "FIX" and not topic.revision):
                     if delivery is None:
                         # Optional field lines can precede the attestation, but a
                         # quoted or fenced attestation is still ordinary prose.
@@ -908,11 +954,15 @@ def decision_entries(thread, *, ordinals=None):
                             reference_from_prose="ref" not in fields and "legacy ref" in fields,
                             partial=partial,
                         )
-                    reports.setdefault(target, []).append(delivery)
-                    if topic:
-                        topic.activity = max(topic.activity, date)
-                    if delivery.attested:
-                        shipped.add(target)
+                    late = revision_ended(target) or bool(topic and topic.closure)
+                    reports.setdefault(target, []).append(replace(delivery, late=True) if late else delivery)
+                    if not late:
+                        if topic:
+                            topic.activity = max(topic.activity, date)
+                        if delivery.attested:
+                            shipped.add(target)
+                        state_changes.add(target)
+                        state_changes.update(revision_topics.get(target, ()))
             known_topic = (
                 scoped
                 or captured
@@ -937,6 +987,27 @@ def decision_entries(thread, *, ordinals=None):
                 for source in repaired:
                     unlinked_deliveries.pop(source, None)
 
+        for topic in scoped:
+            topic.sources[mid] = message
+            if topic.key in state_changes:
+                continue
+            if topic.key in reclassified or not topic_done(topic):
+                topic.activity = max(topic.activity, date)
+                if not outcome and not closure and details and topic.key not in reclassified:
+                    topic.exploring = True
+            elif details:
+                after_close.setdefault(mid, set()).add(topic.key)
+
+        for key in targets:
+            if key not in decisions:
+                continue
+            revision_sources.setdefault(key, []).append(mid)
+            if key in state_changes or not details:
+                continue
+            reopened = any(topics[topic_key].reopening for topic_key in revision_topics.get(key, ()))
+            if revision_ended(key) or (revision_done(key) and not reopened):
+                after_close.setdefault(mid, set()).add(key)
+
         if applies := headers.get("applies"):
             resolves = headers.get("resolves", ()) if outcome or closure or reopening else ()
             implements = implementation_targets if delivery and (delivery.attested or delivery.partial) else ()
@@ -946,6 +1017,9 @@ def decision_entries(thread, *, ordinals=None):
                 topic.key
                 for topic in topics.values()
                 if topic.key in links or topic.revision and topic.revision in links
+                if topic.key not in after_close.get(mid, ())
+                if topic.revision not in after_close.get(mid, ())
+                if mid not in late_measurements
             }
             # Historic decisions and tracked captures can explicitly apply an answer
             # while opening separate work. A named but unmatched scope never falls back.
@@ -964,12 +1038,6 @@ def decision_entries(thread, *, ordinals=None):
                 for ref in applies:
                     applied_answers[scope, ref] = message_order[mid]
 
-        for topic in scoped:
-            topic.activity = max(topic.activity, date)
-            topic.sources[mid] = message
-            if not outcome and not closure and details and topic.key not in reclassified:
-                topic.exploring = True
-
         for question in message.get("questions") or []:
             if question.get("kind") in model.OPERATIONAL_CARDS or question["key"].startswith("a-"):
                 continue
@@ -982,8 +1050,10 @@ def decision_entries(thread, *, ordinals=None):
                 unlinked.append(entry)
                 continue
             topic.questions.append(entry)
-            topic.exploring = True
             topic.sources[mid] = message
+            if not topic_done(topic):
+                topic.exploring = True
+                topic.activity = max(topic.activity, date)
             answer_reply_id = model.question_reply_id(question)
             history_reply_id = (
                 answer_reply_id
@@ -991,22 +1061,30 @@ def decision_entries(thread, *, ordinals=None):
                 or (question.get("answered_in_reply") or {}).get("reply_id")
             )
             reply = by_id.get(history_reply_id)
-            topic.activity = max(topic.activity, reply["created_at"] if reply and answer_reply_id else date)
             if reply:
                 topic.sources[reply["id"]] = reply
+                if answer_reply_id:
+                    if message_order[reply["id"]] >= message_order[mid]:
+                        answer_replies.setdefault(reply["id"], set()).add(topic.key)
+                    elif not topic_done(topic):
+                        topic.activity = max(topic.activity, reply.get("created_at") or "")
+
+        for key in answer_replies.pop(mid, ()):
+            topic = topics[key]
+            if not topic_done(topic):
+                topic.activity = max(topic.activity, date)
 
     for mid, entry in decisions.items():
         stage = model.project_stage(
-            model.DECISION_RULES,
+            "Decision revision",
             replaced=mid in superseded,
+            withdrawn=mid in withdrawals,
             attested=mid in shipped,
-            reported=mid in reports,
+            reported=any(not report.late for report in reports.get(mid, ())),
         )
         deliveries = tuple(reports.get(mid, ()))
         replacement = superseded.get(mid, "")
         withdrawal, reason = withdrawals.get(mid, ({}, ""))
-        if reason and not replacement:
-            stage = "Withdrawn"
         observations = tuple(checks.get(mid, ()))
         agreement = replace(
             entry.agreement,
@@ -1015,10 +1093,10 @@ def decision_entries(thread, *, ordinals=None):
         )
         activity = max(
             entry.date,
-            by_id[replacement]["created_at"] if replacement else "",
-            withdrawal.get("created_at", ""),
-            *(report.source["created_at"] for report in deliveries),
-            *(check.source["created_at"] for check in observations),
+            (by_id[replacement].get("created_at") or "") if replacement else "",
+            withdrawal.get("created_at") or "",
+            *((report.source.get("created_at") or "") for report in deliveries if not report.late),
+            *((check.source.get("created_at") or "") for check in observations if not check.late),
         )
         decisions[mid] = replace(
             entry,
@@ -1030,6 +1108,7 @@ def decision_entries(thread, *, ordinals=None):
             checks=observations,
             withdrawal_source=withdrawal.get("id", ""),
             ordinal=ordinals[mid],
+            related=tuple(revision_sources.get(mid, ())),
         )
 
     entries = []
@@ -1043,24 +1122,19 @@ def decision_entries(thread, *, ordinals=None):
             capture = by_id[capture_id]
             decision = decisions.get(topic.revision)
             stage = model.project_stage(
-                model.TOPIC_RULES,
+                "Topic",
                 reopened=bool(topic.reopening),
                 revision_stage=decision.stage if decision else "",
                 closed=bool(topic.closure) or topic.process not in model.TRACKED_CLASSES,
                 direct_shipped=topic.key in shipped,
-                direct_reported=topic.key in reports,
+                direct_reported=any(not report.late for report in reports.get(topic.key, ())),
                 waiting=any(
                     model.QUESTION_STATES.get(card.question["state"], model.UNKNOWN_QUESTION_STATE)[2]
                     for card in topic.questions
                 ),
                 exploring=topic.exploring,
             )
-            if topic.process in ("EXPLORE", "CONSENT") and stage not in (
-                "Closed",
-                "Withdrawn",
-                "Superseded",
-                "Shipped",
-            ):
+            if topic.process in ("EXPLORE", "CONSENT") and not topic_done(topic):
                 for question in topic.questions:
                     reply_id = model.question_reply_id(question.question)
                     card_id = f"{question.message_id}/{question.question_key}"
@@ -1078,7 +1152,7 @@ def decision_entries(thread, *, ordinals=None):
             entries.append(
                 DecisionEntry(
                     capture_id,
-                    capture["created_at"],
+                    capture.get("created_at") or "",
                     capture["author"].get("name") or "agent",
                     topic.title,
                     stage,
@@ -1092,11 +1166,36 @@ def decision_entries(thread, *, ordinals=None):
                     checks=decision.checks if decision else tuple(checks.get(topic.key, ())),
                     withdrawal_source=decision.withdrawal_source if decision else "",
                     ordinal=ordinals[topic.key],
+                    related=tuple(
+                        dict.fromkeys(
+                            source
+                            for revision in topic.revisions
+                            for source in (
+                                *decisions[revision].related,
+                                *(report.source["id"] for report in decisions[revision].deliveries),
+                                *(check.source["id"] for check in decisions[revision].checks),
+                                decisions[revision].withdrawal_source,
+                            )
+                            if source
+                        )
+                    ),
                 )
             )
         elif entry.message_id not in absorbed:
             entries.append(decisions[entry.message_id])
-    return DecisionEntries(entries, unparsed, unlinked, (*warnings, *unlinked_deliveries.items()), aim)
+    result = DecisionEntries(entries, unparsed, unlinked, (*warnings, *unlinked_deliveries.items()), aim)
+    result.revisions = decisions
+    result.direct_cycles = [
+        *direct_cycles,
+        *(
+            (tuple(reports.get(key, ())), tuple(checks.get(key, ())))
+            for key in topics
+            if key in reports or key in checks
+        ),
+    ]
+    result.after_close = after_close
+    result.late_measurements = late_measurements
+    return result
 
 
 def render_decisions(thread, entries):

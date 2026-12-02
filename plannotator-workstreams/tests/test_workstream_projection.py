@@ -158,7 +158,7 @@ class ProjectionTest(unittest.TestCase):
             post("reply", "Person answers both cards.", {"kind": "person"}),
             post("decision", "Resolves: msg_capture/T1\nApplies: msg_ask/q-a\ndecision: Use option A"),
             post("close", "Resolves: msg_capture/T2\nclosed: Work complete."),
-            post("invalid", "Topic: msg_capture/T2\nChecked: working — No valid target."),
+            post("invalid", "Topic: msg_capture/T1, msg_capture/T2\nMeasured: working — Ambiguous target."),
         ]
         cards = CardSnapshot(
             AppendBoundary(8, "msg_invalid"),

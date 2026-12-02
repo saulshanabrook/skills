@@ -1,5 +1,6 @@
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -7,10 +8,20 @@ from textual.containers import VerticalScroll
 from textual.widgets import Markdown, OptionList, Static
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from decision_browser import AimScreen, DecisionBrowser, DiscussionSource, IndexScreen, ReaderScreen, WorkstreamsScreen
+import workspace
+from decision_browser import (
+    AimScreen,
+    DecisionBrowser,
+    DecisionSnapshot,
+    DiscussionSource,
+    IndexScreen,
+    ReaderScreen,
+    WorkstreamsScreen,
+)
 
 
-def read_detail(index):
+def read_detail(key):
+    index = int(key.removeprefix("msg_"))
     return (
         f"Decision {index}",
         "Recorded",
@@ -24,9 +35,11 @@ def read_detail(index):
 
 def snapshot(labels):
     def select_item(item):
-        return int(item) - 1 if item.isdecimal() else int(item.split("_")[-1])
+        return f"msg_{int(item) - 1}" if item.isdecimal() else item
 
-    return "Workstream", {(f"msg_{i}", ""): label for i, label in enumerate(labels)}, read_detail, select_item
+    return DecisionSnapshot(
+        "Workstream", {f"msg_{i}": label for i, label in enumerate(labels)}, read_detail, select_item
+    )
 
 
 class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
@@ -34,18 +47,18 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
         app = DecisionBrowser("Workstream", lambda: None)
         index = IndexScreen()
         app.index_screen = index
-        app.apply_snapshot(("Workstream", {}, None, None), index)
+        app.apply_snapshot(snapshot([]), index)
         self.assertIsNone(app.snapshot)
 
     async def test_unified_index_header_keeps_topics_visible_and_selected(self):
-        decision = (*snapshot(["First", "Second"]), "Updated  Topic", "Aim · " + "long aim " * 20)
+        decision = replace(snapshot(["First", "Second"]), columns="Updated  Topic", aim="Aim · " + "long aim " * 20)
         lines = (
             "Needs you 2 · Doing 0 · Queued 0 (0 decide, 0 build) · Done 1",
             "Owed by agents 1",
             "codex live · " + "long host detail " * 10,
             "claude idle · agy offline",
         )
-        app = DecisionBrowser("Workstream", lambda: (*decision, lines))
+        app = DecisionBrowser("Workstream", lambda: replace(decision, summary=lines))
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             index = app.screen
@@ -106,6 +119,68 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(app.screen, hub)
             self.assertEqual(options.highlighted, 0)
 
+    async def test_grouped_index_keeps_lane_only_keys_and_follows_selection_across_closure(self):
+        def post(mid, body):
+            return {"id": mid, "created_at": "2026-12-01T00:00:00Z", "author": {"kind": "agent"}, "body": body}
+
+        messages = [
+            post("msg_open", "T1: Same title — Open need → FIX"),
+            post("msg_done", "decision: Same title\nImplementation: none"),
+            post("msg_question", "Native question for the person"),
+            post("msg_bad", "T1: Missing need separator → EXPLORE"),
+        ]
+
+        def load():
+            boundary = workspace.AppendBoundary(len(messages), messages[-1]["id"])
+            cards = workspace.CardSnapshot(
+                boundary, {"msg_question": [{"key": "q-name", "state": "open", "prompt": "Same title"}]}
+            )
+            projection = workspace.project_status(messages, cards, None)
+            thread = {"thread_id": "msg_stream", "messages": messages}
+            return workspace.decision_snapshot(thread, projection)
+
+        app = DecisionBrowser("Workstream", load)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            index = app.screen
+            options = index.query_one(OptionList)
+            question = "question:msg_question/q-name"
+            topic = "msg_open/T1"
+            self.assertEqual(index.selected_key, question)
+            self.assertEqual(
+                [option.prompt.plain for option in options.options if option.disabled],
+                ["Needs you 1", "Doing 0", "Queued 0", "Owed by agents 1", "Other topics and decisions", "Done 1  ▸"],
+            )
+            self.assertNotIn("msg_done", app.keys)
+            await pilot.press("g", "enter")
+            self.assertEqual(app.screen.key, question)
+            self.assertIn("Native question awaits input", app.screen.query_one(Markdown).source)
+            await pilot.press("escape", "g", "j")
+            self.assertEqual(index.selected_key, "rejected_record:msg_bad/Unparsed topic capture")
+            await pilot.press("enter", "n", "escape")
+            self.assertEqual(index.selected_key, topic)
+
+            messages.append(post("msg_ship", "Implements: msg_open/T1\nShipped: Finished the repair."))
+            app.request_refresh()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(index.selected_key, topic)
+            self.assertIn("msg_done", app.keys)
+            await pilot.press("h")
+            self.assertNotIn(topic, app.keys)
+            self.assertEqual(index.selected_key, question)
+            await pilot.press("h", "g")
+            self.assertEqual(index.selected_key, question)
+
+        app = DecisionBrowser("Workstream", load, "2")
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(app.screen.key, "msg_done")
+            await pilot.press("escape")
+            self.assertEqual(app.screen.selected_key, "msg_done")
+
     async def test_hub_keeps_showing_workstreams_when_no_thread_loader_is_available(self):
         stream = ("2026-11-30 09:10", "Workstream", "/project", "codex", "msg_first")
         app = DecisionBrowser("Workstreams", None, load_workstreams=lambda: [stream])
@@ -121,9 +196,9 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(app.screen, hub)
 
     async def test_host_status_updates_without_refreshing_open_reader(self):
-        decision = (*snapshot(["Recorded choice"]), "Status", "")
+        decision = replace(snapshot(["Recorded choice"]), columns="Status")
         summary = ("State · Active", "codex live, 0m ago")
-        app = DecisionBrowser("Workstream", lambda: (*decision, summary))
+        app = DecisionBrowser("Workstream", lambda: replace(decision, summary=summary))
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -142,7 +217,7 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_long_aim_can_be_opened_without_moving_the_selection(self):
         aim = "Aim · " + "See the work and steer it without interruptions. " * 60 + "End of aim."
-        app = DecisionBrowser("Workstream", lambda: (*snapshot(["One", "Two"]), "Status", aim))
+        app = DecisionBrowser("Workstream", lambda: replace(snapshot(["One", "Two"]), columns="Status", aim=aim))
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -195,7 +270,7 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.screen.query_one("#decision-body", Markdown).source, "Decision body 1")
             await pilot.click("#index")
             self.assertIsInstance(app.screen, IndexScreen)
-            self.assertEqual(app.screen.query_one(OptionList).highlighted, 0)
+            self.assertEqual(app.screen.query_one(OptionList).highlighted, 1)
 
     async def test_copy_selection_or_decision(self):
         app = DecisionBrowser("Workstream", lambda: snapshot(["Decided  First"]), "1")
@@ -219,9 +294,9 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(pbcopy.call_args.kwargs["input"], "Decision")
 
     async def test_live_refresh_preserves_index_and_open_reader(self):
-        first = ("msg_first", "")
-        question = ("msg_question", "q-key")
-        new = ("msg_new", "")
+        first = "msg_first"
+        question = "msg_question/q-key"
+        new = "msg_new"
         rows = {}
         updated = False
         offline = False
@@ -245,7 +320,7 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
                     "Source msg_first",
                 )
 
-            return "Workstream", dict(rows), detail, None, "", "Updated  Decision  Impl  Measure"
+            return DecisionSnapshot("Workstream", dict(rows), detail, lambda item: item)
 
         async def refresh(app, pilot):
             app.request_refresh()

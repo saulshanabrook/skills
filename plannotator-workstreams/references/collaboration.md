@@ -84,27 +84,53 @@ Keep the Inbox thread as the **single store**—do not maintain a separate decis
 
 ```mermaid
 flowchart TD
-    request["Person raises a request"] -.-> triage["Agent captures and triages"]
-    triage -. "ANSWER / NOTE" .-> direct["Answer or note"]
-    triage -->|"EXPLORE / CONSENT / FIX"| captured["Captured"]
-    direct -->|"Reclassify as tracked work"| captured
-    captured -->|"Direct FIX: Implements: + Shipped:"| fixed["Shipped (direct fix)"]
-    captured -->|"Linked contribution"| exploring["Exploring"]
-    exploring -->|"Open or picked question"| waiting["Waiting"]
+    decided["Decided"]
+    superseded["Superseded"]
+    implementation_reported["Implementation reported"]
+    shipped["Shipped"]
+    withdrawn["Withdrawn"]
+    captured["Captured"]
+    exploring["Exploring"]
+    waiting["Waiting"]
+    reopened["Reopened"]
+    closed["Closed"]
+    answer_or_note["Answer or note"]
+    capture_and_triage["Capture and triage"]
+    person_raises_a_request["Person raises a request"]
+    decided -->|"Supersedes: + decision:"| superseded
+    implementation_reported -->|"Supersedes: + decision:"| superseded
+    shipped -->|"Supersedes: + decision:"| superseded
+    decided -->|"Withdrawn:"| withdrawn
+    implementation_reported -->|"Withdrawn:"| withdrawn
+    shipped -->|"Withdrawn:"| withdrawn
+    decided -->|"Implements: + Shipped:"| shipped
+    implementation_reported -->|"Later attested report"| shipped
+    decided -->|"Implements:"| implementation_reported
+    captured -->|"decision: + Resolves:"| decided
+    exploring -->|"decision: + Resolves:"| decided
+    waiting -->|"decision: + Resolves:"| decided
+    reopened -->|"decision: + Resolves:"| decided
+    decided -->|"reopened: + Topic: or Resolves:"| reopened
+    implementation_reported -->|"reopened: + Topic: or Resolves:"| reopened
+    shipped -->|"reopened: + Topic: or Resolves:"| reopened
+    captured -->|"closed: + Resolves:"| closed
+    decided -->|"closed: + Resolves:"| closed
+    shipped -->|"closed: + Resolves:"| closed
+    reopened -->|"closed: + Resolves:"| closed
+    captured -->|"Direct FIX: Implements: + Shipped:"| shipped
+    captured -->|"Direct FIX: Implements:"| implementation_reported
+    exploring -->|"Open or picked question"| waiting
+    captured -->|"Linked contribution"| exploring
     waiting -->|"Answer sent or recorded from a reply"| exploring
-    exploring -->|"decision: + Resolves:"| decided["Decision recorded"]
-    decided -->|"Implements:"| reported["Implementation reported"]
-    decided -->|"Implements: + Shipped:"| shipped["Shipped"]
-    reported -. "Later attested report" .-> shipped
-    reported -->|"Supersedes: + decision:"| decided
-    shipped -->|"reopened: + Topic: or Resolves:"| reopened["Reopened"]
-    reopened -->|"Supersedes: + decision:"| decided
-    decided -->|"closed: + Resolves:"| closed["Closed"]
+    answer_or_note -->|"Reclassify as tracked work"| captured
+    capture_and_triage -->|"EXPLORE / CONSENT / FIX"| captured
+    person_raises_a_request --> capture_and_triage
+    capture_and_triage -->|"ANSWER / NOTE"| answer_or_note
     classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a
 ```
 
-Solid arrows have replay coverage. Dotted arrows show other possible workflow paths.
-Any topic with a current decision can reopen, including before delivery. Closing a topic
+Arrows show common authoring paths. Any topic with a current decision can reopen, including
+before delivery. Closing a topic
 clears its current decision. A replaced decision revision is marked `Superseded`, while
 the topic row shows the replacement's stage.
 
@@ -149,6 +175,7 @@ have a different state from the topic that groups it.
 | Scope | First matching fact | Stage |
 | --- | --- | --- |
 | Decision revision | A later decision supersedes this revision | Superseded |
+| Decision revision | An agent withdraws the exact revision | Withdrawn |
 | Decision revision | A linked report attests full delivery | Shipped |
 | Decision revision | At least one delivery report is linked | Implementation reported |
 | Decision revision | A decision is recorded | Decided |
@@ -192,6 +219,12 @@ A report with both markers is flagged and does not complete the target.
 Delivery references and reach are reported by the author. The projection does not resolve them.
 Each measurement names one target. A missing or ambiguous target is flagged.
 A measurement asking to reopen leaves the existing decision in place until a reopening is recorded.
+Linked discussion stays visible after completion. Ordinary posts on shipped, no-delivery, or closed
+work leave its activity timestamp and stage alone. A measurement after delivery can still qualify.
+Measurements after explicit closure, supersession, or withdrawal remain visible as late evidence.
+Late measurements and deliveries stay with their exact targets and leave the flow clocks unchanged.
+Flow clocks use the first qualifying dated events in append order.
+The `current_decision_to_delivery` field includes past revisions with dated decisions and deliveries.
 Older `dropped:`, `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers
 and inline delivery fields remain readable. Post lint advises on the current spelling.
 Some historical reports name a commit in prose. A published commit or local commit

@@ -1,6 +1,7 @@
 """Executable Workstreams lifecycle rules and their generated reference."""
 
 import argparse
+from dataclasses import dataclass
 from pathlib import Path
 
 from legacy_compat import LEGACY_AGREEMENT_FIELDS, LEGACY_CHECK_MARKERS, LEGACY_CLOSURES
@@ -33,24 +34,134 @@ LINK_MARKERS = {
     "Supersedes": ("msg_old", "Marks an earlier decision revision as replaced."),
 }
 
-# Ordered guards take facts from the Inbox projection. A dynamic result takes
-# its label from the matched fact (the current decision's computed stage).
-DECISION_RULES = (
-    ("replaced", "Superseded", "A later decision supersedes this revision"),
-    ("attested", "Shipped", "A linked report attests full delivery"),
-    ("reported", "Implementation reported", "At least one delivery report is linked"),
-    (None, "Decided", "A decision is recorded"),
-)
-TOPIC_RULES = (
-    ("reopened", "Reopened", "An agent reopened this topic after its current decision"),
-    ("revision_stage", None, "A current decision revision exists"),
-    ("closed", "Closed", "Closed explicitly or reclassified out of tracked work"),
-    ("direct_shipped", "Shipped", "A report attests full delivery of a FIX with no decision"),
-    ("direct_reported", "Implementation reported", "A delivery report targets a FIX with no decision"),
-    ("waiting", "Waiting", "A linked question is open or has an unsent pick"),
-    ("exploring", "Exploring", "A linked contribution or question started this round"),
-    (None, "Captured", "A tracked topic has been captured"),
-)
+
+@dataclass(frozen=True)
+class Transition:
+    guard: str | None
+    stage: str | None
+    description: str
+    # Each path names the prior stage and the event shown on the diagram.
+    paths: tuple[tuple[str, str], ...] = ()
+
+
+# Guards run in order within each scope. A dynamic stage uses its fact as the
+# label. Paths describe how a record can reach the labeled stage during replay.
+TRANSITIONS = {
+    "Decision revision": (
+        Transition(
+            "replaced",
+            "Superseded",
+            "A later decision supersedes this revision",
+            (
+                ("Decided", "Supersedes: + decision:"),
+                ("Implementation reported", "Supersedes: + decision:"),
+                ("Shipped", "Supersedes: + decision:"),
+            ),
+        ),
+        Transition(
+            "withdrawn",
+            "Withdrawn",
+            "An agent withdraws the exact revision",
+            (
+                ("Decided", "Withdrawn:"),
+                ("Implementation reported", "Withdrawn:"),
+                ("Shipped", "Withdrawn:"),
+            ),
+        ),
+        Transition(
+            "attested",
+            "Shipped",
+            "A linked report attests full delivery",
+            (
+                ("Decided", "Implements: + Shipped:"),
+                ("Implementation reported", "Later attested report"),
+            ),
+        ),
+        Transition(
+            "reported",
+            "Implementation reported",
+            "At least one delivery report is linked",
+            (("Decided", "Implements:"),),
+        ),
+        Transition(
+            None,
+            "Decided",
+            "A decision is recorded",
+            (
+                ("Captured", "decision: + Resolves:"),
+                ("Exploring", "decision: + Resolves:"),
+                ("Waiting", "decision: + Resolves:"),
+                ("Reopened", "decision: + Resolves:"),
+            ),
+        ),
+    ),
+    "Topic": (
+        Transition(
+            "reopened",
+            "Reopened",
+            "An agent reopened this topic after its current decision",
+            (
+                ("Decided", "reopened: + Topic: or Resolves:"),
+                ("Implementation reported", "reopened: + Topic: or Resolves:"),
+                ("Shipped", "reopened: + Topic: or Resolves:"),
+            ),
+        ),
+        Transition("revision_stage", None, "A current decision revision exists"),
+        Transition(
+            "closed",
+            "Closed",
+            "Closed explicitly or reclassified out of tracked work",
+            (
+                ("Captured", "closed: + Resolves:"),
+                ("Decided", "closed: + Resolves:"),
+                ("Shipped", "closed: + Resolves:"),
+                ("Reopened", "closed: + Resolves:"),
+            ),
+        ),
+        Transition(
+            "direct_shipped",
+            "Shipped",
+            "A report attests full delivery of a FIX with no decision",
+            (("Captured", "Direct FIX: Implements: + Shipped:"),),
+        ),
+        Transition(
+            "direct_reported",
+            "Implementation reported",
+            "A delivery report targets a FIX with no decision",
+            (("Captured", "Direct FIX: Implements:"),),
+        ),
+        Transition(
+            "waiting",
+            "Waiting",
+            "A linked question is open or has an unsent pick",
+            (("Exploring", "Open or picked question"),),
+        ),
+        Transition(
+            "exploring",
+            "Exploring",
+            "A linked contribution or question started this round",
+            (
+                ("Captured", "Linked contribution"),
+                ("Waiting", "Answer sent or recorded from a reply"),
+            ),
+        ),
+        Transition(
+            None,
+            "Captured",
+            "A tracked topic has been captured",
+            (
+                ("Answer or note", "Reclassify as tracked work"),
+                ("Capture and triage", "EXPLORE / CONSENT / FIX"),
+            ),
+        ),
+    ),
+    "Intake": (
+        Transition(None, "Capture and triage", "An agent captures and triages", (("Person raises a request", ""),)),
+        Transition(
+            None, "Answer or note", "An agent handles untracked input", (("Capture and triage", "ANSWER / NOTE"),)
+        ),
+    ),
+}
 
 STAGE_STYLES = {
     "Captured": "cyan",
@@ -92,27 +203,6 @@ QUESTION_STATES = {
     "superseded": ("Superseded", "", False),
 }
 
-# The process arrows describe possible authoring sequences. Dotted paths show
-# examples outside the replay assertions, including actions before capture.
-PROCESS_DIAGRAM = """flowchart TD
-    request["Person raises a request"] -.-> triage["Agent captures and triages"]
-    triage -. "ANSWER / NOTE" .-> direct["Answer or note"]
-    triage -->|"EXPLORE / CONSENT / FIX"| captured["Captured"]
-    direct -->|"Reclassify as tracked work"| captured
-    captured -->|"Direct FIX: Implements: + Shipped:"| fixed["Shipped (direct fix)"]
-    captured -->|"Linked contribution"| exploring["Exploring"]
-    exploring -->|"Open or picked question"| waiting["Waiting"]
-    waiting -->|"Answer sent or recorded from a reply"| exploring
-    exploring -->|"decision: + Resolves:"| decided["Decision recorded"]
-    decided -->|"Implements:"| reported["Implementation reported"]
-    decided -->|"Implements: + Shipped:"| shipped["Shipped"]
-    reported -. "Later attested report" .-> shipped
-    reported -->|"Supersedes: + decision:"| decided
-    shipped -->|"reopened: + Topic: or Resolves:"| reopened["Reopened"]
-    reopened -->|"Supersedes: + decision:"| decided
-    decided -->|"closed: + Resolves:"| closed["Closed"]
-    classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a"""
-
 STORAGE_DIAGRAM = (
     """flowchart TD
     subgraph native["1 · Stored by Plannotator Inbox"]
@@ -151,11 +241,37 @@ def question_reply_id(question):
     return None
 
 
-def project_stage(rules, **facts):
-    for fact, stage, _ in rules:
-        if fact is None or facts[fact]:
-            return stage if stage is not None else facts[fact]
-    raise ValueError("Projection rules need a fallback")
+def project_stage(scope, **facts):
+    for transition in TRANSITIONS[scope]:
+        guard = transition.guard
+        if guard is None:
+            return transition.stage
+        if facts[guard]:
+            return transition.stage if transition.stage is not None else facts[guard]
+    raise ValueError("Lifecycle transitions need a fallback")
+
+
+def render_process_diagram():
+    paths = [
+        (previous, transition.stage, label)
+        for transitions in TRANSITIONS.values()
+        for transition in transitions
+        if transition.stage is not None
+        for previous, label in transition.paths
+    ]
+    nodes = dict.fromkeys(stage for previous, current, _ in paths for stage in (previous, current))
+    ids = {stage: stage.lower().replace(" ", "_") for stage in nodes}
+    return "\n".join(
+        [
+            "flowchart TD",
+            *(f'    {node}["{stage}"]' for stage, node in ids.items()),
+            *(
+                f"    {ids[previous]} -->" + (f'|"{label}"|' if label else "") + f" {ids[current]}"
+                for previous, current, label in paths
+            ),
+            "    classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a",
+        ]
+    )
 
 
 def render_reference():
@@ -165,11 +281,11 @@ def render_reference():
         "**How work moves over time**",
         "",
         "```mermaid",
-        PROCESS_DIAGRAM,
+        render_process_diagram(),
         "```",
         "",
-        "Solid arrows have replay coverage. Dotted arrows show other possible workflow paths.",
-        "Any topic with a current decision can reopen, including before delivery. Closing a topic",
+        "Arrows show common authoring paths. Any topic with a current decision can reopen, including",
+        "before delivery. Closing a topic",
         "clears its current decision. A replaced decision revision is marked `Superseded`, while",
         "the topic row shows the replacement's stage.",
         "",
@@ -195,9 +311,10 @@ def render_reference():
         "",
     ]
     lines.extend(("| Scope | First matching fact | Stage |", "| --- | --- | --- |"))
-    for scope, rules in (("Decision revision", DECISION_RULES), ("Topic", TOPIC_RULES)):
+    for scope in ("Decision revision", "Topic"):
         lines.extend(
-            f"| {scope} | {description} | {stage or 'Current revision stage'} |" for _, stage, description in rules
+            f"| {scope} | {transition.description} | {transition.stage or 'Current revision stage'} |"
+            for transition in TRANSITIONS[scope]
         )
     lines.append("")
 
@@ -240,6 +357,12 @@ def render_reference():
             "Delivery references and reach are reported by the author. The projection does not resolve them.",
             "Each measurement names one target. A missing or ambiguous target is flagged.",
             "A measurement asking to reopen leaves the existing decision in place until a reopening is recorded.",
+            "Linked discussion stays visible after completion. Ordinary posts on shipped, no-delivery, or closed",
+            "work leave its activity timestamp and stage alone. A measurement after delivery can still qualify.",
+            "Measurements after explicit closure, supersession, or withdrawal remain visible as late evidence.",
+            "Late measurements and deliveries stay with their exact targets and leave the flow clocks unchanged.",
+            "Flow clocks use the first qualifying dated events in append order.",
+            "The `current_decision_to_delivery` field includes past revisions with dated decisions and deliveries.",
             "Older `dropped:`, `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers",
             "and inline delivery fields remain readable. Post lint advises on the current spelling.",
             "Some historical reports name a commit in prose. A published commit or local commit",

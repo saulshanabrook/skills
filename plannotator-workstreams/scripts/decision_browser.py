@@ -2,6 +2,8 @@
 
 import subprocess
 import sys
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from rich.markup import escape
@@ -15,8 +17,24 @@ from textual.widgets import Button, Collapsible, Footer, Markdown, OptionList, S
 from textual.widgets.option_list import Option
 from workstream_model import TEXTUAL_STAGE_STYLES
 
-# The workstream summary lines follow the decision rows, reader callbacks, columns, and aim.
-SUMMARY_LINES_INDEX = 6
+
+@dataclass(frozen=True)
+class IndexSection:
+    label: str
+    keys: tuple[str, ...]
+    history: bool = False
+
+
+@dataclass(frozen=True)
+class DecisionSnapshot:
+    title: str
+    rows: Mapping[str, Content | str]
+    read_detail: Callable
+    select_item: Callable[[str], str | None]
+    columns: str = ""
+    aim: str = ""
+    summary: tuple[str, ...] = ()
+    sections: tuple[IndexSection, ...] = ()
 
 
 class DecisionIndex(OptionList):
@@ -75,6 +93,8 @@ class IndexScreen(Screen):
     app: DecisionBrowser
     BINDINGS = [
         Binding("a", "show_aim", "Full aim"),
+        Binding("g", "toggle_grouping", "Group/recent"),
+        Binding("h", "toggle_history", "History"),
         Binding("r", "refresh_status", "Refresh"),
         Binding("escape", "back", "Workstreams", key_display="Esc"),
     ]
@@ -100,6 +120,8 @@ class IndexScreen(Screen):
             return self.query_one("#index-aim", Static).display
         if action == "back":
             return self.app.load_workstreams is not None
+        if action == "toggle_history":
+            return bool(self.app.grouped and self.app.snapshot and any(s.history for s in self.app.snapshot.sections))
         return super().check_action(action, parameters)
 
     def action_show_aim(self):
@@ -110,14 +132,74 @@ class IndexScreen(Screen):
     def action_refresh_status(self):
         self.app.request_refresh()
 
+    def action_toggle_grouping(self):
+        self.app.grouped = not self.app.grouped
+        self.show_rows(self.selected_key)
+        self.refresh_bindings()
+
+    def action_toggle_history(self):
+        self.app.history_open = not self.app.history_open
+        selected = self.selected_key
+        if (
+            not self.app.history_open
+            and self.app.snapshot
+            and any(section.history and selected in section.keys for section in self.app.snapshot.sections)
+        ):
+            selected = None
+        self.show_rows(selected)
+
+    @property
+    def selected_key(self):
+        option = self.query_one(DecisionIndex).highlighted_option
+        return option.id if option is not None and not option.disabled else None
+
+    def show_rows(self, selected):
+        snapshot = self.app.snapshot
+        if snapshot is None:
+            return
+        options = []
+        keys = []
+        if self.app.grouped and snapshot.sections:
+            for section in snapshot.sections:
+                if section.history and selected in section.keys:
+                    self.app.history_open = True
+                expanded = not section.history or self.app.history_open
+                suffix = ("  ▾" if expanded else "  ▸") if section.history else ""
+                heading = Content.styled(section.label + suffix, "bold")
+                options.append(Option(heading, disabled=True))
+                if expanded:
+                    keys.extend(section.keys)
+                    options.extend(Option(snapshot.rows[key], id=key) for key in section.keys)
+        else:
+            keys.extend(snapshot.rows)
+            options.extend(Option(row, id=key) for key, row in snapshot.rows.items())
+        self.app.keys = keys
+        choices = self.query_one(DecisionIndex)
+        if choices.option_count == len(options) and all(
+            choices.get_option_at_index(i).id == option.id for i, option in enumerate(options)
+        ):
+            for index, option in enumerate(options):
+                if choices.get_option_at_index(index).prompt != option.prompt:
+                    choices.replace_option_prompt_at_index(index, option.prompt)
+        else:
+            choices.set_options(options)
+        self.highlight_key(selected if selected in keys else next(iter(keys), None))
+
+    def highlight_key(self, key):
+        choices = self.query_one(DecisionIndex)
+        highlighted = choices.get_option_index(key) if key is not None else None
+        if highlighted != choices.highlighted:
+            choices.highlighted = highlighted
+            choices.call_after_refresh(choices.scroll_to_highlight)
+
     def action_back(self):
         if self.app.load_workstreams is not None:
             self.app.close_thread()
 
     @on(OptionList.OptionSelected, "#decisions")
     def open_row(self, event):
-        key = list(self.app.rows)[event.option_index]
-        if key in self.app.rows:
+        key = event.option.id
+        if key in self.app.keys:
             self.app.push_screen(ReaderScreen(key))
 
 
@@ -219,7 +301,7 @@ class ReaderScreen(Screen):
 
     @property
     def index(self):
-        return list(self.app.rows).index(self.key) if self.key in self.app.rows else None
+        return self.app.keys.index(self.key) if self.key in self.app.keys else None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="reader-toolbar"), Vertical(id="reader-toolbar-content"):
@@ -242,13 +324,13 @@ class ReaderScreen(Screen):
         self.refresh_pending = False
         if index is None:
             status = status or "Decision is no longer in the index"
-        elif not status and self.detail != self.app.read_detail(index):
+        elif not status and self.detail != self.app.read_detail(self.key):
             self.refresh_pending = True
             status = "Update available · clear selection to refresh"
         self.query_one("#reader-status", Static).update(status)
-        self.query_one("#ordinal", Static).update(f"{index + 1} of {len(self.app.rows)}" if index is not None else "")
+        self.query_one("#ordinal", Static).update(f"{index + 1} of {len(self.app.keys)}" if index is not None else "")
         self.query_one("#previous", Button).disabled = index is None or index == 0
-        self.query_one("#next", Button).disabled = index is None or index == len(self.app.rows) - 1
+        self.query_one("#next", Button).disabled = index is None or index == len(self.app.keys) - 1
 
     async def refresh_decision(self):
         if not self.is_current or self.detail is None:
@@ -259,7 +341,7 @@ class ReaderScreen(Screen):
             and index is not None
             and not self.selections
             and self._mouse_down_offset is None
-            and self.detail != self.app.read_detail(index)
+            and self.detail != self.app.read_detail(self.key)
         ):
             await self.show_decision(preserve_position=True)
         else:
@@ -269,7 +351,7 @@ class ReaderScreen(Screen):
         index = self.index
         if index is None:
             return
-        self.detail = self.app.read_detail(index)
+        self.detail = self.app.read_detail(self.key)
         title, status, metadata, stage, body, discussion, sources = self.detail
         color = TEXTUAL_STAGE_STYLES.get(stage, "")
         card = self.query_one("#reader-card")
@@ -309,7 +391,11 @@ class ReaderScreen(Screen):
 
     @on(Button.Pressed, "#index")
     def action_index(self):
-        choices = self.app.screen_stack[-2].query_one(OptionList)
+        index = self.app.index_screen
+        assert index is not None
+        if self.key in self.app.keys:
+            index.highlight_key(self.key)
+        choices = index.query_one(OptionList)
         self.app.pop_screen()
         choices.focus(scroll_visible=False)
 
@@ -317,14 +403,14 @@ class ReaderScreen(Screen):
     async def action_previous_decision(self):
         index = self.index
         if index is not None and index > 0:
-            self.key = list(self.app.rows)[index - 1]
+            self.key = self.app.keys[index - 1]
             await self.show_decision()
 
     @on(Button.Pressed, "#next")
     async def action_next_decision(self):
         index = self.index
-        if index is not None and index < len(self.app.rows) - 1:
-            self.key = list(self.app.rows)[index + 1]
+        if index is not None and index < len(self.app.keys) - 1:
+            self.key = self.app.keys[index + 1]
             await self.show_decision()
 
     async def action_reload_decision(self):
@@ -410,8 +496,9 @@ class DecisionBrowser(App):
         self.thread_loader = thread_loader
         self.index_screen = None
         self.item = item
-        self.rows = {}
-        self._read_detail = None
+        self.keys: list[str] = []
+        self.grouped = True
+        self.history_open = False
         self.refresh_status = ""
         self.refresh_worker = None
         self.snapshot = None
@@ -419,19 +506,15 @@ class DecisionBrowser(App):
     async def open_thread(self, title, loader):
         self.thread_title = title
         self.load_snapshot = loader
-        self.rows = {}
-        self._read_detail = None
+        self.keys = []
+        self.grouped = True
+        self.history_open = False
         self.refresh_status = ""
         self.refresh_worker = None
         self.snapshot = None
         self.index_screen = IndexScreen()
         await self.push_screen(self.index_screen)
         self.request_refresh()
-
-    def read_detail(self, index):
-        # A reader index is available only after its snapshot installs the detail callback.
-        assert self._read_detail is not None
-        return self._read_detail(index)
 
     def close_thread(self):
         self.index_screen = None
@@ -456,7 +539,7 @@ class DecisionBrowser(App):
             snapshot = None
         self.call_from_thread(self.apply_snapshot, snapshot, index_screen)
 
-    def apply_snapshot(self, snapshot, target=None):
+    def apply_snapshot(self, snapshot: DecisionSnapshot | None, target=None):
         index_screen = self.index_screen
         if (
             index_screen is None
@@ -466,13 +549,14 @@ class DecisionBrowser(App):
             return
         previous_status = self.refresh_status
         changed = snapshot is not None and snapshot is not self.snapshot
-        decision_changed = changed and (
-            self.snapshot is None or snapshot[:SUMMARY_LINES_INDEX] != self.snapshot[:SUMMARY_LINES_INDEX]
+        previous = self.snapshot
+        decision_changed = snapshot is not None and (
+            previous is None or snapshot.read_detail is not previous.read_detail
         )
         if snapshot is None:
             self.refresh_status = "Refresh unavailable"
         else:
-            self.refresh_status = "" if snapshot[1] else "No tracked topics or recorded decisions"
+            self.refresh_status = "" if snapshot.rows else "No status records"
         reader = self.screen
         if isinstance(reader, ReaderScreen) and (
             decision_changed or previous_status != self.refresh_status or reader.refresh_pending
@@ -481,21 +565,25 @@ class DecisionBrowser(App):
             reader.call_later(reader.refresh_decision)
         if not changed and previous_status == self.refresh_status:
             return
-        if changed:
-            previous = self.rows
+        if changed and snapshot is not None:
             self.snapshot = snapshot
-            self.thread_title, self.rows, self._read_detail, select_item, *header_data = snapshot
-            index_screen.query_one("#index-columns", Static).update(header_data[0] if header_data else "")
+            self.thread_title = snapshot.title
+            index_screen.query_one("#index-columns", Static).update(snapshot.columns)
             aim = index_screen.query_one("#index-aim", Static)
-            aim_text = header_data[1] if len(header_data) > 1 else ""
-            aim.update(aim_text)
-            aim.display = bool(aim_text)
+            aim.update(snapshot.aim)
+            aim.display = bool(snapshot.aim)
             summary = index_screen.query_one("#index-summary", Static)
-            lines = header_data[2] if len(header_data) > 2 else ()
-            summary.update("\n".join(lines))
-            summary.display = bool(lines)
+            summary.update("\n".join(snapshot.summary))
+            summary.display = bool(snapshot.summary)
             index_screen.refresh_bindings()
-            index_screen.query_one(DecisionIndex).update_rows(previous, self.rows)
+            if (
+                decision_changed
+                or previous is None
+                or snapshot.rows != previous.rows
+                or snapshot.sections != previous.sections
+            ):
+                selected = reader.key if isinstance(reader, ReaderScreen) else index_screen.selected_key
+                index_screen.show_rows(selected)
             for screen in self.screen_stack[1:]:
                 title = next(iter(screen.query(".thread-title").results(Static)), None)
                 if title is not None and title.content != self.thread_title:
@@ -505,11 +593,16 @@ class DecisionBrowser(App):
         status.display = bool(self.refresh_status)
         if self.screen is index_screen and snapshot is not None and self.item is not None:
             item, self.item = self.item, None
-            selected = select_item(item)
+            selected = snapshot.select_item(item)
             if selected is not None:
-                self.push_screen(ReaderScreen(list(self.rows)[selected]))
+                index_screen.show_rows(selected)
+                self.push_screen(ReaderScreen(selected))
             else:
                 self.notify(f"No decision record matches {item!r}.", severity="warning")
+
+    def read_detail(self, key):
+        assert self.snapshot is not None
+        return self.snapshot.read_detail(key)
 
     def copy_to_clipboard(self, text):
         if sys.platform == "darwin":

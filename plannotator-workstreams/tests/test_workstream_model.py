@@ -205,35 +205,51 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertIn("subscriptions", result.stdout)
         self.assertIn("wait", result.stdout)
 
-    def test_decision_and_topic_guards_cover_precedence(self):
-        for facts, expected in (
-            ((True, True, True), "Superseded"),
-            ((False, True, True), "Shipped"),
-            ((False, False, True), "Implementation reported"),
-            ((False, False, False), "Decided"),
-        ):
-            replaced, attested, reported = facts
-            actual = model.project_stage(model.DECISION_RULES, replaced=replaced, attested=attested, reported=reported)
-            self.assertEqual(actual, expected)
-        for facts, expected in (
-            (("Shipped", True, True, True), "Shipped"),
-            (("", True, True, True), "Closed"),
-            (("", False, True, True), "Waiting"),
-            (("", False, False, True), "Exploring"),
-            (("", False, False, False), "Captured"),
-        ):
-            revision_stage, closed, waiting, exploring = facts
-            actual = model.project_stage(
-                model.TOPIC_RULES,
-                reopened=False,
-                revision_stage=revision_stage,
-                direct_shipped=False,
-                direct_reported=False,
-                closed=closed,
-                waiting=waiting,
-                exploring=exploring,
-            )
-            self.assertEqual(actual, expected)
+    def test_late_evidence_stays_on_its_exact_revision_after_close_or_replacement(self):
+        records = (
+            ("capture", "T1: Make the rule — Keep it consistent → CONSENT"),
+            ("decision", "Resolves: msg_capture/T1\ndecision: Original rule\nImplementation: none"),
+            ("ordinary", "Topic: msg_capture/T1\nDiscussion about the finished rule."),
+            ("reopen", "Topic: msg_capture/T1\nreopened: Reconsider the rule"),
+            ("explore", "Topic: msg_capture/T1\nDiscussion of changed requirements."),
+            ("revised", "Supersedes: msg_decision\nResolves: msg_capture/T1\ndecision: New scope"),
+            ("oldreport", "Implements: msg_decision\nShipped: Earlier rollout.\nRef: old-ref"),
+            ("oldcheck", "Topic: msg_decision\nMeasured: reopen — The old rule does not work."),
+            ("ship", "Implements: msg_revised\nShipped: New rollout.\nRef: new-ref"),
+            ("measured", "Topic: msg_revised\nMeasured: working — The change took effect."),
+            ("close", "Resolves: msg_capture/T1\nclosed: Retire the second rule."),
+            ("late", "Topic: msg_revised\nMeasured: adjust — Observed after retirement."),
+            ("chatter", "Topic: msg_capture/T1\nKeep this discussion for the record."),
+        )
+        messages = [
+            {
+                "id": f"msg_{mid}",
+                "created_at": f"2026-12-01T00:{index:02}:00Z",
+                "author": {"kind": "agent"},
+                "body": body,
+            }
+            for index, (mid, body) in enumerate(records)
+        ]
+        before_reopen = team.decision_entries({"messages": messages[:3]})[0]
+        self.assertEqual((before_reopen.stage, before_reopen.activity), ("Decided", messages[1]["created_at"]))
+        self.assertFalse(before_reopen.topic.exploring)
+        reopened = team.decision_entries({"messages": messages[:5]})[0]
+        self.assertEqual((reopened.stage, reopened.activity), ("Reopened", messages[4]["created_at"]))
+        shipped = team.decision_entries({"messages": messages[:10]})[0]
+        self.assertEqual((shipped.stage, shipped.activity), ("Shipped", messages[9]["created_at"]))
+
+        entries = team.decision_entries({"messages": messages})
+        (closed,) = entries
+        self.assertEqual((closed.stage, closed.activity), ("Closed", messages[10]["created_at"]))
+        self.assertIn("msg_chatter", closed.topic.sources)
+        self.assertEqual(entries.after_close, {"msg_ordinary": {"msg_capture/T1"}, "msg_chatter": {"msg_capture/T1"}})
+        self.assertEqual(entries.late_measurements, {"msg_oldcheck": "msg_decision", "msg_late": "msg_revised"})
+        old, new = entries.revisions.values()
+        self.assertEqual(old.stage, "Superseded")
+        self.assertEqual([(d.reference, d.late) for d in old.deliveries], [("old-ref", True)])
+        self.assertFalse(new.deliveries[0].late)
+        self.assertEqual([(check.outcome, check.late) for check in new.checks], [("working", False), ("adjust", True)])
+        self.assertTrue({"msg_oldreport", "msg_oldcheck", "msg_measured", "msg_late"} <= set(closed.related))
 
     def test_fixture_prefixes_with_seeded_native_question_updates(self):
         fixture_path = SKILL / "tests" / "fixtures" / "topic-lifecycle.json"
@@ -487,6 +503,94 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertEqual(revised.deliveries, ())
         add("msg_end", f"Resolves: {target}\nclosed: Close after the second decision.")
         self.assertEqual(topic().stage, "Closed")
+
+    def test_discussion_on_a_superseded_revision_preserves_its_activity(self):
+        records = (
+            ("msg_original", "decision: Original outcome"),
+            ("msg_earlier", "Topic: msg_original\nWorking discussion before replacement."),
+            ("msg_replacement", "Supersedes: msg_original\ndecision: Revised outcome"),
+            ("msg_later", "Topic: msg_original\nOrdinary discussion about the previous revision."),
+        )
+        messages = [
+            {"id": mid, "body": body, "author": {"kind": "agent"}, "created_at": f"2026-01-01T13:{index:02}:00Z"}
+            for index, (mid, body) in enumerate(records)
+        ]
+        before = team.decision_entries({"messages": messages[:-1]})
+        after = team.decision_entries({"messages": messages})
+
+        revision = after.revisions["msg_original"]
+        self.assertEqual(revision.stage, "Superseded")
+        self.assertEqual(revision.activity, before.revisions["msg_original"].activity)
+        self.assertIn("msg_later", revision.related)
+        self.assertEqual(after.after_close, {"msg_later": {"msg_original"}})
+
+    def test_scoped_lifecycle_records_are_not_post_close_discussion(self):
+        topic = "msg_capture/T1"
+        revision = "msg_decision"
+        question = {"key": "q-choice", "prompt": "Which outcome?", "state": "sent", "sent_reply_id": "msg_reply"}
+        records = (
+            ("msg_capture", "T1: Choose the outcome — Verify delivery → CONSENT"),
+            ("msg_question", f"Topic: {topic}"),
+            ("msg_reply", "Choose the first outcome."),
+            (revision, f"Resolves: {topic}\ndecision: Use the first outcome"),
+        )
+        messages = [
+            {
+                "id": mid,
+                "body": body,
+                "author": {"kind": "person" if mid == "msg_reply" else "agent"},
+                "created_at": f"2026-01-01T13:{index:02}:00Z",
+            }
+            for index, (mid, body) in enumerate(records)
+        ]
+        messages[1]["questions"] = [question]
+        for label, body, stage in (
+            (
+                "ship",
+                f"Topic: {topic}, {revision}\nImplements: {revision}\n"
+                "Applies: msg_question/q-choice\nShipped: Delivered.",
+                "Shipped",
+            ),
+            (
+                "withdraw",
+                f"Topic: {topic}, {revision}\nWithdrawn: The outcome is no longer needed.",
+                "Withdrawn",
+            ),
+            (
+                "supersede",
+                f"Topic: {topic}, {revision}\nSupersedes: {revision}\ndecision: Use the other outcome\nNew evidence.",
+                "Superseded",
+            ),
+            (
+                "close",
+                f"Topic: {revision}\nResolves: {topic}\nclosed: All work is finished.\nRecorded final details.",
+                "Closed",
+            ),
+        ):
+            with self.subTest(event=label):
+                event = {
+                    "id": "msg_event",
+                    "body": body,
+                    "author": {"kind": "agent"},
+                    "created_at": "2026-01-01T13:04:00Z",
+                }
+                thread = {"messages": [*messages, event]}
+                entries = team.decision_entries(thread)
+                self.assertEqual(entries[0].stage, stage)
+                self.assertNotIn(event["id"], entries.after_close)
+                if label == "ship":
+                    reopened = {
+                        **event,
+                        "id": "msg_reopen",
+                        "body": f"Topic: {topic}\nreopened: Review the result.",
+                        "created_at": "2026-01-01T13:05:00Z",
+                    }
+                    self.assertTrue(
+                        team.decision_entries({"messages": [*messages, reopened]})[0].topic.pending_questions
+                    )
+                    result = team.decision_entries({"messages": [*thread["messages"], reopened]})[0]
+                    self.assertEqual(result.stage, "Reopened")
+                    self.assertFalse(result.topic.pending_questions)
 
     def test_direct_fix_requires_linked_delivery_and_yields_to_a_decision(self):
         thread = {"thread_id": "msg_request", "messages": []}

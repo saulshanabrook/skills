@@ -12,7 +12,8 @@ from unittest.mock import patch
 from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from workstream_health import health_snapshot, native_observations
+import team
+from workstream_health import flow_and_outcomes, health_snapshot, native_observations
 
 THREAD = "msg_health"
 NOW = datetime(2026, 11, 30, 16, tzinfo=UTC)
@@ -60,6 +61,47 @@ class HealthReplayTest(unittest.TestCase):
         self.assertEqual(flow["counts"], {"Captured": 1, "Shipped": 2})
         self.assertEqual(flow["clocks"]["capture_to_first_decision"], {"samples": 1, "median_seconds": 900})
         self.assertEqual(flow["clocks"]["current_decision_to_delivery"], {"samples": 1, "median_seconds": 4800})
+
+    def test_flow_preserves_first_dated_measurement_per_cycle_through_closeout(self):
+        messages = [
+            record("capture", "10:00", "T1: Policy — Need → CONSENT\nT2: Repair — Need → FIX"),
+            record("first", "10:05", "Resolves: msg_capture/T1\ndecision: Try first design"),
+            record("undatedship", "10:06", "Implements: msg_first\nShipped: First rollout", created_at=None),
+            record("checkbefore", "10:15", "Topic: msg_first\nMeasured: adjust — Before dated delivery."),
+            record("shipfirst", "10:20", "Implements: msg_first\nShipped: First rollout with date"),
+            record("checkbackward", "10:19", "Topic: msg_first\nMeasured: adjust — Earlier timestamp."),
+            record("checksamedate", "10:20", "Topic: msg_first\nMeasured: working — Same date in later append."),
+            record("checkagain", "10:25", "Topic: msg_first\nMeasured: working — Follow-up."),
+            record("new", "10:30", "Resolves: msg_capture/T1\nSupersedes: msg_first\ndecision: Try second design"),
+            record("lateold", "10:32", "Topic: msg_first\nMeasured: reopen — Old design."),
+            record("shipnew", "10:40", "Implements: msg_new\nShipped: Second rollout"),
+            record("checknew", "10:43", "Topic: msg_new\nMeasured: working — New design."),
+            record("withdrawal", "10:45", "Topic: msg_new\nWithdrawn: Retire new design"),
+            record("latenew", "10:46", "Topic: msg_new\nMeasured: adjust — Retired design."),
+            record("shipfix", "10:50", "Implements: msg_capture/T2\nShipped: Repair"),
+            record("checkfix", "10:56", "Topic: msg_capture/T2\nMeasured: working — Repair verified."),
+            record("closefix", "10:57", "Resolves: msg_capture/T2\nclosed: Retire repair"),
+            record("latefix", "10:59", "Topic: msg_capture/T2\nMeasured: reopen — Repair already retired."),
+        ]
+        thread = {"messages": messages}
+        entries = team.decision_entries(thread)
+        flow, follow_through = flow_and_outcomes(thread, entries, NOW)
+        self.assertEqual(flow["clocks"]["capture_to_first_decision"], {"samples": 1, "median_seconds": 300})
+        self.assertEqual(flow["clocks"]["current_decision_to_delivery"], {"samples": 2, "median_seconds": 750})
+        self.assertEqual(flow["clocks"]["delivery_to_measurement"], {"samples": 3, "median_seconds": 180})
+        self.assertEqual(follow_through, [])
+        self.assertEqual(
+            entries.late_measurements,
+            {
+                "msg_lateold": "msg_first",
+                "msg_latenew": "msg_new",
+                "msg_latefix": "msg_capture/T2",
+            },
+        )
+
+        thread = {"messages": messages[:3]}
+        flow, _ = flow_and_outcomes(thread, team.decision_entries(thread), NOW)
+        self.assertEqual(flow["clocks"]["current_decision_to_delivery"], {"samples": 0, "median_seconds": None})
 
     def test_shipping_adjustment_needs_remeasurement_despite_review_of_old_head(self):
         thread = {

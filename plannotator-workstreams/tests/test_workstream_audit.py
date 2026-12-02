@@ -72,6 +72,28 @@ class WorkstreamAuditTest(unittest.TestCase):
         }
         self.usage = {"nodes": [node(ROOT), node(CHILD, child=True), node(CHILD, child=True, host="agy")], "totals": {}}
 
+    def test_topic_audit_keeps_post_close_chatter_and_late_revision_measurement(self):
+        thread = self.thread | {
+            "messages": [
+                post("msg_cap", 0, "T1: Topic — Need → EXPLORE"),
+                post("msg_before", 1, "Topic: msg_cap/T1\nDiscussing the options."),
+                post("msg_choice", 2, "Resolves: msg_cap/T1\ndecision: Use first choice"),
+                post("msg_ship", 3, "Implements: msg_choice\nShipped: First choice"),
+                post("msg_check", 4, "Topic: msg_choice\nMeasured: working — Verified after shipping."),
+                post("msg_closed", 5, "Resolves: msg_cap/T1\nclosed: End the experiment"),
+                post("msg_chatter", 6, "Topic: msg_cap/T1\nSave this note."),
+                post("msg_later", 7, "Topic: msg_choice\nMeasured: reopen — Late observation."),
+            ]
+        }
+        with patch.object(audit, "usage_snapshot", return_value=self.usage):
+            result = audit.report(thread, topic="msg_cap/T1", as_of=OBSERVED, audit=True, offline=True)
+        timeline = {row["id"]: row for row in result["timeline"]}
+        self.assertEqual(timeline["msg_chatter"]["after_close"], ["msg_cap/T1"])
+        self.assertEqual(timeline["msg_later"]["late"], "msg_choice")
+        self.assertNotIn("after_close", timeline["msg_before"])
+        self.assertNotIn("late", timeline["msg_check"])
+        self.assertNotIn("after_close", timeline["msg_later"])
+
     def test_historical_audit_is_deterministic_and_excludes_future_or_private_fields(self):
         with (
             patch.object(audit, "usage_snapshot", return_value=self.usage) as collect,

@@ -152,7 +152,7 @@ def done_row(entry: team.DecisionEntry) -> LaneRow | None:
     elif stage == "Withdrawn" and entry.withdrawal_source:
         sources, because = (entry.withdrawal_source,), "Exact decision revision withdrawn"
     elif stage == "Shipped":
-        sources = tuple(report.source["id"] for report in entry.deliveries if report.attested)
+        sources = tuple(report.source["id"] for report in entry.deliveries if report.attested and not report.late)
         because = "Linked report attests full delivery"
     elif stage == "Decided" and entry.agreement and entry.agreement.no_delivery:
         sources, because = (), "Decision explicitly requires no delivery"

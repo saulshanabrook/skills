@@ -11,7 +11,8 @@ import subprocess
 import sys
 from base64 import b64encode
 from contextlib import suppress
-from dataclasses import asdict
+from copy import copy
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from textwrap import shorten
@@ -580,7 +581,14 @@ def decision_index_status(entry):
     if entry.stage == "Decided" and entry.agreement:
         return entry.agreement.status
     if entry.stage == "Shipped" and entry.deliveries:
-        report = next((report for report in reversed(entry.deliveries) if report.attested and report.reference), None)
+        report = next(
+            (
+                report
+                for report in reversed(entry.deliveries)
+                if report.attested and report.reference and not report.late
+            ),
+            None,
+        )
         if report:
             if report.reach in ("local", "branch"):
                 return f"Implemented ({report.reach})"
@@ -594,19 +602,20 @@ def status_cells(entry):
     if entry.stage in ("Captured", "Exploring", "Waiting", "Reopened", "Closed", "Superseded", "Withdrawn"):
         decision = entry.stage
     implementation = ("None", "dim") if entry.agreement and entry.agreement.no_delivery else ("—", "dim")
-    if entry.deliveries:
-        report = next((report for report in reversed(entry.deliveries) if report.attested and report.reference), None)
+    deliveries = [report for report in entry.deliveries if not report.late]
+    if deliveries:
+        report = next((report for report in reversed(deliveries) if report.attested and report.reference), None)
         if report:
             implementation = (f"Done: {report.reach or 'ref only'}", "green")
-        elif any(report.attested for report in entry.deliveries):
+        elif any(report.attested for report in deliveries):
             implementation = ("Reported (no ref)", "cyan")
-        elif report := next((report for report in reversed(entry.deliveries) if report.partial), None):
+        elif report := next((report for report in reversed(deliveries) if report.partial), None):
             implementation = (f"Partial: {report.reach}" if report.reach else "Partial", "cyan")
         else:
             implementation = ("Reported", "cyan")
     measure = ("—", "dim")
-    if entry.checks:
-        outcome = entry.checks[-1].outcome
+    if check := next((check for check in reversed(entry.checks) if not check.late), None):
+        outcome = check.outcome
         measure = (outcome.capitalize(), "green" if outcome == "working" else "yellow")
     return (decision, model.STAGE_STYLES.get(decision, "dim")), implementation, measure
 
@@ -619,13 +628,12 @@ def index_summary(markdown):
 
 def decision_rows(entries):
     # Stable tie-breaker: later captures first when two updates share a timestamp.
-    rows = list(reversed(entries))
+    rows = copy(entries)
+    rows.reverse()
     rows.sort(
         key=lambda entry: datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")), reverse=True
     )
-    return team.DecisionEntries(
-        rows, entries.unparsed_captures, entries.unlinked_questions, entries.record_warnings, entries.aim
-    )
+    return rows
 
 
 def status_aim(aim):
@@ -638,17 +646,19 @@ def status_aim(aim):
 
 
 STATUS_VIEWS = ("you", "doing", "queued", "done", "owed")
+LANE_LABELS = {"you": "Needs you", "doing": "Doing", "queued": "Queued", "done": "Done", "owed": "Owed by agents"}
+
+
+def lane_heading(name, lane):
+    return f"{LANE_LABELS[name]} {'?' if lane.count is None else lane.count}"
 
 
 def status_header(projection, observation):
-    counts = {name: "?" if lane.count is None else lane.count for name, lane in projection.lanes.items()}
-    lines = [
-        f"Needs you {counts['you']} · Doing {counts['doing']} · "
-        f"Queued {counts['queued']} (0 decide, 0 build) · Done {counts['done']}"
-    ]
+    labels = {name: lane_heading(name, lane) for name, lane in projection.lanes.items()}
+    lines = [f"{labels['you']} · {labels['doing']} · {labels['queued']} (0 decide, 0 build) · {labels['done']}"]
     secondary = []
-    if counts["owed"] != 0:
-        secondary.append(f"Owed by agents {counts['owed']}")
+    if projection.owed.count != 0:
+        secondary.append(labels["owed"])
     if observation["idle"] == "all_idle":
         secondary.append("Active · all expected hosts idle")
     if secondary:
@@ -831,7 +841,7 @@ def render_decision_overview(thread, projection, entries, columns, observation):
 
 def decision_discussion(thread, entry):
     if entry.topic:
-        linked = {entry.message_id, *entry.topic.sources}
+        linked = {entry.message_id, *entry.topic.sources, *entry.related}
         linked.update(MESSAGE_REFERENCE.findall(entry.details))
         return [
             message
@@ -862,7 +872,8 @@ def decision_discussion(thread, entry):
             break
         parent = source.get("reply_to")
     linked.update(ancestors)
-    return [source for mid, source in messages.items() if mid in linked and source.get("body")]
+    linked.update(entry.related)
+    return [source for source in thread["messages"] if source["id"] in linked and source.get("body")]
 
 
 MESSAGE_REFERENCE = re.compile(r"\bmsg_[A-Za-z0-9]+\b")
@@ -1101,6 +1112,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 else:
                     delivery_status = "Implementation reported"
                 description = f"**{delivery_status}** · {author}"
+                if report.late:
+                    description += " · late"
                 if report.reach:
                     description += f" · reported reach: {report.reach}"
                 elif report.attested and report.reference:
@@ -1116,9 +1129,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
                 sections.append("No measurement of the outcome recorded.")
             for check in entry.checks:
                 author = check.source["author"].get("name") or "Agent"
-                sections.extend(
-                    (f"**{check.outcome.capitalize()}** · {author}", reading_markdown(check.evidence, quoted=True))
-                )
+                label = f"**{check.outcome.capitalize()}** · {author}" + (" · late" if check.late else "")
+                sections.extend((label, reading_markdown(check.evidence, quoted=True)))
                 sources.append(("Measurement", check.source["id"]))
         discussion_sections = []
         for source in reversed(discussion) if human else discussion:
@@ -1135,6 +1147,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
                     "",
                 )
                 label = f"{author} · {time:%H:%M}"
+                if source["id"] in entries.late_measurements:
+                    label += " · late measurement"
                 if preview:
                     label += f" · {shorten(preview, 48, placeholder='…')}"
             else:
@@ -1183,16 +1197,57 @@ def match_decision_item(entries, item):
     ]
 
 
-def decision_snapshot(thread, entries):
+def decision_snapshot(thread, projection):
+    from decision_browser import DecisionSnapshot, IndexSection
     from textual.content import Content
 
-    def read_detail(index):
-        ((entry, body, discussion, sources),) = decision_detail_sections(
-            thread,
-            entries,
-            entries[index : index + 1],
-            human=True,
-        )
+    entries = decision_rows(projection.entries)
+    records = {entry.topic.key if entry.topic else entry.message_id: entry for entry in entries}
+    messages = {message["id"]: message for message in thread["messages"]}
+    questions = {
+        f"{card.message_id}/{card.question_key}": card
+        for entry in entries
+        if entry.topic
+        for card in entry.topic.questions
+    }
+    questions.update({f"{card.message_id}/{card.question_key}": card for card in entries.unlinked_questions})
+    lane_rows = {}
+    updated = {}
+
+    def read_detail(key):
+        if key in lane_rows:
+            row = lane_rows[key]
+            fields = [row.because]
+            if row.owner or row.host:
+                fields.append(f"Owner · {row.owner.host if row.owner else row.host}")
+            if row.dependency:
+                fields.append(f"Waiting on · {row.dependency}")
+            if row.kind == "question" and (card := questions.get(row.id)):
+                author = messages.get(card.message_id, {}).get("author", {})
+                fields.extend(question_sections(card, agent_authored=author.get("kind") == model.AGENT_KIND))
+            if row.cards:
+                fields.extend(f"- {card.title} · `{card.id}`" for card in row.cards)
+            if row.next_action:
+                fields.append(row.next_action)
+            if row.attempt:
+                fields.append(f"Attempt · `{row.attempt}`")
+            discussion = []
+            for source_id in row.source_ids:
+                if (source := messages.get(source_id)) and source.get("body"):
+                    author = source["author"].get("name") or source["author"]["kind"].capitalize()
+                    discussion.append((author, discussion_markdown(source, human=True), source_id))
+            sources = [f"Record {key}", *(f"Source {source}" for source in row.source_ids)]
+            return (
+                index_summary(row.title),
+                row.state,
+                LANE_LABELS[lane_names[key]],
+                "",
+                "\n\n".join(fields),
+                discussion,
+                "\n".join(sources),
+            )
+        entry = records[key]
+        ((entry, body, discussion, sources),) = decision_detail_sections(thread, entries, [entry], human=True)
         timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
         metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
         if entry.deliveries:
@@ -1221,26 +1276,75 @@ def decision_snapshot(thread, entries):
     row_width = len(str(max((entry.ordinal for entry in entries), default=0)))
     for entry in entries:
         timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
-        address = entry.topic.key if entry.topic else entry.message_id
+        key = entry.topic.key if entry.topic else entry.message_id
+        updated[key] = stamp(entry.activity or entry.date)
         cells = [
             (f"{label:<{width}}  ", "dim" if style == "dim" else f"ansi_bright_{style}")
             for (label, style), (_, width) in zip(status_cells(entry), STATUS_COLUMNS, strict=False)
         ]
-        rows[(address, "")] = Content.assemble(
+        rows[key] = Content.assemble(
             (f"{entry.ordinal:>{row_width}}  {timestamp:%m-%d %H:%M}  ", "dim"),
             *cells,
             (index_summary(entry.title), "bold"),
         )
 
     header = f"{'#':>{row_width}}  Updated      " + "".join(f"{label:<{width}}  " for label, width in STATUS_COLUMNS)
-    header += "Topic / Decision"
+    header += "Record"
+
+    sections = []
+    lane_names = {}
+    for name in ("you", "doing", "queued", "owed", "done"):
+        lane = projection.lanes[name]
+        keys = []
+        for row in lane.rows:
+            if row.kind in ("topic", "decision") and row.id in records:
+                key = row.id
+            else:
+                key = f"{row.kind}:{row.id}"
+                lane_rows[key] = row
+                lane_names[key] = name
+                updated[key] = max(
+                    (when for source in row.source_ids if (when := stamp(messages.get(source, {}).get("created_at")))),
+                    default=None,
+                )
+                timestamp = updated[key]
+                when = f"{timestamp.astimezone():%m-%d %H:%M}" if timestamp else "           "
+                state_width = STATUS_COLUMNS[0][1]
+                state = shorten(row.state.replace("_", " ").capitalize(), state_width, placeholder="…")
+                empty_columns = sum(width + 2 for _, width in STATUS_COLUMNS[1:])
+                rows[key] = Content.assemble(
+                    (f"{'':>{row_width}}  {when}  ", "dim"),
+                    (f"{state:<{state_width}}  ", "ansi_bright_yellow"),
+                    " " * empty_columns,
+                    (index_summary(row.title), "bold"),
+                )
+            keys.append(key)
+        sections.append(IndexSection(lane_heading(name, lane), tuple(dict.fromkeys(keys)), history=name == "done"))
+    history = sections.pop()
+    grouped = {key for section in (*sections, history) for key in section.keys}
+    open_keys = tuple(key for key in records if key not in grouped)
+    if open_keys:
+        sections.append(IndexSection("Other topics and decisions", open_keys))
+    sections.append(history)
+    # Keep capture order as the tie-breaker for existing rows and projection order
+    # for lane-only rows whose newest known source has the same timestamp.
+    ordered_rows = dict(
+        sorted(rows.items(), key=lambda pair: updated[pair[0]] or datetime.min.replace(tzinfo=UTC), reverse=True)
+    )
 
     def select_item(item):
+        if item in rows:
+            return item
         matches = match_decision_item(entries, item)
-        return entries.index(matches[0]) if matches else None
+        if matches:
+            entry = matches[0]
+            return entry.topic.key if entry.topic else entry.message_id
+        return None
 
     title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
-    return title, rows, read_detail, select_item, header, status_aim(entries.aim)
+    return DecisionSnapshot(
+        title, ordered_rows, read_detail, select_item, header, status_aim(entries.aim), sections=tuple(sections)
+    )
 
 
 def browse_workstreams(thread=None, project=None, item=None):
@@ -1255,11 +1359,11 @@ def browse_workstreams(thread=None, project=None, item=None):
     inbox_file = Path(data_dir) / "inbox" / "inbox.json"
 
     def snapshot_loader(thread_id, root):
-        previous = registered = projection = snapshot = displayed = None
+        previous = registered = projection = previous_board = snapshot = None
         root = Path(root) if root is not None else None
 
         def refresh():
-            nonlocal previous, registered, projection, snapshot, displayed
+            nonlocal previous, registered, projection, previous_board, snapshot
             record = team.read_window_decisions(inbox_file, thread_id, root)
             observation = observe(
                 record, bounded_native=True, entries=projection.entries if projection and record == previous else None
@@ -1267,16 +1371,19 @@ def browse_workstreams(thread=None, project=None, item=None):
             current_owners = registered_by_session(
                 native_owner(session["host"], session["session"]) for session in observation["sessions"]
             )
-            if projection is None or snapshot is None or record != previous or current_owners != registered:
+            if projection is None or record != previous or current_owners != registered:
                 projection, _ = status_projection(record, Path(data_dir), current_owners)
-                clean_record, _ = health_question_records(record)
-                snapshot = decision_snapshot(clean_record, decision_rows(projection.entries))
+                previous_board = None
                 previous, registered = record, current_owners
             board = with_coordination(projection, observation["findings"])
-            next_display = (*snapshot, status_header(board, observation))
-            if displayed != next_display:
-                displayed = next_display
-            return displayed
+            summary = status_header(board, observation)
+            if snapshot is None or board != previous_board:
+                clean_record, _ = health_question_records(record)
+                snapshot = replace(decision_snapshot(clean_record, board), summary=summary)
+                previous_board = board
+            elif snapshot.summary != summary:
+                snapshot = replace(snapshot, summary=summary)
+            return snapshot
 
         return refresh
 
