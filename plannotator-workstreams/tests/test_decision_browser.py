@@ -72,7 +72,7 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             for width in (80, 120):
                 await pilot.resize_terminal(width, 24)
                 await pilot.pause()
-                self.assertEqual(summary.content, "\n".join(lines))
+                self.assertEqual(str(summary.content), "\n".join(lines))
                 self.assertEqual(summary.size.height, 4)
                 self.assertEqual(columns.region.y - index.query_one("#index-title").region.y, 6)
                 self.assertGreater(choices.size.height, 2)
@@ -287,14 +287,24 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(index.selected_key, question)
             self.assertEqual(
                 [option.prompt.plain for option in options.options if option.disabled],
-                ["Needs you 1", "Doing 0", "Queued 0", "Owed by agents 1", "Other topics and decisions", "Done 1  ▸"],
+                ["Needs you 1", "Warnings 1  ▸", "Active topics and decisions", "Done 1  ▸"],
             )
+            warning = "rejected_record:msg_bad/Unparsed topic capture"
             self.assertNotIn("msg_done", app.keys)
+            self.assertNotIn(warning, app.keys)
             await pilot.press("g", "enter")
             self.assertEqual(app.screen.key, question)
             self.assertIn("Native question awaits input", app.screen.query_one(Markdown).source)
-            await pilot.press("escape", "g", "j")
-            self.assertEqual(index.selected_key, "rejected_record:msg_bad/Unparsed topic capture")
+            await pilot.press("escape")
+            self.assertNotIn(warning, app.keys)
+            self.assertIn("msg_done", app.keys)
+            await pilot.press("w", "g", "j")
+            self.assertEqual(index.selected_key, warning)
+            await pilot.press("w")
+            self.assertEqual(index.selected_key, question)
+            self.assertNotIn(warning, app.keys)
+            await pilot.press("w", "j")
+            self.assertEqual(index.selected_key, warning)
             await pilot.press("enter", "n", "escape")
             self.assertEqual(index.selected_key, topic)
 
@@ -340,7 +350,7 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
             await app.workers.wait_for_complete()
             await pilot.pause()
             index = app.screen
-            self.assertEqual(index.query_one("#index-summary", Static).content, "\n".join(summary))
+            self.assertEqual(str(index.query_one("#index-summary", Static).content), "\n".join(summary))
             await pilot.press("enter")
             reader = app.screen
             self.assertIsInstance(reader, ReaderScreen)
@@ -350,7 +360,7 @@ class DecisionBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await app.workers.wait_for_complete()
                 await pilot.pause()
                 refresh.assert_not_called()
-            self.assertEqual(index.query_one("#index-summary", Static).content, "\n".join(summary))
+            self.assertEqual(str(index.query_one("#index-summary", Static).content), "\n".join(summary))
 
     async def test_long_aim_can_be_opened_without_moving_the_selection(self):
         aim = "Aim · " + "See the work and steer it without interruptions. " * 60 + "End of aim."

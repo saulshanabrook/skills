@@ -180,15 +180,56 @@ class ProjectionTest(unittest.TestCase):
         )
         self.assertEqual(
             [(row.kind, row.source_ids, row.reply) for row in result.owed.rows],
-            [("answer", ("msg_ask", "msg_reply"), "msg_reply"), ("rejected_record", ("msg_invalid",), None)],
+            [("answer", ("msg_ask", "msg_reply"), "msg_reply")],
+        )
+        self.assertEqual(
+            [(row.kind, row.source_ids, row.reply) for row in result.warnings.rows],
+            [("rejected_record", ("msg_invalid",), None)],
         )
         self.assertEqual(result.owed.rows[0].id, "msg_capture/T1/msg_reply")
         self.assertEqual([card.id for card in result.owed.rows[0].cards], ["msg_ask/q-b"])
         malformed = CardSnapshot(cards.through, cards.records | {"msg_capture": {}})
         self.assertIsNone(project(messages, malformed, None).you.count)
-        unknown = project(messages, None, None)
+        unknown = project(messages, None, None, queue_verified=False)
         self.assertIsNone(unknown.owed.count)
-        self.assertEqual([row.source_ids for row in unknown.owed.rows], [("msg_invalid",)])
+        self.assertEqual(unknown.owed.rows, ())
+        self.assertEqual(unknown.warnings.count, 1)
+        self.assertEqual([row.source_ids for row in unknown.warnings.rows], [("msg_invalid",)])
+
+    def test_fresh_rejected_handoff_preserves_owner_and_corrective_action(self):
+        messages = [
+            post("start", "T1: Review — Get a verdict → FIX"),
+            post("bare", "Handoff: review accept", {"kind": "agent", "host": "claude", "session": CLAUDE}, day=2),
+        ]
+        result = project(messages, CardSnapshot(AppendBoundary(2, "msg_bare"), {}), None)
+        self.assertEqual(result.owed.rows, ())
+        (warning,) = result.warnings.rows
+        self.assertEqual(warning.owner, Owner("claude", CLAUDE))
+        self.assertEqual(warning.source_ids, ("msg_bare",))
+        self.assertEqual(warning.next_action, "Name the promised result on the Handoff: review accept line.")
+
+    def test_backlog_label_preserves_real_title_need_and_capture_ordinal(self):
+        messages = [
+            post("one", "T1: Backlog — Python uv format & type checking → EXPLORE"),
+            post("two", "T1: Backlog — Export workstream thread — Export thread history → EXPLORE"),
+            post("normal", "T1: Verify project — Existing need — With detail → FIX"),
+            post("literal", "T1: Backlog - Keep the literal title for a different separator → FIX"),
+            post("dash", "T1: Backlog — Git - safety → EXPLORE"),
+            post("blank", "T1: Backlog —    → FIX"),
+        ]
+        result = project(messages, None, None)
+        self.assertEqual(result.warnings.count, 0)
+        self.assertEqual(
+            [(entry.topic.key, entry.ordinal, entry.title, entry.topic.need) for entry in result.entries],
+            [
+                ("msg_one/T1", 1, "Python uv format & type checking", ""),
+                ("msg_two/T1", 2, "Export workstream thread", "Export thread history"),
+                ("msg_normal/T1", 3, "Verify project", "Existing need — With detail"),
+                ("msg_literal/T1", 4, "Backlog", "Keep the literal title for a different separator"),
+                ("msg_dash/T1", 5, "Git - safety", ""),
+                ("msg_blank/T1", 6, "Backlog", " "),
+            ],
+        )
 
     def test_answer_batches_keep_exact_cards_and_their_independent_owners(self):
         codex = {"kind": "agent", "host": "codex", "session": CODEX}

@@ -5,6 +5,7 @@ import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from rich.markup import escape
 from textual import on, work
@@ -23,7 +24,8 @@ from .workstream_model import TEXTUAL_STAGE_STYLES
 class IndexSection:
     label: str
     keys: tuple[str, ...]
-    history: bool = False
+    style: str = ""
+    toggle: Literal["done", "warnings"] | None = None
 
 
 @dataclass(frozen=True)
@@ -34,7 +36,7 @@ class DecisionSnapshot:
     select_item: Callable[[str], str | None]
     columns: str = ""
     aim: str = ""
-    summary: tuple[str, ...] = ()
+    summary: tuple[Content | str, ...] = ()
     sections: tuple[IndexSection, ...] = ()
 
 
@@ -117,13 +119,14 @@ class IndexScreen(Screen):
     BINDINGS = [
         Binding("a", "show_aim", "Full aim"),
         Binding("g", "toggle_grouping", "Group/recent"),
-        Binding("h", "toggle_history", "History"),
+        Binding("h", "toggle_section('done')", "History"),
+        Binding("w", "toggle_section('warnings')", "Warnings"),
         Binding("r", "refresh_status", "Refresh"),
         Binding("escape", "back", "Workstreams", key_display="Esc"),
     ]
 
     def compose(self) -> ComposeResult:
-        yield Static(self.app.thread_title, classes="thread-title", id="index-title", markup=False)
+        yield Static(Content.assemble((self.app.thread_title, "bold")), classes="thread-title", id="index-title")
         aim = Static("", id="index-aim", markup=False)
         aim.display = False
         yield aim
@@ -143,8 +146,13 @@ class IndexScreen(Screen):
             return self.query_one("#index-aim", Static).display
         if action == "back":
             return self.app.load_workstreams is not None
-        if action == "toggle_history":
-            return bool(self.app.grouped and self.app.snapshot and any(s.history for s in self.app.snapshot.sections))
+        if action == "toggle_section":
+            name = parameters[0]
+            return bool(
+                (self.app.grouped or name == "warnings")
+                and self.app.snapshot
+                and any(section.toggle == name for section in self.app.snapshot.sections)
+            )
         return super().check_action(action, parameters)
 
     def action_show_aim(self):
@@ -160,15 +168,16 @@ class IndexScreen(Screen):
         self.show_rows(self.selected_key)
         self.refresh_bindings()
 
-    def action_toggle_history(self):
-        self.app.history_open = not self.app.history_open
+    def action_toggle_section(self, name):
         selected = self.selected_key
-        if (
-            not self.app.history_open
-            and self.app.snapshot
-            and any(section.history and selected in section.keys for section in self.app.snapshot.sections)
-        ):
-            selected = None
+        if name in self.app.expanded_sections:
+            self.app.expanded_sections.remove(name)
+            if self.app.snapshot and any(
+                section.toggle == name and selected in section.keys for section in self.app.snapshot.sections
+            ):
+                selected = None
+        else:
+            self.app.expanded_sections.add(name)
         self.show_rows(selected)
 
     @property
@@ -182,20 +191,26 @@ class IndexScreen(Screen):
             return
         options = []
         keys = []
+        for section in snapshot.sections:
+            if section.toggle and selected in section.keys and (self.app.grouped or section.toggle == "warnings"):
+                self.app.expanded_sections.add(section.toggle)
         if self.app.grouped and snapshot.sections:
             for section in snapshot.sections:
-                if section.history and selected in section.keys:
-                    self.app.history_open = True
-                expanded = not section.history or self.app.history_open
-                suffix = ("  ▾" if expanded else "  ▸") if section.history else ""
-                heading = Content.styled(section.label + suffix, "bold")
+                expanded = not section.toggle or section.toggle in self.app.expanded_sections
+                suffix = ("  ▾" if expanded else "  ▸") if section.toggle else ""
+                heading = Content.styled(section.label + suffix, f"bold {section.style}".strip())
                 options.append(Option(heading, disabled=True))
                 if expanded:
                     keys.extend(section.keys)
                     options.extend(Option(snapshot.rows[key], id=key) for key in section.keys)
         else:
-            keys.extend(snapshot.rows)
-            options.extend(Option(row, id=key) for key, row in snapshot.rows.items())
+            hidden = (
+                {key for section in snapshot.sections if section.toggle == "warnings" for key in section.keys}
+                if "warnings" not in self.app.expanded_sections
+                else set()
+            )
+            keys.extend(key for key in snapshot.rows if key not in hidden)
+            options.extend(Option(snapshot.rows[key], id=key) for key in keys)
         self.app.keys = keys
         choices = self.query_one(DecisionIndex)
         if choices.option_count == len(options) and all(
@@ -392,7 +407,7 @@ class ReaderScreen(Screen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="reader-toolbar"), Vertical(id="reader-toolbar-content"):
-            yield Static(self.app.thread_title, classes="thread-title", markup=False)
+            yield Static(Content.assemble((self.app.thread_title, "bold")), classes="thread-title")
             with Horizontal(id="reader-actions"):
                 yield Button("Back to status", id="index", compact=True)
                 yield Button("Previous", id="previous", compact=True)
@@ -541,7 +556,7 @@ class DecisionBrowser(App):
     BINDINGS = [Binding("q", "quit", "Quit")]
     CSS = """
     .live-status { height: 1; padding: 0 2; color: $text-muted; }
-    .thread-title { height: auto; padding: 0 2; color: $text-muted; }
+    .thread-title { height: auto; padding: 0 2; }
     .screen-title, .section-title { height: auto; text-style: bold; }
     .screen-title { padding: 0 2; }
     #index-summary { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
@@ -588,7 +603,7 @@ class DecisionBrowser(App):
         self.item = item
         self.keys: list[str] = []
         self.grouped = True
-        self.history_open = False
+        self.expanded_sections: set[str] = set()
         self.refresh_status = ""
         self.refresh_worker = None
         self.snapshot = None
@@ -598,7 +613,7 @@ class DecisionBrowser(App):
         self.load_snapshot = loader
         self.keys = []
         self.grouped = True
-        self.history_open = False
+        self.expanded_sections.clear()
         self.refresh_status = ""
         self.refresh_worker = None
         self.snapshot = None
@@ -663,7 +678,7 @@ class DecisionBrowser(App):
             aim.update(snapshot.aim)
             aim.display = bool(snapshot.aim)
             summary = index_screen.query_one("#index-summary", Static)
-            summary.update("\n".join(snapshot.summary))
+            summary.update(Content("\n").join(snapshot.summary))
             summary.display = bool(snapshot.summary)
             index_screen.refresh_bindings()
             if (
@@ -676,8 +691,8 @@ class DecisionBrowser(App):
                 index_screen.show_rows(selected)
             for screen in self.screen_stack[1:]:
                 title = next(iter(screen.query(".thread-title").results(Static)), None)
-                if title is not None and title.content != self.thread_title:
-                    title.update(self.thread_title)
+                if title is not None and str(title.content) != self.thread_title:
+                    title.update(Content.assemble((self.thread_title, "bold")))
         status = index_screen.query_one("#index-status", Static)
         status.update(self.refresh_status)
         status.display = bool(self.refresh_status)

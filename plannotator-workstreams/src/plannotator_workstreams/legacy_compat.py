@@ -16,3 +16,12 @@ LEGACY_DELIVERY = re.compile(
     re.IGNORECASE,
 )
 COMMIT_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/commit/[a-f0-9]{7,40}(?=$|[)> \t])", re.IGNORECASE)
+
+
+def legacy_capture_fields(title: str, separator: str, need: str) -> tuple[str, str]:
+    """Older backlog captures put a label before the title and optional need."""
+    if title == "Backlog" and separator.strip() == "—":
+        backlog_title, _, backlog_need = need.partition(" — ")
+        if backlog_title.strip():
+            return backlog_title.strip(), backlog_need.strip()
+    return title, need

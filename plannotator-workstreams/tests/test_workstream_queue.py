@@ -72,7 +72,8 @@ def test_first_append_controls_eligibility_claim_wip_and_retirement():
 
     board = view(appends)
     assert [(row.id, row.item, row.owner) for row in board.doing.rows] == [("msg_second/two", "two", CODEX_PEER)]
-    (waiting,) = (row for row in board.owed.rows if row.state == "release_required")
+    (waiting,) = board.owed.rows
+    assert waiting.state == "release_required"
     assert (waiting.id, waiting.item, waiting.owner, waiting.predecessor) == (
         "msg_offer/one",
         "one",
@@ -82,7 +83,7 @@ def test_first_append_controls_eligibility_claim_wip_and_retirement():
     assert "Release the claim" in waiting.next_action
     assert board.queue_counts == {"decide": 0, "build": 1}
     assert [(row.item, row.predecessor) for row in board.queued.rows] == [("three", "msg_third")]
-    assert {row.source_ids[0] for row in board.owed.rows} >= {
+    assert {row.source_ids[0] for row in board.warnings.rows} >= {
         "msg_wrong",
         "msg_wrongCancel",
         "msg_badOffer",
@@ -228,7 +229,8 @@ def test_queue_scope_uses_exact_current_revision_and_snapshot_cutoff():
     assert incomplete.doing.count is None and incomplete.queued.count is None
     board = project(appends, None, None, owners=OwnerSnapshot(later, REGISTERED))
     assert board.queued.count == board.doing.count == 0
-    assert {row.source_ids[0] for row in board.owed.rows} >= {"msg_wrong", "msg_claim"}
+    assert not board.owed.rows
+    assert {row.source_ids[0] for row in board.warnings.rows} >= {"msg_wrong", "msg_claim"}
 
 
 TRANSPORT = """

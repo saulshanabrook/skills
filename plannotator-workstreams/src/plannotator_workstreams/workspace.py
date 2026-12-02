@@ -649,25 +649,51 @@ def status_aim(aim):
     return text
 
 
-STATUS_VIEWS = ("you", "doing", "queued", "done", "owed")
-LANE_LABELS = {"you": "Needs you", "doing": "Doing", "queued": "Queued", "done": "Done", "owed": "Owed by agents"}
+LANE_LABELS = {
+    "you": "Needs you",
+    "doing": "Doing",
+    "queued": "Queued",
+    "done": "Done",
+    "owed": "Owed by agents",
+    "warnings": "Warnings",
+}
+LANE_STYLES = {
+    "you": "ansi_bright_yellow",
+    "doing": "ansi_bright_cyan",
+    "queued": "ansi_bright_cyan",
+    "done": "dim",
+    "owed": "ansi_bright_red",
+    "warnings": "ansi_bright_yellow",
+}
 
 
 def lane_heading(name, lane):
     return f"{LANE_LABELS[name]} {'?' if lane.count is None else lane.count}"
 
 
-def status_header(projection, observation):
-    labels = {name: lane_heading(name, lane) for name, lane in projection.lanes.items()}
+def status_header(projection, observation, *, styled=False):
+    def line(*fields):
+        if styled:
+            from textual.content import Content
+
+            return Content(" · ").join(Content.assemble(field) for field in fields)
+        return " · ".join(field[0] if isinstance(field, tuple) else field for field in fields)
+
+    lanes = projection.lanes
+    labels = {name: lane_heading(name, lane) for name, lane in lanes.items()}
     buckets = ", ".join(f"{'?' if count is None else count} {name}" for name, count in projection.queue_counts.items())
-    lines = [f"{labels['you']} · {labels['doing']} · {labels['queued']} ({buckets}) · {labels['done']}"]
-    secondary = []
-    if projection.owed.count != 0:
-        secondary.append(labels["owed"])
+    labels["queued"] += f" ({buckets})"
+    primary = [
+        (labels[name], LANE_STYLES[name] if name != "you" or lanes[name].count else "")
+        for name in ("you", "doing", "queued", "done")
+        if not styled or name == "done" or lanes[name].count != 0
+    ]
+    lines = [line(*primary)]
+    secondary = [(labels[name], LANE_STYLES[name]) for name in ("owed", "warnings") if lanes[name].count != 0]
     if observation["idle"] == "all_idle":
-        secondary.append("Active · all expected hosts idle")
+        secondary.append(("Active · all expected hosts idle", "ansi_bright_red"))
     if secondary:
-        lines.append(" · ".join(secondary))
+        lines.append(line(*secondary))
     now = stamp(observation["as_of"])
     groups = {}
     for session in observation["sessions"]:
@@ -691,19 +717,29 @@ def status_header(projection, observation):
         if latest:
             elapsed = age(max(0, int((now - latest).total_seconds())))
             quiet = f"quiet {elapsed}" if compact else f"Inbox quiet {elapsed}"
+        presence_style = "ansi_bright_green" if presence == "live" else ""
         if compact:
             host_label = f"{host} ({count})" if count > 1 else host
-            compact_hosts.append(f"{host_label} " + "/".join([presence, *state]) + f", {quiet}")
+            text = Text(f"{host_label} ")
+            text.append(presence, "bright_green" if presence_style else None)
+            text.append("".join(f"/{part}" for part in state) + f", {quiet}")
+            compact_hosts.append(text)
         else:
             head = [host, f"{count} registrations"] if count > 1 else [host]
-            lines.append(" · ".join([*head, presence, *state, quiet]))
+            lines.append(line(*head, (presence, presence_style), *state, quiet))
     if compact_hosts:
-        first, second = map(Text, compact_hosts)
+        first, second = compact_hosts
         budget = 73  # Two host summaries and the separator fit the 80-column TUI's padding.
         first_width = min(cell_len(first.plain), max(budget // 2, budget - cell_len(second.plain)))
         first.truncate(first_width, overflow="ellipsis")
         second.truncate(budget - first_width, overflow="ellipsis")
-        lines.append(f"{first.plain} · {second.plain}")
+        compact_line = Text(" · ").join((first, second))
+        if styled:
+            from textual.content import Content
+
+            lines.append(Content.from_rich_text(compact_line))
+        else:
+            lines.append(compact_line.plain)
     return tuple(lines)
 
 
@@ -1020,7 +1056,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
         topic = entry.topic
         sections.append("## Driver")
         if topic:
-            sections.append(topic.need)
+            if topic.need:
+                sections.append(topic.need)
             if topic.reopening:
                 sections.extend(("**Why reopened**", topic.reopening))
             deliveries = {report.source["id"] for report in entry.deliveries}
@@ -1317,8 +1354,10 @@ def decision_snapshot(thread, projection):
 
     sections = []
     lane_names = {}
-    for name in ("you", "doing", "queued", "owed", "done"):
+    for name in ("you", "doing", "queued", "owed", "warnings", "done"):
         lane = projection.lanes[name]
+        if not lane.rows and name != "done":
+            continue
         keys = []
         for row in lane.rows:
             if row.kind in ("topic", "decision") and row.id in records:
@@ -1343,12 +1382,19 @@ def decision_snapshot(thread, projection):
                     (index_summary(f"{row.item} · {row.title}" if row.item else row.title), "bold"),
                 )
             keys.append(key)
-        sections.append(IndexSection(lane_heading(name, lane), tuple(dict.fromkeys(keys)), history=name == "done"))
+        sections.append(
+            IndexSection(
+                lane_heading(name, lane),
+                tuple(dict.fromkeys(keys)),
+                style=LANE_STYLES[name],
+                toggle=name if name in ("done", "warnings") else None,
+            )
+        )
     history = sections.pop()
     grouped = {key for section in (*sections, history) for key in section.keys}
     open_keys = tuple(key for key in records if key not in grouped)
     if open_keys:
-        sections.append(IndexSection("Other topics and decisions", open_keys))
+        sections.append(IndexSection("Active topics and decisions", open_keys))
     sections.append(history)
     # Keep capture order as the tie-breaker for existing rows and projection order
     # for lane-only rows whose newest known source has the same timestamp.
@@ -1400,7 +1446,7 @@ def browse_workstreams(thread=None, project=None, item=None):
                 previous_board = None
                 previous, registered = record, current_owners
             board = with_coordination(projection, observation["findings"])
-            summary = status_header(board, observation)
+            summary = status_header(board, observation, styled=True)
             if snapshot is None or board != previous_board:
                 clean_record, _ = health_question_records(record)
                 snapshot = replace(decision_snapshot(clean_record, board), summary=summary)
@@ -1457,7 +1503,7 @@ def main():
     parser.add_argument(
         "--json", action="store_true", help="Print Status and explicitly inspect native findings as JSON"
     )
-    parser.add_argument("--view", choices=STATUS_VIEWS, help="List the rows counted in one status lane")
+    parser.add_argument("--view", choices=LANE_LABELS, help="List the rows counted in one status lane")
     parser.add_argument("--plain", "--no-tui", action="store_true", help="Print status without opening the TUI")
     parser.add_argument("--aim", action="store_true", help="Print only the current workstream aim")
     parser.add_argument("--interval", type=int, metavar="SECONDS", help="Monitor sampling delay, 5–3600 (default: 60)")

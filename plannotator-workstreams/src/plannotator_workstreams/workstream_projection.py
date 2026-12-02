@@ -94,10 +94,18 @@ class Projection:
     queued: Lane
     done: Lane
     owed: Lane
+    warnings: Lane
 
     @property
     def lanes(self) -> dict[str, Lane]:
-        return {"you": self.you, "doing": self.doing, "queued": self.queued, "done": self.done, "owed": self.owed}
+        return {
+            "you": self.you,
+            "doing": self.doing,
+            "queued": self.queued,
+            "done": self.done,
+            "owed": self.owed,
+            "warnings": self.warnings,
+        }
 
     @property
     def queue_counts(self) -> dict[str, int | None]:
@@ -297,9 +305,10 @@ def project(
         for handoff_id, handoff in handoffs.items()
         if handoff.state != "delivered"
     )
+    warnings = []
     rejected = [*entries.record_warnings, *((mid, "Unparsed topic capture") for mid in entries.unparsed_captures)]
     for mid, warning in dict.fromkeys(rejected):
-        owed.append(
+        warnings.append(
             LaneRow(
                 f"{mid}/{warning}",
                 "rejected_record",
@@ -312,7 +321,7 @@ def project(
             )
         )
     for mid, handoff_id, owner in rejected_acceptances:
-        owed.append(
+        warnings.append(
             LaneRow(
                 f"{mid}/handoff-accept",
                 "rejected_record",
@@ -360,7 +369,7 @@ def project(
                 queued.append(row)
         for result, owner in queue.rejected:
             if result.source and result.reason:
-                owed.append(
+                warnings.append(
                     LaneRow(
                         f"{result.source}/queue",
                         "rejected_record",
@@ -381,4 +390,6 @@ def project(
         queued=Lane(tuple(queued), queue_verified),
         done=Lane(tuple(done)),
         owed=Lane(tuple(owed), card_coverage and queue_verified),
+        # Warnings count the rejected records actually observed at this boundary.
+        warnings=Lane(tuple(warnings)),
     )

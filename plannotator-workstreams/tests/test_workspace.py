@@ -1038,7 +1038,9 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(payload["version"], 2)
         self.assertNotIn("open", payload)
         self.assertEqual(payload["projection"]["through"], {"count": 1, "source": "msg_fix"})
-        self.assertEqual(payload["projection"]["counts"], dict(you=0, doing=None, queued=None, done=0, owed=None))
+        self.assertEqual(
+            payload["projection"]["counts"], dict(you=0, doing=None, queued=None, done=0, owed=None, warnings=0)
+        )
         self.assertTrue(all(not rows for rows in payload["projection"]["rows"].values()))
         self.assertEqual(
             [(row["row"], row["id"], row["stage"]) for row in payload["rows"]], [(1, "msg_fix/T1", "Captured")]
@@ -1103,10 +1105,10 @@ class WorkspaceTest(unittest.TestCase):
                 workspace.main()
             return out.getvalue()
 
-        counts = dict(you=1, doing=1, queued=0, done=1, owed=4)
+        counts = dict(you=1, doing=1, queued=0, done=1, owed=2, warnings=2)
         board = json.loads(status("--json"))
         self.assertIn("Needs you 1 · Doing 1 · Queued 0 (0 decide, 0 build) · Done 1", status())
-        self.assertIn("Owed by agents 4", status())
+        self.assertIn("Owed by agents 2 · Warnings 2", status())
         self.assertEqual(board["observation"]["findings"], [full_only])
         self.assertEqual(board["projection"]["counts"], counts)
         self.assertNotIn("msg_invalid/T1", [row["id"] for row in board["rows"]])
@@ -1124,6 +1126,7 @@ class WorkspaceTest(unittest.TestCase):
                 if view == "owed":
                     self.assertIn("Owner codex", plain)
                     self.assertIn("Attempt launch", plain)
+                if view == "warnings":
                     self.assertIn("Name the promised result", plain)
                     self.assertIn("Unparsed topic capture", plain)
 

@@ -30,6 +30,7 @@ from .legacy_compat import (
     LEGACY_CLOSURES,
     LEGACY_DELIVERY,
     LEGACY_NATIVE_HOSTS,
+    legacy_capture_fields,
 )
 from .routing_compliance import parse_delegation
 
@@ -728,6 +729,7 @@ def leading_captures(details):
             continue
         if match := CAPTURE_LINE.fullmatch(line or ""):
             slot, title, need, process = match.groups()
+            title, need = legacy_capture_fields(title, line[match.end(2) : match.start(3)], need)
             records.append((slot.upper(), title, need, process.upper()))
         elif slot_match := CAPTURE_SLOT.match(line or ""):
             if CAPTURE_ARROW.search(line):
@@ -1287,7 +1289,8 @@ def render_decisions(thread, entries):
             source += f" · `{entry.question_key}`"
         lines.extend((f"## {entry.date} · {entry.title}", "", f"**{status}** · {entry.author} · {source}", ""))
         if entry.topic:
-            lines.extend((f"**Need**  {entry.topic.need}", ""))
+            if entry.topic.need:
+                lines.extend((f"**Need**  {entry.topic.need}", ""))
             if entry.topic.reopening:
                 lines.extend((f"**Why reopened**  {entry.topic.reopening}", ""))
             for question in entry.topic.questions:
