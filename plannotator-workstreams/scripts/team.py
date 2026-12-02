@@ -22,6 +22,7 @@ from typing import cast
 from uuid import UUID
 
 import workstream_model as model
+from legacy_compat import COMMIT_URL, INLINE_DELIVERY, LEGACY_DELIVERY
 from routing_compliance import parse_delegation
 
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
@@ -57,8 +58,9 @@ class ProjectJournalMissing(ValueError):
     """The Inbox has no journal for this project root."""
 
 
-def journal_for(project):
-    data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
+def journal_for(project, *, data_dir=None):
+    if data_dir is None:
+        data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
     projects = Path(data_dir) / "inbox/projects"
     for p in projects.glob("*/project.json"):
         rec = json.loads(p.read_text())
@@ -68,24 +70,30 @@ def journal_for(project):
     raise ProjectJournalMissing(f"No Inbox project journal for {project}. Create the thread or use --project DIR.")
 
 
-def project_history(journal, thread=None, *, until=None):
-    """Use first append order, applying revisions only through the requested cutoff."""
-    rows = {}
+def journal_messages(journal, thread=None, *, through=None):
+    """Read complete message appends, optionally bounded by the project cursor."""
     with journal.open("rb") as stream:
         for line in stream:
             if not line.endswith(b"\n"):
                 break
             event = json.loads(line)
-            if event["kind"] != "message":
-                continue
-            record = event["record"]
-            if thread and record["thread_id"] != thread:
-                continue
-            mid = record["id"]
-            first = rows[mid][0] if mid in rows else event["seq"]
-            rows[mid] = first, record
-            if mid == until:
+            if through is not None and event["seq"] > through:
                 break
+            if event["kind"] == "message":
+                record = event["record"]
+                if thread is None or record["thread_id"] == thread:
+                    yield event["seq"], record
+
+
+def project_history(journal, thread=None, *, until=None):
+    """Use first append order, applying revisions only through the requested cutoff."""
+    rows = {}
+    for seq, record in journal_messages(journal, thread):
+        mid = record["id"]
+        first = rows[mid][0] if mid in rows else seq
+        rows[mid] = first, record
+        if mid == until:
+            break
     return rows
 
 
@@ -246,7 +254,7 @@ RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.I
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
 PARTIAL_SUMMARY = re.compile(rf"{model.PARTIAL}:[ \t]+\S", re.IGNORECASE)
 CHECK_LINE = re.compile(
-    rf"(?:Measured|Checked):[ \t]+({'|'.join(model.CHECK_OUTCOMES)})(?:[ \t]+[—–-][ \t]+(\S.*))?",
+    rf"(?:{'|'.join(model.CHECK_MARKERS)}):[ \t]+({'|'.join(model.CHECK_OUTCOMES)})(?:[ \t]+[—–-][ \t]+(\S.*))?",
     re.IGNORECASE,
 )
 WITHDRAW_LINE = re.compile(r"Withdrawn:[ \t]+(\S.*)", re.IGNORECASE)
@@ -255,13 +263,6 @@ METADATA_LINE = re.compile(
     r"(?:\*\*)?(?:[ \t]+(.*))?$",
     re.IGNORECASE,
 )
-INLINE_DELIVERY = re.compile(r" \((ref|reach):\s*([^()]+)\)\s*$", re.IGNORECASE)
-LEGACY_DELIVERY = re.compile(
-    r"(?:^Published (?:in|as) |^(?:Shipped:[ \t]+)?Local commit )"
-    r"[\x60]*([a-f0-9]{7,40})\b(.*)",
-    re.IGNORECASE,
-)
-COMMIT_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/commit/[a-f0-9]{7,40}(?=$|[)> \t])", re.IGNORECASE)
 CLOSE_LINE = re.compile(rf"(?:{'|'.join(model.CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
 REOPEN_LINE = re.compile(rf"{model.REOPEN}:[ \t]+(\S.*)", re.IGNORECASE)
 AIM_LINE = re.compile(r"Aim:[ \t]+(\S.*)", re.IGNORECASE)
@@ -285,6 +286,7 @@ class Topic:
     questions: list = field(default_factory=list)
     revisions: list = field(default_factory=list)
     pending_questions: list = field(default_factory=list)
+    closure_source: str = ""
 
 
 @dataclass(frozen=True)
@@ -343,6 +345,8 @@ class DecisionEntry:
     activity: str = ""
     agreement: Agreement | None = None
     checks: tuple = ()
+    withdrawal_source: str = ""
+    ordinal: int = 0
 
     @property
     def status(self):
@@ -599,8 +603,52 @@ def question_entry(message, name, question):
     )
 
 
-def decision_entries(thread):
+def leading_captures(details):
+    """Return valid leading captures with the rejected slots and misplaced-record evidence."""
+    records = []
+    unparsed = set()
+    lines = unfenced_lines(details)
+    for line in lines:
+        if line is not None and not line.strip():
+            continue
+        if match := CAPTURE_LINE.fullmatch(line or ""):
+            slot, title, need, process = match.groups()
+            records.append((slot.upper(), title, need, process.upper()))
+        elif slot_match := CAPTURE_SLOT.match(line or ""):
+            if CAPTURE_ARROW.search(line):
+                unparsed.add(slot_match[0][:-1].upper())
+        else:
+            misplaced = any(CAPTURE_CANDIDATE.fullmatch(candidate or "") for candidate in chain((line,), lines))
+            return records, unparsed, misplaced
+    return records, unparsed, False
+
+
+def reserve_ordinals(ordinals, mid, slots, outcome):
+    # The persisted Tn slot orders captures in one append, independent of line order.
+    for slot in sorted(set(slots), key=lambda slot: (len(slot), slot)):
+        ordinals.setdefault(f"{mid}/{slot}", len(ordinals) + 1)
+    if outcome:
+        ordinals.setdefault(mid, len(ordinals) + 1)
+
+
+def capture_ordinals(messages):
+    """Keep ordinals reserved even when an edit changes a previous message's slots."""
+    ordinals = {}
+    for message in messages:
+        if message["author"]["kind"] != model.AGENT_KIND:
+            continue
+        headers, outcome, _, _, details = record_headers(message.get("body") or "")
+        captures_new_topics = "topic" not in headers or any(LOCAL_TOPIC.fullmatch(key) for key in headers["topic"])
+        records = leading_captures(details)[0] if captures_new_topics else ()
+        reserve_ordinals(ordinals, message["id"], (slot for slot, _, _, _ in records), outcome)
+    return ordinals
+
+
+def decision_entries(thread, *, ordinals=None):
     """Project explicitly linked topic, decision, and question records in capture order."""
+    reserve = ordinals is None
+    if reserve:
+        ordinals = {}
     decisions = {}
     superseded = {}
     reports = {}
@@ -648,23 +696,15 @@ def decision_entries(thread):
                             unparsed[predecessor].discard(slot)
                             if not unparsed[predecessor]:
                                 del unparsed[predecessor]
-            capture_lines = unfenced_lines(details)
-            for line in capture_lines:
-                if line is not None and not line.strip():
-                    continue
-                match = CAPTURE_LINE.fullmatch(line or "")
-                if match is None:
-                    if slot_match := CAPTURE_SLOT.match(line or ""):
-                        if CAPTURE_ARROW.search(line):
-                            unparsed.setdefault(mid, set()).add(slot_match[0][:-1].upper())
-                        continue
-                    if any(CAPTURE_CANDIDATE.fullmatch(candidate or "") for candidate in chain((line,), capture_lines)):
-                        warnings.append(
-                            (mid, "Unparsed topic capture; put unindented Tn: Title — Need → CLASS before prose")
-                        )
-                    break
-                slot, title, need, process = match.groups()
-                slot, process = slot.upper(), process.upper()
+            records, bad_slots, misplaced = leading_captures(details)
+            if bad_slots:
+                unparsed.setdefault(mid, set()).update(bad_slots)
+            if misplaced:
+                warnings.append((mid, "Unparsed topic capture; put unindented Tn: Title — Need → CLASS before prose"))
+            if reserve:
+                slots = (slot for slot, _, _, _ in records) if "topic" not in headers or local_ref else ()
+                reserve_ordinals(ordinals, mid, slots, outcome)
+            for slot, title, need, process in records:
                 tracked = process in model.TRACKED_CLASSES
                 if "topic" in headers and not local_ref:
                     matching = [topic for topic in scoped if topic.key.endswith("/" + slot)]
@@ -681,6 +721,7 @@ def decision_entries(thread):
                     topic.title, topic.need, topic.process = title, need, process
                     topic.visible |= tracked
                     if tracked != was_tracked:
+                        topic.closure_source = ""
                         topic.revision = topic.closure = topic.reopening = ""
                         topic.exploring = False
                 else:
@@ -736,10 +777,12 @@ def decision_entries(thread):
                 checks.pop(key, None)
                 shipped.discard(key)
                 if outcome:
+                    topic.closure_source = ""
                     topic.revision, topic.closure = mid, ""
                     topic.revisions.append(mid)
                     absorbed.add(mid)
                 else:
+                    topic.closure_source = mid
                     topic.revision, topic.closure = "", closure
 
         if reopening and not outcome and not closure:
@@ -765,7 +808,7 @@ def decision_entries(thread):
             first, _, rest = details.partition("\n")
             check = CHECK_LINE.fullmatch(first.rstrip())
             withdrawal = WITHDRAW_LINE.fullmatch(first.rstrip())
-            if first.lower().startswith(("measured:", "checked:")) and not check:
+            if first.lower().startswith(tuple(f"{marker.lower()}:" for marker in model.CHECK_MARKERS)) and not check:
                 warnings.append((mid, "Unparsed outcome check"))
             if check and not outcome:
                 evidence = "\n\n".join(part for part in (check[2], rest.strip()) if part)
@@ -923,6 +966,8 @@ def decision_entries(thread):
             activity=activity,
             agreement=agreement,
             checks=observations,
+            withdrawal_source=withdrawal.get("id", ""),
+            ordinal=ordinals[mid],
         )
 
     entries = []
@@ -979,6 +1024,8 @@ def decision_entries(thread):
                     activity=max(topic.activity, decision.activity if decision and not topic.reopening else ""),
                     agreement=decision.agreement if decision else None,
                     checks=decision.checks if decision else tuple(checks.get(topic.key, ())),
+                    withdrawal_source=decision.withdrawal_source if decision else "",
+                    ordinal=ordinals[topic.key],
                 )
             )
         elif entry.message_id not in absorbed:
@@ -1062,13 +1109,17 @@ def read_window_decisions(inbox_file, thread, project):
             response = connection.getresponse()
             if response.status != 200:
                 raise ValueError(f"Inbox returned HTTP {response.status}")
-            record = json.load(response)["thread"]
+            envelope = json.load(response)
+            record = envelope["thread"]
         finally:
             connection.close()
         if record["thread_id"] != thread or not isinstance(record["messages"], list):
             raise ValueError("Unexpected Inbox thread payload")
         if project is not None and Path(record["project"]["root"]).resolve() != project.resolve():
             raise ValueError("Thread belongs to a different Inbox project")
+        cursor = envelope.get("cursor")
+        if type(cursor) is int and cursor >= 0:
+            record = {**record, "_inbox_cursor": cursor}
         return record
     except (OSError, HTTPException, AttributeError, KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"Could not refresh decisions for {thread}: {exc}") from exc

@@ -7,13 +7,14 @@ from pathlib import Path
 from uuid import UUID
 
 import team
+from legacy_compat import LEGACY_NATIVE_HOSTS
 
 HANDOFF_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 MARKER = re.compile(
     rf"Handoff:[ \t]+({HANDOFF_ID.pattern})[ \t]+"
     r"(accept|deliver|wait|reopen|transfer|take)(?:[ \t]+(\S.*))?"
 )
-HOST_ALIASES = {"claude-code": "claude", "antigravity": "agy", **{host: host for host in team.HOSTS}}
+HOST_ALIASES = {**LEGACY_NATIVE_HOSTS, **{host: host for host in team.HOSTS}}
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,7 @@ class Handoff:
     # Inbox event that most recently assigned or reopened this obligation.
     obligation_source: str | None = None
     acceptance_source: str | None = None
+    source_ids: tuple[str, ...] = ()
 
 
 def native_owner(host, session):
@@ -139,32 +141,41 @@ def project_handoffs(messages, receipts=(), registered_sessions=None):
         if match is None:
             continue
         handoff_id, action, detail = match.groups()
+        source = message.get("id")
+        evidence = (source,) if source else ()
         current = entries.get(handoff_id)
         if action == "accept" and current is None and detail:
             entries[handoff_id] = Handoff(
-                owner, detail, obligation_source=message.get("id"), acceptance_source=message.get("id")
+                owner, detail, obligation_source=source, acceptance_source=source, source_ids=evidence
             )
             continue
         if current is None or current.state == "delivered":
             continue
+        evidence = (*current.source_ids, *evidence)
         if action == "take" and not detail and current.transfer_to == owner:
-            entries[handoff_id] = replace(current, owner=owner, transfer_to=None, obligation_source=message.get("id"))
+            entries[handoff_id] = replace(
+                current, owner=owner, transfer_to=None, obligation_source=source, source_ids=evidence
+            )
             continue
         if current.owner != owner:
             continue
         if action == "deliver" and not detail and content.strip():
-            entries[handoff_id] = replace(current, state="delivered", transfer_to=None)
+            entries[handoff_id] = replace(current, state="delivered", transfer_to=None, source_ids=evidence)
         elif action == "wait" and detail and current.state == "open":
             entries[handoff_id] = replace(
-                current, state="waiting", dependency=detail, waited_since=message.get("created_at") or ""
+                current,
+                state="waiting",
+                dependency=detail,
+                waited_since=message.get("created_at") or "",
+                source_ids=evidence,
             )
         elif action == "reopen" and not detail and current.state == "waiting":
             entries[handoff_id] = replace(
-                current, state="open", dependency="", waited_since="", obligation_source=message.get("id")
+                current, state="open", dependency="", waited_since="", obligation_source=source, source_ids=evidence
             )
         elif action == "transfer" and detail:
             host, _, session = detail.partition("/")
             next_owner = native_owner(host, session)
             if next_owner and next_owner != owner:
-                entries[handoff_id] = replace(current, transfer_to=next_owner)
+                entries[handoff_id] = replace(current, transfer_to=next_owner, source_ids=evidence)
     return entries

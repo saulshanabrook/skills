@@ -3,27 +3,21 @@
 import argparse
 from pathlib import Path
 
+from legacy_compat import LEGACY_AGREEMENT_FIELDS, LEGACY_CHECK_MARKERS, LEGACY_CLOSURES
+
 AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
 TRACKED_CLASSES = frozenset(("EXPLORE", "CONSENT", "FIX"))
 OPERATIONAL_CARDS = frozenset(("action", "run", "secret"))
 DECISION = "decision"
 REOPEN = "reopened"
-CLOSURES = ("closed", "dropped")
+CLOSURES = ("closed", *LEGACY_CLOSURES)
+CHECK_MARKERS = ("Measured", *LEGACY_CHECK_MARKERS)
 SHIPPED = "Shipped"
 PARTIAL = "Partial"
 CHECK_OUTCOMES = ("working", "adjust", "reopen")
 DELIVERY_REACHES = ("local", "branch", "main", "released")
-AGREEMENT_FIELDS = (
-    "Working if",
-    "Review date",
-    "Review-after",
-    "Live",
-    "In effect",
-    "Consent",
-    "Implementation",
-    "Delivery",
-)
+AGREEMENT_FIELDS = ("Working if", "Review date", "Live", "Consent", "Implementation", *LEGACY_AGREEMENT_FIELDS)
 LINK_MARKERS = {
     "Applies": (
         "msg_answer, msg_question/q-key",

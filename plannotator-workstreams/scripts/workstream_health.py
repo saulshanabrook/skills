@@ -11,6 +11,7 @@ from time import monotonic
 
 import team
 from handoffs import HANDOFF_ID, message_owner, native_owner, project_handoffs, registered_by_session
+from legacy_compat import LEGACY_ASK_HOSTS
 from native_idle import agy_idle, codex_idle, codex_top_level, file_version, log_records, stamp
 from session_live import is_session_live
 from startup_health import startup_findings
@@ -28,7 +29,6 @@ STATUS_LOG_BYTES = 128 * 1024
 STATUS_NATIVE_SECONDS = 0.025
 ASK = re.compile(r"(claude(?: code)?|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
 CLOSEOUT = re.compile(r"(?:all finished|\*\*all finished\*\*)([.!]?| for \S.*| \([^()]+\)[.!]?)", re.I)
-HOST_NAMES = {"claude-code": "claude", "claude code": "claude", "antigravity": "agy"}
 TOKEN_FIELDS = {
     "codex": (
         "input_tokens",
@@ -155,7 +155,7 @@ def asks_without_reply(messages):
         if author.get("kind") != "agent":
             continue
         host = author.get("host")
-        host = HOST_NAMES.get(host, host)
+        host = LEGACY_ASK_HOSTS.get(host, host)
         if host and message.get("reply_to"):
             replies.add((message["reply_to"], host))
         body = team.message_content(message.get("body") or "")
@@ -168,7 +168,7 @@ def asks_without_reply(messages):
                         {
                             "type": "ask_without_direct_reply",
                             "source": message["id"],
-                            "host": HOST_NAMES.get(match[1].lower(), match[1].lower()),
+                            "host": LEGACY_ASK_HOSTS.get(match[1].lower(), match[1].lower()),
                             "request": match[2].strip(),
                         }
                         for match in matches
@@ -796,7 +796,7 @@ def health_question_records(thread):
     unknown = []
     for post in thread["messages"]:
         cards = post.get("questions")
-        if not cards:
+        if cards is None:
             posts.append(post)
             continue
         valid = []

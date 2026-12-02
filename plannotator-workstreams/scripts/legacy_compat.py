@@ -1,0 +1,18 @@
+"""Spellings retained when reading existing Workstreams records."""
+
+import re
+
+LEGACY_CLOSURES = ("dropped",)
+LEGACY_CHECK_MARKERS = ("Checked",)
+LEGACY_AGREEMENT_FIELDS = ("Review-after", "In effect", "Delivery")
+LEGACY_NATIVE_HOSTS = {"claude-code": "claude", "antigravity": "agy"}
+LEGACY_ASK_HOSTS = {**LEGACY_NATIVE_HOSTS, "claude code": "claude"}
+
+# Older reports put delivery evidence in the summary or in prose.
+INLINE_DELIVERY = re.compile(r" \((ref|reach):\s*([^()]+)\)\s*$", re.IGNORECASE)
+LEGACY_DELIVERY = re.compile(
+    r"(?:^Published (?:in|as) |^(?:Shipped:[ \t]+)?Local commit )"
+    r"[\x60]*([a-f0-9]{7,40})\b(.*)",
+    re.IGNORECASE,
+)
+COMMIT_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/commit/[a-f0-9]{7,40}(?=$|[)> \t])", re.IGNORECASE)

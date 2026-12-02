@@ -529,6 +529,7 @@ class SharedThreadTest(unittest.TestCase):
             connect.assert_called_once_with("127.0.0.1", 61603, timeout=2)
             connect.return_value.request.assert_called_once_with("GET", "/api/inbox/threads/msg_fixture")
             connect.return_value.close.assert_called_once()
+            self.assertEqual(record["_inbox_cursor"], 42)
             self.assertEqual(team.decision_entries(record).unlinked_questions[0].status, "Pending (unsent pick)")
             response.status = 503
             with self.assertRaisesRegex(ValueError, "HTTP 503"):

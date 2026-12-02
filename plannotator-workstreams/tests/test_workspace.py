@@ -833,7 +833,7 @@ class WorkspaceTest(unittest.TestCase):
             self.assertNotIn("## Your input", output.getvalue())
             self.assertNotIn("Which option?", output.getvalue())
 
-    def test_status_json_uses_observer_and_has_no_old_command_aliases(self):
+    def test_status_json_keeps_native_observation_with_v2_projection(self):
         record = {
             "thread_id": self.thread,
             "messages": [
@@ -865,21 +865,70 @@ class WorkspaceTest(unittest.TestCase):
             workspace.main()
         native.assert_called_once_with(record, inspect_native=True)
         payload = json.loads(out.getvalue())
-        self.assertEqual(payload["open"], {"topics": 1, "cards": 0})
-        self.assertEqual([row["id"] for row in payload["rows"]], ["msg_fix/T1"])
+        self.assertEqual(payload["version"], 2)
+        self.assertNotIn("open", payload)
+        self.assertEqual(payload["projection"]["through"], {"count": 1, "source": "msg_fix"})
+        self.assertEqual(payload["projection"]["counts"], dict.fromkeys(("you", "doing", "queued", "done", "owed"), 0))
+        self.assertTrue(all(not rows for rows in payload["projection"]["rows"].values()))
+        self.assertEqual(
+            [(row["row"], row["id"], row["stage"]) for row in payload["rows"]], [(1, "msg_fix/T1", "Captured")]
+        )
         self.assertEqual(payload["observation"]["findings"][0]["source"], "msg_fix")
 
-        for removed in ("health", "decisions"):
+    def test_status_uses_cursor_bounded_capture_ordinals_in_json_and_plain(self):
+        capture = {
+            "id": "msg_first",
+            "thread_id": self.thread,
+            "created_at": "2026-11-28T01:00:00Z",
+            "author": {"kind": "agent"},
+            "body": "T1: Original capture — Need a first fix → FIX",
+        }
+        kept = capture | {
+            "id": "msg_kept",
+            "created_at": "2026-11-28T01:01:00Z",
+            "body": "T1: Kept capture — Need a second fix → FIX",
+        }
+        edited = capture | {"body": "The first capture has been corrected."}
+        removed = capture | {"id": "msg_removed", "body": "T1: Removed capture — Other need → FIX"}
+        future = kept | {"body": "T1: Future edit — Changed need → FIX"}
+        self.journal.write_text(
+            "".join(
+                json.dumps({"kind": "message", "seq": seq, "record": post}) + "\n"
+                for seq, post in enumerate([capture, kept, edited, removed, future], 1)
+            )
+        )
+        record = {
+            "thread_id": self.thread,
+            "project": {"root": str(self.root)},
+            "messages": [
+                edited,
+                kept | {"questions": [{"key": "q-test", "prompt": "Does this work?", "state": "picked"}]},
+            ],
+            "_inbox_cursor": 4,
+        }
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        self.patch(workspace.team, "read_window_decisions", return_value=record)
+        for flags in ([], ["--json"]):
             with (
-                self.subTest(removed=removed),
-                patch.object(sys, "argv", ["workspace", removed, self.thread]),
-                contextlib.redirect_stderr(io.StringIO()),
-                self.assertRaises(SystemExit) as error,
+                self.subTest(flags=flags),
+                patch.object(sys, "argv", ["workspace", "status", self.thread, "2", *flags]),
+                contextlib.redirect_stdout(io.StringIO()) as out,
             ):
                 workspace.main()
-            self.assertEqual(error.exception.code, 2)
+            if flags:
+                payload = json.loads(out.getvalue())
+                self.assertEqual(payload["projection"]["journal_cursor"], 4)
+                self.assertEqual(payload["projection"]["through"], {"count": 3, "source": "msg_first"})
+                self.assertEqual([(row["row"], row["id"]) for row in payload["rows"]], [(2, "msg_kept/T1")])
+                self.assertEqual(payload["projection"]["counts"]["you"], 1)
+                self.assertEqual(
+                    [(row["id"], row["ordinal"]) for row in payload["projection"]["rows"]["you"]],
+                    [("msg_kept/q-test", 2)],
+                )
+            else:
+                self.assertTrue(out.getvalue().startswith("# Kept capture"))
 
-    def test_status_json_counts_open_cards_and_keeps_picked_wait_evidence(self):
+    def test_status_json_lists_person_cards_and_preserves_native_wait_evidence(self):
         linked = [
             {"key": "q-open", "prompt": "Linked open?", "state": "open"},
             {"key": "q-picked", "prompt": "Linked picked?", "state": "picked"},
@@ -910,13 +959,17 @@ class WorkspaceTest(unittest.TestCase):
         self.patch(workspace.team, "read_window_decisions", return_value=record)
         self.patch(sys, "argv", ["workspace", "status", self.thread, "--json"])
         for count, expected_blockers in (
-            (2, [("msg_fix", "q-open"), ("msg_fix", "q-picked"), ("msg_question", "q-open")]),
-            (0, [("msg_fix", "q-picked")]),
+            (3, [("msg_fix", "q-open"), ("msg_fix", "q-picked"), ("msg_question", "q-open")]),
+            (1, [("msg_fix", "q-picked")]),
         ):
-            with self.subTest(open_cards=count), contextlib.redirect_stdout(io.StringIO()) as out:
+            with self.subTest(you_cards=count), contextlib.redirect_stdout(io.StringIO()) as out:
                 workspace.main()
             payload = json.loads(out.getvalue())
-            self.assertEqual(payload["open"], {"topics": 1, "cards": count})
+            self.assertEqual(payload["projection"]["counts"]["you"], count)
+            self.assertEqual(
+                [(row["id"], row["source_ids"]) for row in payload["projection"]["rows"]["you"]],
+                [(f"{source}/{key}", [source]) for source, key in expected_blockers],
+            )
             observation = payload["observation"]
             self.assertTrue(observation["native_checked"])
             self.assertEqual(observation["state"], "waiting")
@@ -1045,10 +1098,11 @@ class WorkspaceTest(unittest.TestCase):
         )
         _, rows, _, select, _, header, _ = workspace.decision_snapshot(thread, entries)
         self.assertIn("Decision", header)
-        self.assertEqual(select("1"), 0)
+        self.assertEqual(select("1"), 2)
+        self.assertEqual(select("2"), 0)
         self.assertEqual(select("msg_fix/T1"), 0)
         first_row = next(iter(rows.values())).plain
-        self.assertTrue(first_row.startswith("1  "))
+        self.assertTrue(first_row.startswith("2  "))
         self.assertNotIn("\n", first_row)
         self.assertEqual([value for value, _ in workspace.status_cells(entries[0])], ["—", "Done: branch", "Working"])
         self.assertEqual([value for value, _ in workspace.status_cells(entries[2])], ["Live", "None", "—"])

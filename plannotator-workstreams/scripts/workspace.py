@@ -11,6 +11,7 @@ import subprocess
 import sys
 from base64 import b64encode
 from contextlib import suppress
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from textwrap import shorten
@@ -18,6 +19,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import team
 import workstream_model as model
+from handoffs import native_owner, registered_by_session
 from native_idle import stamp
 from native_session import launch_directory
 from rich.console import Console
@@ -27,6 +29,8 @@ from session_live import is_session_live
 from startup_health import HELLO
 from workstream_audit import observe
 from workstream_health import COMPLETED_STAGES, age, health_question_records
+from workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot
+from workstream_projection import project as project_status
 
 ITERM = """
 on run launchArgs
@@ -712,16 +716,45 @@ def status_header(entries, observation):
     return tuple(lines)
 
 
-def status_json(thread, entries, observation, selected=None):
+def status_appends(record, data_dir):
+    """Use the cursor-bounded journal for capture history when it matches the window."""
+    messages = record["messages"]
+    cursor = record.get("_inbox_cursor")
+    if cursor is not None:
+        with suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            root = Path(record["project"]["root"]).resolve()
+            journal = team.journal_for(root, data_dir=data_dir)
+            visible = {post["id"]: post for post in messages}
+            appends = [
+                post
+                for _, post in team.journal_messages(journal, record["thread_id"], through=cursor)
+                if post["id"] in visible
+            ]
+            current = {post["id"]: post for post in appends}
+            if tuple(current) == tuple(visible) and all(
+                current[mid].get("body") == post.get("body")
+                and current[mid]["created_at"] == post["created_at"]
+                and current[mid]["author"]["kind"] == post["author"]["kind"]
+                for mid, post in visible.items()
+            ):
+                last_append = {post["id"]: index for index, post in enumerate(appends)}
+                return [
+                    visible[post["id"]] if index == last_append[post["id"]] else post
+                    for index, post in enumerate(appends)
+                ], cursor
+    return messages, None
+
+
+def status_json(thread, projection, entries, observation, selected=None, *, journal_cursor=None):
     rows = []
-    for index, entry in enumerate(entries, 1):
+    for entry in entries:
         if selected is not None and entry not in selected:
             continue
         (decision, _), (implementation, _), (measure, _) = status_cells(entry)
         topic = entry.topic
         rows.append(
             {
-                "row": index,
+                "row": entry.ordinal,
                 "id": topic.key if topic else entry.message_id,
                 "title": index_summary(entry.title),
                 "updated_at": entry.activity or entry.date,
@@ -732,12 +765,24 @@ def status_json(thread, entries, observation, selected=None):
                 "revision": (topic.revision or None) if topic else None,
             }
         )
+    lanes = {
+        "you": projection.you,
+        "doing": projection.doing,
+        "queued": projection.queued,
+        "done": projection.done,
+        "owed": projection.owed,
+    }
     return {
-        "version": 1,
+        "version": 2,
         "thread_id": thread["thread_id"],
         "aim": entries.aim.text if entries.aim else None,
         "as_of": observation["as_of"],
-        "open": status_counts(entries),
+        "projection": {
+            "through": asdict(projection.through),
+            "journal_cursor": journal_cursor,
+            "counts": {name: lane.count for name, lane in lanes.items()},
+            "rows": {name: [asdict(row) for row in lane.rows] for name, lane in lanes.items()},
+        },
         "observation": observation,
         "rows": rows,
         "warnings": [{"source": source, "warning": warning} for source, warning in entries.record_warnings],
@@ -757,15 +802,17 @@ def render_decision_overview(thread, entries, columns, observation=None):
     header = status_header(entries, observation if observation is not None else observe(thread, bounded_native=True))
     console = Console(width=columns, highlight=False)
     table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
-    table.add_column("#", justify="right", width=len(str(len(entries))), no_wrap=True)
+    table.add_column(
+        "#", justify="right", width=len(str(max((entry.ordinal for entry in entries), default=0))), no_wrap=True
+    )
     table.add_column("UPDATED (LOCAL)", width=16, no_wrap=True, style="dim")
     for label, width in STATUS_COLUMNS:
         table.add_column(label, width=width, no_wrap=True)
     table.add_column("Topic / Decision", ratio=1, no_wrap=True, overflow="ellipsis")
-    for index, entry in enumerate(entries, 1):
+    for entry in entries:
         timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
         cells = [Text(label, style=style) for label, style in status_cells(entry)]
-        table.add_row(str(index), f"{timestamp:%Y-%m-%d %H:%M}", *cells, Text(index_summary(entry.title)))
+        table.add_row(str(entry.ordinal), f"{timestamp:%Y-%m-%d %H:%M}", *cells, Text(index_summary(entry.title)))
     with console.capture() as output:
         for index, line in enumerate((f"Status for {title}", aim, *header)):
             if line:
@@ -1122,8 +1169,8 @@ def print_decision_detail(thread, entries, selected):
 
 def match_decision_item(entries, item):
     if item.isdecimal():
-        index = int(item)
-        return entries[index - 1 : index] if index else []
+        ordinal = int(item)
+        return [entry for entry in entries if ordinal and entry.ordinal == ordinal]
     return [
         entry
         for entry in entries
@@ -1177,8 +1224,8 @@ def decision_snapshot(thread, entries):
         )
 
     rows = {}
-    row_width = len(str(len(entries)))
-    for row, entry in enumerate(entries, 1):
+    row_width = len(str(max((entry.ordinal for entry in entries), default=0)))
+    for entry in entries:
         timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
         address = entry.topic.key if entry.topic else entry.message_id
         cells = [
@@ -1186,7 +1233,7 @@ def decision_snapshot(thread, entries):
             for (label, style), (_, width) in zip(status_cells(entry), STATUS_COLUMNS, strict=False)
         ]
         rows[(address, "")] = Content.assemble(
-            (f"{row:>{row_width}}  {timestamp:%m-%d %H:%M}  ", "dim"),
+            (f"{entry.ordinal:>{row_width}}  {timestamp:%m-%d %H:%M}  ", "dim"),
             *cells,
             (index_summary(entry.title), "bold"),
         )
@@ -1231,7 +1278,9 @@ def browse_workstreams(thread=None, project=None, item=None):
             record = team.read_window_decisions(inbox_file, thread_id, root)
             if snapshot is None or record != previous:
                 clean_record, _ = health_question_records(record)
-                entries = decision_rows(team.decision_entries(clean_record))
+                appends, cursor = status_appends(record, Path(data_dir))
+                ordinals = team.capture_ordinals(appends) if cursor is not None else None
+                entries = decision_rows(team.decision_entries(clean_record, ordinals=ordinals))
                 snapshot = decision_snapshot(clean_record, entries)
                 previous = record
             next_display = (*snapshot, status_header(entries, observe(record, bounded_native=True)))
@@ -1340,8 +1389,22 @@ def main():
                 return
             data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True).strip())
             record = team.read_window_decisions(data_dir / "inbox" / "inbox.json", thread, project)
-            clean_record, _ = health_question_records(record)
-            entries = decision_rows(team.decision_entries(clean_record))
+            messages, cursor = status_appends(record, data_dir)
+            if args.json:
+                observation = observe(record, inspect_native=True)
+                through = AppendBoundary(len(messages), messages[-1]["id"] if messages else None)
+                cards = CardSnapshot(
+                    through, {post["id"]: post["questions"] for post in messages if "questions" in post}
+                )
+                owners = registered_by_session(
+                    native_owner(session["host"], session["session"]) for session in observation["sessions"]
+                )
+                projection = project_status(messages, cards, through.count, owners=OwnerSnapshot(through, owners))
+                entries = decision_rows(projection.entries)
+            else:
+                clean_record, _ = health_question_records(record)
+                ordinals = team.capture_ordinals(messages) if cursor is not None else None
+                entries = decision_rows(team.decision_entries(clean_record, ordinals=ordinals))
             selected = match_decision_item(entries, args.item) if args.item else None
             if args.item and not selected:
                 raise ValueError(
@@ -1350,7 +1413,7 @@ def main():
             if args.json:
                 print(
                     json.dumps(
-                        status_json(record, entries, observe(record, inspect_native=True), selected),
+                        status_json(record, projection, entries, observation, selected, journal_cursor=cursor),
                         ensure_ascii=False,
                         indent=2,
                     )
