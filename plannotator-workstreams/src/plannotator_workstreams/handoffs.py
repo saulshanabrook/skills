@@ -1,18 +1,19 @@
-"""Project explicit Inbox handoffs from accepted messages and child receipts."""
+"""Project explicit Inbox handoffs including historical named waits and transfers."""
 
-import json
 import re
 from dataclasses import dataclass, replace
-from pathlib import Path
 from uuid import UUID
 
 from . import team
-from .legacy_compat import LEGACY_NATIVE_HOSTS
+from .legacy_compat import HISTORICAL_HANDOFF_ACTIONS, LEGACY_NATIVE_HOSTS
 
 HANDOFF_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
-ACTIONS = ("accept", "deliver", "wait", "reopen", "transfer", "take")
+ACTIONS = ("accept", "deliver")
 MARKER_START = re.compile(rf"Handoff:[ \t]+({HANDOFF_ID.pattern})[ \t]+")
 MARKER = re.compile(rf"{MARKER_START.pattern}({'|'.join(ACTIONS)})(?:[ \t]+(\S.*))?")
+REPLAY_MARKER = re.compile(
+    rf"{MARKER_START.pattern}({'|'.join((*ACTIONS, *HISTORICAL_HANDOFF_ACTIONS))})(?:[ \t]+(\S.*))?"
+)
 HOST_ALIASES = {**LEGACY_NATIVE_HOSTS, **{host: host for host in team.HOSTS}}
 
 
@@ -20,15 +21,6 @@ HOST_ALIASES = {**LEGACY_NATIVE_HOSTS, **{host: host for host in team.HOSTS}}
 class Owner:
     host: str
     session: str
-
-
-@dataclass(frozen=True)
-class ChildReceipt:
-    handoff_id: str
-    child_id: str
-    owner: Owner
-    summary: str
-    completed: bool
 
 
 @dataclass(frozen=True)
@@ -54,57 +46,6 @@ def native_owner(host, session):
         return None
 
 
-def delegated_receipt(member, action, handoff_id, child_id, summary=None):
-    """Persist explicit dispatch and a replayable completion receipt."""
-    if not handoff_id or not HANDOFF_ID.fullmatch(handoff_id):
-        raise ValueError("Supply a valid handoff ID")
-    if child_id and child_id.startswith("/root/"):
-        raise ValueError(
-            "Use the native child UUID from the spawn event for --child. The /root/ path is its task name."
-        )
-    if not child_id or not HANDOFF_ID.fullmatch(child_id):
-        raise ValueError("Supply a valid native child ID")
-    if not (member / "registration.json").is_file():
-        raise ValueError("Register this session before tracking a delegated handoff")
-    summary = (summary or "").strip() if action == "dispatch" else ""
-    if action == "dispatch" and not summary:
-        raise ValueError("Supply the result you owe to the thread")
-    directory = member / "handoffs"
-    directory.mkdir(exist_ok=True)
-    dispatch = directory / f"{handoff_id}.json"
-    with team.lock(directory / "receipts.lock"):
-        if action == "dispatch":
-            record = {"child_id": child_id, "summary": summary}
-            if dispatch.exists() and json.loads(dispatch.read_text()) != record:
-                raise ValueError(f"Handoff {handoff_id!r} is already bound to a different dispatch")
-            team.save(dispatch, record)
-        else:
-            (directory / f"{handoff_id}.{child_id}.done").touch(exist_ok=True)
-
-
-def session_handoffs(thread, owner):
-    roster = team.roster_dir(thread)
-    member = roster / owner.host / owner.session
-    registration = json.loads((member / "registration.json").read_text())
-    receipts = []
-    for dispatch in roster.glob("*/*/handoffs/*.json"):
-        parent = native_owner(dispatch.parent.parent.parent.name, dispatch.parent.parent.name)
-        if parent is None or not HANDOFF_ID.fullmatch(dispatch.stem):
-            continue
-        record = json.loads(dispatch.read_text())
-        child_id = record["child_id"]
-        summary = record["summary"]
-        if not isinstance(child_id, str) or not HANDOFF_ID.fullmatch(child_id) or not isinstance(summary, str):
-            raise ValueError(f"Invalid delegated handoff receipt {dispatch}")
-        complete = dispatch.with_name(f"{dispatch.stem}.{child_id}.done").is_file()
-        receipts.append(ChildReceipt(dispatch.stem, child_id, parent, summary, complete))
-    messages = team.project_history(Path(registration["journal"]), thread)
-    if thread not in messages:
-        raise ValueError("Thread not found in the registered Inbox journal")
-    owners = (native_owner(path.parent.parent.name, path.parent.name) for path in roster.glob("*/*/registration.json"))
-    return project_handoffs((message for _, message in messages.values()), receipts, registered_by_session(owners))
-
-
 def registered_by_session(owners):
     matches = {}
     for owner in owners:
@@ -125,28 +66,19 @@ def message_owner(message, registered_sessions):
 
 def project_handoffs(
     messages,
-    receipts=(),
-    registered_sessions=None,
     *,
+    registered_sessions=None,
     rejected_acceptances: list[tuple[str, str, Owner | None]] | None = None,
 ):
-    """Replay one thread's deduplicated messages in first-append order.
-
-    The supplied receipts belong to the same thread. Retain completed receipts
-    after posting so that a later replay can verify the delivery.
-    """
+    """Replay one thread’s deduplicated messages in first-append order."""
     entries = {}
-    for receipt in receipts:
-        if receipt.completed:
-            entries.setdefault(receipt.handoff_id, Handoff(receipt.owner, receipt.summary))
-
     for message in messages:
         owner = message_owner(message, registered_sessions)
         if owner is None and (rejected_acceptances is None or (message.get("author") or {}).get("kind") != "agent"):
             continue
         _, _, _, _, body = team.record_headers(message.get("body") or "")
         first, _, content = body.partition("\n")
-        match = MARKER.fullmatch(first.rstrip())
+        match = REPLAY_MARKER.fullmatch(first.rstrip())
         if match is None:
             continue
         handoff_id, action, detail = match.groups()

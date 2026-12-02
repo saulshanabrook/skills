@@ -23,13 +23,14 @@ from uuid import UUID
 from . import workstream_model as model
 from .legacy_compat import (
     COMMIT_URL,
+    HISTORICAL_AGREEMENT_FIELDS,
+    HISTORICAL_LINK_MARKERS,
+    HISTORICAL_OUTCOME_MARKERS,
+    HISTORICAL_OUTCOMES,
     INLINE_DELIVERY,
-    LEGACY_AGREEMENT_FIELDS,
     LEGACY_ASK_HOSTS,
-    LEGACY_CHECK_MARKERS,
     LEGACY_CLOSURES,
     LEGACY_DELIVERY,
-    LEGACY_NATIVE_HOSTS,
     legacy_capture_fields,
 )
 from .routing_compliance import LEAVES, TABLE_PIN, parse_delegation
@@ -314,25 +315,30 @@ DELEGATION_DIAGNOSTICS = {
     "reason": "End the Delegation record with ; reason= followed by the routing reason.",
 }
 RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
+HISTORICAL_HEADER = re.compile(rf"({'|'.join(HISTORICAL_LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
 ROUND_OWNER = rf"(?:{'|'.join(HOSTS)})/[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}"
 ROUND_HEADER = re.compile(rf"(Piece round|Synthesis):[ \t]+({ROUND_OWNER}(?:,[ \t]*{ROUND_OWNER})*)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
 PARTIAL_SUMMARY = re.compile(rf"{model.PARTIAL}:[ \t]+\S", re.IGNORECASE)
-LEGACY_CLOSURE_LINE = re.compile(rf"(?:{'|'.join(LEGACY_CLOSURES)}):[ \t]+.+", re.IGNORECASE)
-LEGACY_CHECK_PREFIX = tuple(f"{marker.lower()}:" for marker in LEGACY_CHECK_MARKERS)
-LEGACY_FIELD_REPLACEMENTS = {field.casefold(): canonical for field, canonical in LEGACY_AGREEMENT_FIELDS.items()}
+LEGACY_CLOSURE_LINE = re.compile(rf"(?:{'|'.join(LEGACY_CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
+HISTORICAL_OUTCOME_PREFIX = tuple(f"{marker.lower()}:" for marker in HISTORICAL_OUTCOME_MARKERS)
+RETIRED_RECORD = re.compile(
+    rf"({'|'.join((*HISTORICAL_LINK_MARKERS, *HISTORICAL_OUTCOME_MARKERS, 'reopened', 'Withdrawn'))}):[ \t]+\S",
+    re.IGNORECASE,
+)
 CHECK_LINE = re.compile(
-    rf"(?:{'|'.join(model.CHECK_MARKERS)}):[ \t]+({'|'.join(model.CHECK_OUTCOMES)})(?:[ \t]+[—–-][ \t]+(\S.*))?",
+    rf"(?:{'|'.join(HISTORICAL_OUTCOME_MARKERS)}):[ \t]+({'|'.join(HISTORICAL_OUTCOMES)})"
+    r"(?:[ \t]+[—–-][ \t]+(\S.*))?",
     re.IGNORECASE,
 )
 WITHDRAW_LINE = re.compile(r"Withdrawn:[ \t]+(\S.*)", re.IGNORECASE)
 METADATA_LINE = re.compile(
-    rf"^(?:- )?(?:\*\*)?({'|'.join((*model.AGREEMENT_FIELDS, 'Ref', 'Reach'))}):"
+    rf"^(?:- )?(?:\*\*)?({'|'.join((*model.AGREEMENT_FIELDS, *HISTORICAL_AGREEMENT_FIELDS, 'Ref', 'Reach'))}):"
     r"(?:\*\*)?(?:[ \t]+(.*))?$",
     re.IGNORECASE,
 )
-CLOSE_LINE = re.compile(rf"(?:{'|'.join(model.CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
-REOPEN_LINE = re.compile(rf"{model.REOPEN}:[ \t]+(\S.*)", re.IGNORECASE)
+CLOSE_LINE = re.compile(r"closed:[ \t]+(.+)", re.IGNORECASE)
+REOPEN_LINE = re.compile(r"reopened:[ \t]+(\S.*)", re.IGNORECASE)
 AIM_LINE = re.compile(r"Aim:[ \t]+(\S.*)", re.IGNORECASE)
 CRITERION_BULLET = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
 HOST_LABEL = re.compile(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
@@ -361,10 +367,6 @@ class Topic:
 class Agreement:
     revision: str
     status: str
-    working_if: str = ""
-    review_after: str = ""
-    effect: str = ""
-    consent: str = ""
     no_delivery: bool = False
     withdrawal: str = ""
 
@@ -383,6 +385,8 @@ class Delivery:
 
 @dataclass(frozen=True)
 class OutcomeCheck:
+    """Historical measurement evidence kept addressable by its source."""
+
     source: dict
     outcome: str
     evidence: str
@@ -432,7 +436,6 @@ class DecisionEntries(list):
         self.record_warnings = tuple(record_warnings)
         self.aim = aim
         self.revisions: dict[str, DecisionEntry] = {}
-        self.direct_cycles: list[tuple[tuple, tuple]] = []
         self.after_close: dict[str, set[str]] = {}
         self.late_measurements: dict[str, str] = {}
 
@@ -444,16 +447,20 @@ def message_content(body, *, host_label=HOST_LABEL):
     return host_label.sub("", body.lstrip("\r\n"), count=1).lstrip("\r\n")
 
 
-def record_headers(body):
-    """Read a record's leading header block. Quoted and fenced examples stay prose."""
+def record_headers(body, *, historical=True, contiguous=False):
+    """Read leading headers, including retired markers when replaying saved records."""
     headers = {}
     outcome = closure = reopening = ""
     lines = body.splitlines()
     for i, line in enumerate(lines):
         line = HOST_LABEL.sub("", line, count=1)
-        if not line.strip() or ADDRESS_LINE.fullmatch(line):
+        if not line.strip():
+            if contiguous:
+                break
             continue
-        if match := RECORD_HEADER.fullmatch(line):
+        if ADDRESS_LINE.fullmatch(line):
+            continue
+        if match := RECORD_HEADER.fullmatch(line) or (historical and HISTORICAL_HEADER.fullmatch(line)):
             name, value = match.groups()
             refs = [part.strip().strip("`") for part in value.split(",")]
             # RECORD_HEADER matches link markers, each of which stores a list of references.
@@ -465,16 +472,18 @@ def record_headers(body):
             cast("list[str]", headers.setdefault(match[1].lower(), [])).append(match[2])
         elif match := DECISION_LINE.fullmatch(line.rstrip()):
             outcome = match[1]
-        elif match := CLOSE_LINE.fullmatch(line):
+        elif match := CLOSE_LINE.fullmatch(line) or (historical and LEGACY_CLOSURE_LINE.fullmatch(line)):
             closure = match[1]
-        elif match := REOPEN_LINE.fullmatch(line):
+        elif historical and (match := REOPEN_LINE.fullmatch(line)):
             reopening = match[1].strip()
         elif "aim" not in headers and (match := AIM_LINE.fullmatch(line.rstrip())):
             headers["aim"] = match[1].strip()
         else:
             lines[i] = line
-            return headers, outcome, closure, reopening, "\n".join(lines[i:]).rstrip()
-    return headers, outcome, closure, reopening, ""
+            break
+    else:
+        return headers, outcome, closure, reopening, ""
+    return headers, outcome, closure, reopening, "\n".join(lines[i:]).rstrip()
 
 
 def unfenced_lines(body, *, skip_cards=False):
@@ -516,29 +525,30 @@ def stamp_delegation_pins(body):
 def record_metadata(body):
     """Read top-level metadata, leaving quoted and fenced examples as prose."""
     fields = {}
-    criteria = None
+    blank_criterion = False
     for line in unfenced_lines(body):
         if line is None:
-            criteria = None
+            blank_criterion = False
         elif match := METADATA_LINE.fullmatch(line.rstrip()):
             name = match[1].lower()
             value = (match[2] or "").strip()
-            criteria = [value] if name == "working if" and name not in fields else None
+            blank_criterion = name == "working if" and name not in fields and not value
             fields.setdefault(name, value)
-        elif criteria is not None and CRITERION_BULLET.match(line):
-            criteria.append(line.rstrip())
-            fields["working if"] = "\n".join(criteria).lstrip("\n")
-        elif criteria == [""] and not line.strip():
+        elif blank_criterion and CRITERION_BULLET.match(line):
+            # A historical empty-field warning does not apply to a bulleted criterion.
+            fields["working if"] = line.strip()
+            blank_criterion = False
+        elif blank_criterion and not line.strip():
             continue
         elif match := LEGACY_DELIVERY.match(line):
-            criteria = None
+            blank_criterion = False
             fields.setdefault("legacy ref", f"commit {match[1]}")
             if "local commit" in match[0].lower():
                 fields.setdefault("legacy reach", "local")
             elif re.search(r"\b(?:on|remote) [\x60]*main\b", match[2], re.IGNORECASE):
                 fields.setdefault("legacy reach", "main")
         else:
-            criteria = None
+            blank_criterion = False
     return fields
 
 
@@ -598,16 +608,33 @@ def post_lint(body: str) -> list[str]:
     if any(line and ADDRESS_CANDIDATE.match(line) for line in content_lines):
         diagnostics.append("Put To on the first line, before the host label.")
 
-    headers, outcome, closure, reopening, details = record_headers(content)
-    if closure:
-        lines = content.rstrip().splitlines()
-        leading = lines[: len(lines) - len(details.splitlines())]
-        if any(LEGACY_CLOSURE_LINE.fullmatch(line) for line in leading):
+    leading, decision, _, _, leading_details = record_headers(content, historical=False, contiguous=True)
+    for line in leading_details.splitlines():
+        candidate = line.lstrip(" ")
+        if len(line) - len(candidate) > 3:
+            break
+        if retired := RETIRED_RECORD.match(candidate):
+            diagnostics.append(f"{retired[1]} is a historical marker. Record the context in prose.")
+        elif LEGACY_CLOSURE_LINE.fullmatch(candidate):
             diagnostics.append("Use closed instead of the legacy dropped marker.")
+        elif metadata := METADATA_LINE.fullmatch(candidate):
+            field = metadata[1].casefold()
+            if field == "review-after" and "aim" in leading:
+                diagnostics.append("Use Review date for an aim revision.")
+            elif field == "delivery" and decision:
+                diagnostics.append("Use Implementation instead of the legacy Delivery field.")
+            elif field == "implementation" or (field == "review date" and "aim" in leading):
+                continue
+            elif decision and field not in ("ref", "reach"):
+                diagnostics.append(f"{metadata[1]} is a historical decision field. Record the context in prose.")
+            else:
+                break
+        else:
+            break
+
+    headers, _, closure, _, details = record_headers(content, historical=False)
     if closure and not headers.get("resolves"):
-        diagnostics.append("Add a valid leading Resolves header to a closed or dropped record.")
-    if reopening and not (headers.get("topic") or headers.get("resolves")):
-        diagnostics.append("Add a valid leading Topic or Resolves header to a reopened record.")
+        diagnostics.append("Add a valid leading Resolves header to a closed record.")
     opening = capture_block = delivery_block = True
     saw_ask = misplaced_ask = False
     shipped = partial = ""
@@ -631,7 +658,6 @@ def post_lint(body: str) -> list[str]:
             diagnostics.append("Put Tn captures in the leading block before prose.")
         if not capture:
             capture_block = False
-
         handoff = HANDOFF_MARKER.fullmatch(candidate)
         if handoff:
             if index or candidate != line:
@@ -639,12 +665,8 @@ def post_lint(body: str) -> list[str]:
             _, action, detail = handoff.groups()
             if action == "accept" and not detail:
                 diagnostics.append("Name the promised result on the Handoff accept line.")
-            if action == "transfer" and detail and detail.partition("/")[0] in LEGACY_NATIVE_HOSTS:
-                diagnostics.append("Use claude or agy for the host in a Handoff transfer.")
         elif HANDOFF_MARKER_START.match(candidate):
             diagnostics.append(f"Use one of these Handoff verbs: {', '.join(HANDOFF_ACTIONS)}.")
-        if index == 0 and CHECK_LINE.fullmatch(line) and line.casefold().startswith(LEGACY_CHECK_PREFIX):
-            diagnostics.append("Use Measured instead of the legacy Checked marker.")
         if header := RECORD_HEADER.fullmatch(line):
             name = header[1].lower()
             if name in ("topic", "resolves", "implements"):
@@ -658,8 +680,9 @@ def post_lint(body: str) -> list[str]:
         metadata = METADATA_LINE.fullmatch(line)
         if metadata:
             field = metadata[1].casefold()
-            if (outcome or ("aim" in headers and field == "review-after")) and field in LEGACY_FIELD_REPLACEMENTS:
-                diagnostics.append(f"Use {LEGACY_FIELD_REPLACEMENTS[field]} instead of {metadata[1]}.")
+            current_field = field in ("ref", "reach", "implementation") or (field == "review date" and "aim" in headers)
+            if not current_field:
+                metadata = None
         if bounded and delivery_block and (shipped_marker or partial_marker) and INLINE_DELIVERY.search(line):
             diagnostics.append("Use separate Ref and Reach fields instead of inline delivery metadata.")
         if headers.get("implements") and LEGACY_DELIVERY.match(line):
@@ -684,7 +707,7 @@ def post_lint(body: str) -> list[str]:
             or shipped_marker
             or partial_marker
             or metadata
-            or ((opening or saw_ask) and not record_headers(line)[-1])
+            or ((opening or saw_ask) and not record_headers(line, historical=False)[-1])
         ):
             misplaced_ask |= saw_ask
         else:
@@ -808,7 +831,6 @@ def decision_entries(thread, *, ordinals=None):
     revision_sources = {}
     after_close: dict[str, set[str]] = {}
     late_measurements = {}
-    direct_cycles = []
     answer_replies = {}
     aim = None
     by_id = {message["id"]: message for message in thread["messages"]}
@@ -827,9 +849,9 @@ def decision_entries(thread, *, ordinals=None):
             return revision_done(topic.revision)
         return bool(topic.closure) or topic.key in shipped or topic.process not in model.TRACKED_CLASSES
 
-    def retain_direct_cycle(key):
-        if key in reports or key in checks:
-            direct_cycles.append((tuple(reports.pop(key, ())), tuple(checks.pop(key, ()))))
+    def clear_direct_deliveries(key):
+        reports.pop(key, None)
+        checks.pop(key, None)
         shipped.discard(key)
 
     for mid, message in by_id.items():
@@ -881,7 +903,7 @@ def decision_entries(thread, *, ordinals=None):
                     reclassified.add(topic.key)
                     was_tracked = topic.process in model.TRACKED_CLASSES
                     if process != "FIX":
-                        retain_direct_cycle(topic.key)
+                        clear_direct_deliveries(topic.key)
                     topic.title, topic.need, topic.process = title, need, process
                     topic.visible |= tracked
                     if tracked != was_tracked:
@@ -919,10 +941,6 @@ def decision_entries(thread, *, ordinals=None):
             agreement = Agreement(
                 mid,
                 agreement_status,
-                working_if=fields.get("working if", ""),
-                review_after=fields.get("review date", fields.get("review-after", "")),
-                effect=effect,
-                consent=consent,
                 no_delivery=fields.get("implementation", fields.get("delivery", "")).lower() == "none",
             )
             decision_details = f"Aim: {headers['aim']}\n{details}".rstrip() if "aim" in headers else details
@@ -943,7 +961,7 @@ def decision_entries(thread, *, ordinals=None):
                     state_changes.add(previous)
                 state_changes.add(key)
                 if outcome:
-                    retain_direct_cycle(key)
+                    clear_direct_deliveries(key)
                     topic.closure_source = ""
                     topic.revision, topic.closure = mid, ""
                     topic.revisions.append(mid)
@@ -981,7 +999,7 @@ def decision_entries(thread, *, ordinals=None):
             first, _, rest = details.partition("\n")
             check = CHECK_LINE.fullmatch(first.rstrip())
             withdrawal = WITHDRAW_LINE.fullmatch(first.rstrip())
-            if first.lower().startswith(tuple(f"{marker.lower()}:" for marker in model.CHECK_MARKERS)) and not check:
+            if first.lower().startswith(HISTORICAL_OUTCOME_PREFIX) and not check:
                 warnings.append((mid, "Unparsed outcome check"))
             if check and not outcome:
                 evidence = "\n\n".join(part for part in (check[2], rest.strip()) if part)
@@ -1279,14 +1297,6 @@ def decision_entries(thread, *, ordinals=None):
             entries.append(decisions[entry.message_id])
     result = DecisionEntries(entries, unparsed, unlinked, (*warnings, *unlinked_deliveries.items()), aim)
     result.revisions = decisions
-    result.direct_cycles = [
-        *direct_cycles,
-        *(
-            (tuple(reports.get(key, ())), tuple(checks.get(key, ())))
-            for key in topics
-            if key in reports or key in checks
-        ),
-    ]
     result.after_close = after_close
     result.late_measurements = late_measurements
     return result
@@ -1594,8 +1604,6 @@ def main():
             "stop",
             "status",
             "peer-log",
-            "handoff-dispatch",
-            "handoff-complete",
         ],
     )
     p.add_argument("thread", nargs="?")
@@ -1623,9 +1631,7 @@ def main():
     p.add_argument("--log")
     p.add_argument("--peer", choices=HOSTS)
     p.add_argument("--token")
-    p.add_argument("--handoff", help="Thread-scoped ID for a delegated handoff")
     p.add_argument("--child", metavar="ID", help="Native child ID (Codex or agy UUID, or Claude agent ID)")
-    p.add_argument("--summary", help="Result promised by the delegated handoff")
     p.add_argument("--await-join", action="store_true")
     p.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
     a, extra = p.parse_known_args()
@@ -1674,8 +1680,8 @@ def main():
         p.error("--reply-to, --body-file and --quiet apply to post (lint also accepts --body-file)")
     if a.compact and (a.action != "history" or a.json):
         p.error("--compact applies only to history without --json")
-    if a.child is not None and a.action not in ("usage", "handoff-dispatch", "handoff-complete"):
-        p.error("--child applies only to usage or a delegated handoff")
+    if a.child is not None and a.action != "usage":
+        p.error("--child applies only to usage")
     if a.action in ("usage", "audit"):
         from .question_archive import archived_questions
         from .workstream_audit import report, report_markdown, usage_coverage
@@ -1863,10 +1869,6 @@ def main():
             p.exit(1, f"{exc}\n")
         if code:
             p.exit(code)
-    elif a.action in ("handoff-dispatch", "handoff-complete"):
-        from .handoffs import delegated_receipt
-
-        delegated_receipt(member, a.action.removeprefix("handoff-"), a.handoff, a.child, a.summary)
     elif a.action == "join":
         project = a.project.resolve(strict=True)
         log = transcript(host, session, a.log)

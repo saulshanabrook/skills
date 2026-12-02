@@ -875,7 +875,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("Needs you 1", overview)
         self.assertIn("Recorded", overview)
         self.assertIn("Impl", overview)
-        self.assertIn("Measure", overview)
+        self.assertNotIn("Measure", overview)
         self.assertNotIn("The reasoning is available", overview)
         self.assertTrue(all(len(line) <= 80 for line in overview.splitlines()))
 
@@ -1380,7 +1380,7 @@ class WorkspaceTest(unittest.TestCase):
                             self.assertIn("working", lines[4])
                             self.assertTrue(all(cell_len(line) <= 80 for line in lines))
 
-    def test_status_orders_by_latest_activity_and_keeps_three_independent_columns(self):
+    def test_status_orders_by_historical_activity_and_keeps_two_independent_columns(self):
         records = (
             ("msg_rule", "decision: Keep stable keys\nLive: Used in production.\nImplementation: none"),
             ("msg_fix", "T1: Prevent stale reads — restore correct queries → FIX"),
@@ -1411,8 +1411,10 @@ class WorkspaceTest(unittest.TestCase):
         first_row = next(iter(snapshot.rows.values())).plain
         self.assertTrue(first_row.startswith("2  "))
         self.assertNotIn("\n", first_row)
-        self.assertEqual([value for value, _ in workspace.status_cells(entries[0])], ["—", "Done: branch", "Working"])
-        self.assertEqual([value for value, _ in workspace.status_cells(entries[2])], ["Live", "None", "—"])
+        self.assertEqual([value for value, _ in workspace.status_cells(entries[0])], ["—", "Done: branch"])
+        self.assertEqual([value for value, _ in workspace.status_cells(entries[2])], ["Live", "None"])
+        self.assertIn("## Historical measurements", snapshot.read_detail("msg_fix/T1")[4])
+        self.assertNotIn("Measure", snapshot.columns)
 
     def test_decision_detail_includes_cited_posts_and_the_request_branch(self):
         def post(mid, parent, author, body):
@@ -1534,11 +1536,10 @@ class WorkspaceTest(unittest.TestCase):
             [entry.topic.key for entry in workspace.match_decision_item(entries, "msg_joint")],
             ["msg_capture/T1", "msg_capture/T2"],
         )
-        self.assertEqual(detail(first)[1], "Decision Recorded · Impl Reported (no ref) · Measure —")
+        self.assertEqual(detail(first)[1], "Decision Recorded · Impl Reported (no ref)")
         self.assertIn("## Decision", detail(first)[4])
         self.assertIn("## Implementation", detail(first)[4])
-        self.assertIn("## Measure", detail(first)[4])
-        self.assertIn("No measurement of the outcome recorded.", detail(first)[4])
+        self.assertNotIn("## Historical measurements", detail(first)[4])
         self.assertIn("Shipped: The reader now shows short descriptions.", detail(first)[4])
         self.assertNotIn("Late release", detail(first)[4])
         self.assertIn("Decision Superseded", detail(second)[1])

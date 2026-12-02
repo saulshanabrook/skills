@@ -11,7 +11,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from plannotator_workstreams import team
-from plannotator_workstreams.workstream_health import flow_and_outcomes, health_snapshot, native_observations
+from plannotator_workstreams.workstream_health import flow_and_follow_through, health_snapshot, native_observations
 
 THREAD = "msg_health"
 NOW = datetime(2026, 11, 30, 16, tzinfo=UTC)
@@ -57,10 +57,9 @@ class HealthReplayTest(unittest.TestCase):
         self.assertEqual((revised["current_decision"], revised["revisions"]), ("msg_revised", 2))
         self.assertTrue(fix["direct_fix"])
         self.assertEqual(flow["counts"], {"Captured": 1, "Shipped": 2})
-        self.assertEqual(flow["clocks"]["capture_to_first_decision"], {"samples": 1, "median_seconds": 900})
-        self.assertEqual(flow["clocks"]["current_decision_to_delivery"], {"samples": 1, "median_seconds": 4800})
+        self.assertNotIn("clocks", flow)
 
-    def test_flow_preserves_first_dated_measurement_per_cycle_through_closeout(self):
+    def test_historical_measurements_keep_their_original_target_through_closeout(self):
         messages = [
             record("capture", "10:00", "T1: Policy — Need → CONSENT\nT2: Repair — Need → FIX"),
             record("first", "10:05", "Resolves: msg_capture/T1\ndecision: Try first design"),
@@ -83,10 +82,8 @@ class HealthReplayTest(unittest.TestCase):
         ]
         thread = {"messages": messages}
         entries = team.decision_entries(thread)
-        flow, follow_through = flow_and_outcomes(thread, entries, NOW)
-        self.assertEqual(flow["clocks"]["capture_to_first_decision"], {"samples": 1, "median_seconds": 300})
-        self.assertEqual(flow["clocks"]["current_decision_to_delivery"], {"samples": 2, "median_seconds": 750})
-        self.assertEqual(flow["clocks"]["delivery_to_measurement"], {"samples": 3, "median_seconds": 180})
+        flow, follow_through = flow_and_follow_through(thread, entries, NOW)
+        self.assertNotIn("clocks", flow)
         self.assertEqual(follow_through, [])
         self.assertEqual(
             entries.late_measurements,
@@ -97,11 +94,7 @@ class HealthReplayTest(unittest.TestCase):
             },
         )
 
-        thread = {"messages": messages[:3]}
-        flow, _ = flow_and_outcomes(thread, team.decision_entries(thread), NOW)
-        self.assertEqual(flow["clocks"]["current_decision_to_delivery"], {"samples": 0, "median_seconds": None})
-
-    def test_shipping_adjustment_needs_remeasurement_despite_review_of_old_head(self):
+    def test_historical_outcome_does_not_create_a_remeasurement_obligation(self):
         thread = {
             "thread_id": THREAD,
             "messages": [
@@ -118,16 +111,7 @@ class HealthReplayTest(unittest.TestCase):
             ],
         }
         snapshot = health_snapshot(thread, NOW)
-        self.assertIn(
-            {
-                "type": "remeasure",
-                "topic": "msg_capture/T1",
-                "source": "msg_checked",
-                "deliveries": ["msg_adjusted"],
-                "outcome": "adjust",
-            },
-            snapshot["follow_through"],
-        )
+        self.assertFalse(snapshot["follow_through"])
         self.assertNotIn("shipped_head_review", snapshot)
         thread["messages"].append(
             record("rechecked", "14:00", "Topic: msg_choice\nMeasured: working — Replies recovered")
@@ -580,7 +564,11 @@ class ActiveIdleTest(unittest.TestCase):
         self.messages[-1]["questions"][0]["state"] = "sent"
         self.messages.append(record("accept", "12:12", "Handoff: review accept Test it", author=self.codex))
         self.messages.append(record("wait", "12:13", "Handoff: review wait OS approval", author=self.codex))
-        self.assertEqual(self.snapshot()["activity"]["blockers"][0]["dependency"], "OS approval")
+        snapshot = self.snapshot()
+        self.assertEqual(
+            snapshot["activity"]["blockers"][0],
+            {"reason": "named handoff wait", "source": "msg_wait", "handoff": "review", "dependency": "OS approval"},
+        )
         self.assertEqual(self.snapshot()["coordination"], [])
 
     def test_documented_closeouts_exclude_examples_and_reopen_on_new_work(self):

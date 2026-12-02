@@ -4,9 +4,8 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from statistics import median
 from time import monotonic
 
 from . import team
@@ -47,118 +46,31 @@ def interval(start, end):
     return None
 
 
-def flow_and_outcomes(thread, entries, now):
+def flow_and_follow_through(thread, entries, now):
     dates = {message["id"]: stamp(message.get("created_at")) for message in thread["messages"]}
-    order = {mid: position for position, mid in enumerate(dates)}
-    clocks = {
-        key: [] for key in ("capture_to_first_decision", "current_decision_to_delivery", "delivery_to_measurement")
-    }
-    cycles = [(revision, entry.deliveries, entry.checks) for revision, entry in entries.revisions.items()] + [
-        (None, reports, checks) for reports, checks in entries.direct_cycles
-    ]
-    for revision, reports, checks in cycles:
-        decision = dates.get(revision)
-        delivery = next(
-            (
-                report
-                for report in reports
-                if report.attested
-                and not report.late
-                and (when := dates[report.source["id"]]) is not None
-                and (decision is None or when >= decision)
-            ),
-            None,
-        )
-        if delivery is None:
-            continue
-        delivery_id = delivery.source["id"]
-        milestone = dates[delivery_id]
-        measured_clock = next(
-            (
-                elapsed
-                for check in checks
-                if not check.late
-                and order[check.source["id"]] > order[delivery_id]
-                and (elapsed := interval(milestone, dates[check.source["id"]])) is not None
-            ),
-            None,
-        )
-        decision_clock = interval(decision, milestone)
-        if decision_clock is not None:
-            clocks["current_decision_to_delivery"].append(decision_clock)
-        if measured_clock is not None:
-            clocks["delivery_to_measurement"].append(measured_clock)
     topics = []
     follow_through = []
     for entry in entries:
-        if entry.question is not None:
+        if entry.question is not None or (topic := entry.topic) is None:
             continue
-        topic = entry.topic
-        key = topic.key if topic else entry.message_id
         revision = entry.agreement.revision if entry.agreement else None
-        capture = dates.get(entry.message_id) if topic else None
+        capture = dates.get(entry.message_id)
         is_open = entry.stage not in COMPLETED_STAGES
-        if topic:
-            topic_clock = next(
-                (elapsed for rev in topic.revisions if (elapsed := interval(capture, dates.get(rev))) is not None),
-                None,
-            )
-            if topic_clock is not None:
-                clocks["capture_to_first_decision"].append(topic_clock)
-            topics.append(
-                {
-                    "id": key,
-                    "state": entry.stage,
-                    "class": topic.process,
-                    "current_decision": revision,
-                    "revisions": len(topic.revisions),
-                    "open_age_seconds": interval(capture, now) if is_open else None,
-                    "direct_fix": topic.process == "FIX" and revision is None,
-                }
-            )
-
-        delivered = [report for report in entry.deliveries if report.attested and not report.late]
-        check = next((check for check in reversed(entry.checks) if not check.late), None)
-
-        if topic:
-            follow_through.extend(
-                {"type": "apply_answer", "source": question_reply_id(card.question), "topic": key}
-                for card in topic.pending_questions
-            )
-        if check and check.outcome in ("adjust", "reopen") and entry.stage not in ("Closed", "Superseded", "Withdrawn"):
-            delivery_after_check = [
-                report.source["id"] for report in delivered if order[report.source["id"]] > order[check.source["id"]]
-            ]
-            follow_through.append(
-                {
-                    "type": "remeasure" if delivery_after_check else "outcome_needs_follow_through",
-                    "topic": key,
-                    "source": check.source["id"],
-                    "deliveries": delivery_after_check,
-                    "outcome": check.outcome,
-                }
-            )
-        if entry.agreement and entry.stage not in ("Closed", "Superseded", "Withdrawn"):
-            term = entry.agreement.review_after
-            try:
-                due = date.fromisoformat(term) if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", term) else None
-            except ValueError:
-                due = None
-            if term and (
-                due is None
-                or (
-                    due <= now.date()
-                    and (not check or not dates.get(check.source["id"]) or dates[check.source["id"]].date() < due)
-                )
-            ):
-                follow_through.append(
-                    {
-                        "type": "review_due" if due else "review_term_manual",
-                        "topic": key,
-                        "source": revision,
-                        "term": term,
-                    }
-                )
+        topics.append(
+            {
+                "id": topic.key,
+                "state": entry.stage,
+                "class": topic.process,
+                "current_decision": revision,
+                "revisions": len(topic.revisions),
+                "open_age_seconds": interval(capture, now) if is_open else None,
+                "direct_fix": topic.process == "FIX" and revision is None,
+            }
+        )
+        follow_through.extend(
+            {"type": "apply_answer", "source": question_reply_id(card.question), "topic": topic.key}
+            for card in topic.pending_questions
+        )
     follow_through.extend(
         {"type": "unlinked_delivery", "source": message_id}
         for message_id, warning in entries.record_warnings
@@ -167,10 +79,6 @@ def flow_and_outcomes(thread, entries, now):
     flow = {
         "topics": topics,
         "counts": dict(Counter(topic["state"] for topic in topics)),
-        "clocks": {
-            key: {"samples": len(values), "median_seconds": median(values) if values else None}
-            for key, values in clocks.items()
-        },
     }
     return flow, follow_through
 
@@ -869,7 +777,7 @@ def health_snapshot(thread, now=None, *, sessions=None, entries=None):
     thread, unknown_questions = health_question_records(thread)
     if entries is None:
         entries = team.decision_entries(thread)
-    flow, governance = flow_and_outcomes(thread, entries, now)
+    flow, governance = flow_and_follow_through(thread, entries, now)
     if sessions is None:
         sessions = runtime_and_usage(thread, now)
     registered = {native_owner(row["host"], row["session"]): row for row in sessions}

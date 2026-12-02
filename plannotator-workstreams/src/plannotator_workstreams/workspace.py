@@ -578,7 +578,7 @@ def list_workstreams(project, *, include_resolved=False):
         print("  ".join(value.ljust(width) for value, width in zip(row, widths, strict=False)).rstrip())
 
 
-STATUS_COLUMNS = (("Decision", 10), ("Impl", 17), ("Measure", 7))
+STATUS_COLUMNS = (("Decision", 10), ("Impl", 17))
 
 
 def decision_index_status(entry):
@@ -617,11 +617,7 @@ def status_cells(entry):
             implementation = (f"Partial: {report.reach}" if report.reach else "Partial", "cyan")
         else:
             implementation = ("Reported", "cyan")
-    measure = ("—", "dim")
-    if check := next((check for check in reversed(entry.checks) if not check.late), None):
-        outcome = check.outcome
-        measure = (outcome.capitalize(), "green" if outcome == "working" else "yellow")
-    return (decision, model.STAGE_STYLES.get(decision, "dim")), implementation, measure
+    return (decision, model.STAGE_STYLES.get(decision, "dim")), implementation
 
 
 def index_summary(markdown):
@@ -807,7 +803,7 @@ def status_json(thread, projection, entries, observation, selected=None, *, jour
     for entry in entries:
         if selected is not None and entry not in selected:
             continue
-        (decision, _), (implementation, _), (measure, _) = status_cells(entry)
+        (decision, _), (implementation, _) = status_cells(entry)
         topic = entry.topic
         rows.append(
             {
@@ -818,7 +814,6 @@ def status_json(thread, projection, entries, observation, selected=None, *, jour
                 "stage": entry.stage,
                 "decision": decision,
                 "implementation": implementation,
-                "measure": measure,
                 "revision": (topic.revision or None) if topic else None,
             }
         )
@@ -1179,10 +1174,8 @@ def decision_detail_sections(thread, entries, selected, *, human):
                     description += f"\n\n**{label}**  {report.reference}"
                 sections.extend((description, reading_markdown(report.body, quoted=True)))
                 sources.append(("Implementation report", source["id"]))
-        if entry.agreement or entry.deliveries or entry.checks:
-            sections.append("## Previous measurements" if topic and topic.reopening else "## Measure")
-            if not entry.checks:
-                sections.append("No measurement of the outcome recorded.")
+        if entry.checks:
+            sections.append("## Historical measurements")
             for check in entry.checks:
                 author = check.source["author"].get("name") or "Agent"
                 label = f"**{check.outcome.capitalize()}** · {author}" + (" · late" if check.late else "")

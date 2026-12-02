@@ -12,7 +12,6 @@ dependencies = ["rich>=13.9", "textual>=8.2.8,<9"]
 [project.scripts]
 workstream = "plannotator_workstreams.workspace:cli"
 workstream-thread = "plannotator_workstreams.team:cli"
-workstream-stop-hook = "plannotator_workstreams.handoff_hook:main"
 
 [dependency-groups]
 dev = ["coverage==7.18.0", "pytest==9.2.0", "pytest-xdist==3.8.0", "ruff==0.17.6", "ty==1.0.0"]

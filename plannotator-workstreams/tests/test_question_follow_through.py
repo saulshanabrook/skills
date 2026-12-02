@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 from plannotator_workstreams import team
 from plannotator_workstreams.workspace import decision_detail_sections
-from plannotator_workstreams.workstream_health import flow_and_outcomes
+from plannotator_workstreams.workstream_health import flow_and_follow_through
 
 
 class QuestionFollowThroughTest(unittest.TestCase):
@@ -90,14 +90,14 @@ class QuestionFollowThroughTest(unittest.TestCase):
         entries = team.decision_entries(thread)
         self.assertEqual([card.question_key for card in entries[0].topic.pending_questions], ["q-limit"])
         now = datetime(2026, 12, 1, 18, 15, tzinfo=UTC)
-        _, findings = flow_and_outcomes(thread, entries, now)
+        _, findings = flow_and_follow_through(thread, entries, now)
         self.assertEqual(findings, [{"type": "apply_answer", "source": "msg_person", "topic": "msg_capture/T1"}])
 
         messages.append(post("msg_applied", 7, "Applies: msg_person\nT1: Verify the limit — Check compliance → FIX"))
         entries = team.decision_entries(thread)
         self.assertEqual(entries[0].stage, "Waiting")
         self.assertFalse(entries[0].topic.pending_questions)
-        self.assertFalse(flow_and_outcomes(thread, entries, now)[1])
+        self.assertFalse(flow_and_follow_through(thread, entries, now)[1])
 
     def test_closed_cards_keep_native_answer_sources_without_pending_advisories(self):
         capture = {

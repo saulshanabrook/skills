@@ -70,7 +70,7 @@ class WorkstreamModelTest(unittest.TestCase):
         records[2]["body"] = "decision: Establish an aim\nAim: Keep shared work visible."
         self.assertEqual(team.decision_entries({"messages": records}), entries)
 
-    def test_working_if_keeps_bulleted_criteria_and_warns_on_empty_field(self):
+    def test_historical_criteria_remain_prose_with_empty_field_warnings(self):
         bodies = (
             "decision: Keep the change\n\nWorking if:\n\n- Existing callers work.\n"
             "  - Nested callers work, too.\n2. The sample passes.\n"
@@ -83,12 +83,10 @@ class WorkstreamModelTest(unittest.TestCase):
             for i, body in enumerate(bodies)
         ]
         first, second, third = entries = team.decision_entries({"messages": messages})
-        self.assertEqual(
-            first.agreement.working_if, "- Existing callers work.\n  - Nested callers work, too.\n2. The sample passes."
-        )
-        self.assertEqual(first.agreement.review_after, "Next release")
-        self.assertEqual(second.agreement.working_if, "")
-        self.assertEqual(third.agreement.working_if, "Existing callers work.\n- The sample passes.")
+        self.assertIn("  - Nested callers work, too.", first.details)
+        self.assertIn("**Review date:** Next release", first.details)
+        self.assertIn("- Example only.", second.details)
+        self.assertIn("Working if: Existing callers work.", third.details)
         self.assertEqual(entries.record_warnings, (("msg_1", "Unparsed agreement field: working if"),))
 
     def test_agreement_delivery_and_check_keep_independent_evidence(self):
@@ -141,8 +139,8 @@ class WorkstreamModelTest(unittest.TestCase):
         entries = team.decision_entries({"messages": messages[:6]})
         topic, rule = entries
         self.assertEqual(topic.agreement.status, "Recorded")
-        self.assertEqual(topic.agreement.working_if, "Old results never leak.")
-        self.assertEqual(topic.agreement.review_after, "After three runs.")
+        self.assertIn("Old results never leak.", topic.details)
+        self.assertIn("After three runs.", topic.details)
         self.assertEqual(rule.agreement.status, "Live")
         self.assertTrue(rule.agreement.no_delivery)
         self.assertFalse(rule.deliveries)
@@ -159,7 +157,7 @@ class WorkstreamModelTest(unittest.TestCase):
         revised, rule, fixed = team.decision_entries({"messages": messages})
         self.assertEqual(revised.agreement.revision, "msg_new")
         self.assertEqual(revised.agreement.status, "Consented")
-        self.assertEqual(revised.agreement.review_after, "After the next release.")
+        self.assertIn("After the next release.", revised.details)
         self.assertEqual(revised.checks, ())
         self.assertEqual((revised.deliveries[0].reference, revised.deliveries[0].reach), ("", ""))
         self.assertEqual((revised.deliveries[1].reference, revised.deliveries[1].reach), ("c0ffee2", "branch"))

@@ -4,28 +4,21 @@ import argparse
 from dataclasses import dataclass
 from pathlib import Path
 
-from .legacy_compat import LEGACY_AGREEMENT_FIELDS, LEGACY_CHECK_MARKERS, LEGACY_CLOSURES
-
 AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
 TRACKED_CLASSES = frozenset(("EXPLORE", "CONSENT", "FIX"))
 OPERATIONAL_CARDS = frozenset(("action", "run", "secret"))
 QUEUE_WIP_CAP = 2
 DECISION = "decision"
-REOPEN = "reopened"
-CLOSURES = ("closed", *LEGACY_CLOSURES)
-CHECK_MARKERS = ("Measured", *LEGACY_CHECK_MARKERS)
 SHIPPED = "Shipped"
 PARTIAL = "Partial"
-CHECK_OUTCOMES = ("working", "adjust", "reopen")
 DELIVERY_REACHES = ("local", "branch", "main", "released")
-AGREEMENT_FIELDS = ("Working if", "Review date", "Live", "Consent", "Implementation", *LEGACY_AGREEMENT_FIELDS)
+AGREEMENT_FIELDS = ("Implementation", "Review date")
 LINK_MARKERS = {
     "Applies": (
         "msg_answer, msg_question/q-key",
         "Records follow-through on an exact native answer batch or answered card in a linked topic record.",
     ),
-    "Corrects capture": ("msg_bad", "Retires the warning for the valid replacement slot named in Topic:."),
     "Topic": ("msg_capture/T1", "Links work or a question to a topic. A restated capture reclassifies it."),
     "Resolves": ("msg_capture/T1, msg_capture/T2", "Links a decision or closing note to its topics."),
     "Implements": (
@@ -62,12 +55,7 @@ TRANSITIONS = {
         Transition(
             "withdrawn",
             "Withdrawn",
-            "An agent withdraws the exact revision",
-            (
-                ("Decided", "Withdrawn:"),
-                ("Implementation reported", "Withdrawn:"),
-                ("Shipped", "Withdrawn:"),
-            ),
+            "An archived record withdraws the exact revision",
         ),
         Transition(
             "attested",
@@ -92,7 +80,6 @@ TRANSITIONS = {
                 ("Captured", "decision: + Resolves:"),
                 ("Exploring", "decision: + Resolves:"),
                 ("Waiting", "decision: + Resolves:"),
-                ("Reopened", "decision: + Resolves:"),
             ),
         ),
     ),
@@ -100,12 +87,7 @@ TRANSITIONS = {
         Transition(
             "reopened",
             "Reopened",
-            "An agent reopened this topic after its current decision",
-            (
-                ("Decided", "reopened: + Topic: or Resolves:"),
-                ("Implementation reported", "reopened: + Topic: or Resolves:"),
-                ("Shipped", "reopened: + Topic: or Resolves:"),
-            ),
+            "An archived record reopens this topic after its current decision",
         ),
         Transition("revision_stage", None, "A current decision revision exists"),
         Transition(
@@ -116,7 +98,6 @@ TRANSITIONS = {
                 ("Captured", "closed: + Resolves:"),
                 ("Decided", "closed: + Resolves:"),
                 ("Shipped", "closed: + Resolves:"),
-                ("Reopened", "closed: + Resolves:"),
             ),
         ),
         Transition(
@@ -211,7 +192,7 @@ STORAGE_DIAGRAM = (
     end
     subgraph projection["2 · Derived by Workstreams"]
         topics["Topics → current decision and prior revisions<br/>"""
-    """Implementation and measurements → decision or direct fix"]
+    """Implementation → decision or direct fix"]
         routing["Recipient routing<br/>To: and native replies or tags"]
     end
     subgraph local["3 · Stored locally by Workstreams"]
@@ -285,10 +266,8 @@ def render_reference():
         render_process_diagram(),
         "```",
         "",
-        "Arrows show common authoring paths. Any topic with a current decision can reopen, including",
-        "before delivery. Closing a topic",
-        "clears its current decision. A replaced decision revision is marked `Superseded`, while",
-        "the topic row shows the replacement's stage.",
+        "Arrows show common authoring paths. Closing a topic clears its current decision.",
+        "A replaced decision revision is marked `Superseded`, while the topic row shows the replacement's stage.",
         "",
         "**Where the data lives**",
         "",
@@ -331,23 +310,13 @@ def render_reference():
             f"| `{DECISION}: Outcome` | Records a decision revision. |",
             *(f"| `{name}: {example}` | {effect} |" for name, (example, effect) in LINK_MARKERS.items()),
             "| `Topic: T1` | Links a question to a slot captured in the same message. |",
-            f"| `{REOPEN}: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. "
-            "The previous decision and delivery reports remain readable until a new decision or closure. |",
             "| `closed: Reason` | Closes topics named in `Resolves:`. |",
             f"| `{SHIPPED}: Summary` | Attests completion for all targets named in the report's "
             "`Implements:` header. |",
-            "| `Working if: Criterion` / `Review date: Date or condition` | "
-            "Records an outcome criterion or review term on a decision. |",
-            "| `Consent: Evidence` / `Live: Evidence` | Records evidence of consent or that a decision is in effect. |",
             "| `Implementation: none` | Records that no deliverable is expected. |",
-            "| `Topic: msg_decision` + `Withdrawn: Reason` | "
-            "Withdraws that exact decision revision and retains its implementation and measurements. |",
             "| `Ref: Reference` / `Reach: local` | "
             "Names a delivery reference and its reported destination independently. "
             "Allowed reach: " + ", ".join(DELIVERY_REACHES) + ". |",
-            "| `Topic: msg_decision` + `Measured: working — Evidence` | "
-            "Records a measurement of the outcome on that revision "
-            "or a direct FIX topic. Outcomes: " + ", ".join(CHECK_OUTCOMES) + ". |",
             "| `Partial: Summary` | Records a delivered slice of the linked work with optional `Ref:` and `Reach:`. "
             "Only a `Shipped:` attestation completes its target. |",
             "| `Aim: Statement` | Records the current aim in the owning thread after the team has established it. "
@@ -356,18 +325,10 @@ def render_reference():
             "Start with `Partial:` when work remains. Use `Shipped:` only when the whole target is done.",
             "A report with both markers is flagged and does not complete the target.",
             "Delivery references and reach are reported by the author. The projection does not resolve them.",
-            "Each measurement names one target. A missing or ambiguous target is flagged.",
-            "A measurement asking to reopen leaves the existing decision in place until a reopening is recorded.",
             "Linked discussion stays visible after completion. Ordinary posts on shipped, no-delivery, or closed",
-            "work leave its activity timestamp and stage alone. A measurement after delivery can still qualify.",
-            "Measurements after explicit closure, supersession, or withdrawal remain visible as late evidence.",
-            "Late measurements and deliveries stay with their exact targets and leave the flow clocks unchanged.",
-            "Flow clocks use the first qualifying dated events in append order.",
-            "The `current_decision_to_delivery` field includes past revisions with dated decisions and deliveries.",
-            "Older `dropped:`, `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers",
-            "and inline delivery fields remain readable. Post lint advises on the current spelling.",
-            "Some historical reports name a commit in prose. A published commit or local commit",
-            "can be shown as reported evidence when the report names it explicitly.",
+            "work leave its activity timestamp and stage alone. Late deliveries stay with their exact targets.",
+            "Saved journals retain historical lifecycle evidence, including named delivery references and",
+            "measurements linked to their original decision or fix.",
             "",
             "Operational cards and questions without a tracked topic stay in Inbox. A question with",
             "no explicit link can attach to the sole tracked topic captured in its own message.",

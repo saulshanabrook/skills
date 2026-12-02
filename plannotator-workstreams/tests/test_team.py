@@ -41,15 +41,10 @@ class PostLintTest(unittest.TestCase):
             "Delegation: leaf=Deep model=gpt-6.2-sol; reason=Check the examples.",
             "Delegation: leaf=Bounded tier=inherit; reason=Check the examples.",
             "Delegation skipped: Matching independent evidence already covers the candidate.",
-            "Resolves: msg_capture/T1\nreopened: Reconsider the previous decision.",
-            "Topic: msg_capture/T1\nreopened: Reconsider the previous decision.",
             "closed: No work remains.\nResolves: msg_capture/T1",
+            "Aim: Keep shared work visible.\nSupersedes: msg_previous\nReview date: Tomorrow",
             "Implements: msg_decision\nHandoff: audit accept A result",
             "Handoff: audit accept A result\n\nPartial: Only mentioned as part of the assignment.",
-            "Handoff: audit wait Build results",
-            "Handoff: audit reopen",
-            "Handoff: audit transfer claude/00000000-0000-0000-0000-000000000001",
-            "Handoff: audit take",
             "Handoff: audit deliver\nThe result. These old records are examples:\n"
             "> dropped: Historical.\n```md\nChecked: working — Verified.\nHandoff: audit accept\n```",
             "Examples:\n> Handoff: audit complete\n    Handoff: audit complete\n"
@@ -85,10 +80,22 @@ class PostLintTest(unittest.TestCase):
             ("Handoff: result accept The result\nImplements: msg_decision", "Put Implements"),
             ("Topic: msg_root/T1\nHandoff: result accept\nA summary on the next line.", "Name the promised result"),
             ("Resolves: msg_root/T1\ndropped: Historical spelling.", "Use closed"),
-            ("Topic: msg_root/T1\nChecked: working — Verified.", "Use Measured"),
-            ("decision: Choice\nReview-after: Tomorrow", "Use Review date"),
+            ("Topic: msg_root/T1\nChecked: working — Verified.", "Checked is a historical marker."),
+            ("Topic: msg_root/T1\nMeasured: working — Verified.", "Measured is a historical marker."),
+            ("Topic: msg_root/T1\nWithdrawn: Retire it.", "Withdrawn is a historical marker."),
+            ("Topic: msg_root/T1\nCorrects capture: msg_bad", "Corrects capture is a historical marker."),
+            ("decision: Choice\nReview-after: Tomorrow", "Review-after is a historical decision field."),
+            ("decision: Choice\nReview date: Tomorrow", "Review date is a historical decision field."),
+            ("decision: Choice\nWorking if: It works.", "Working if is a historical decision field."),
+            ("decision: Choice\nLive: Applied.", "Live is a historical decision field."),
+            ("decision: Choice\nConsent: Hosts agreed.", "Consent is a historical decision field."),
+            ("decision: Choice\nIn effect: Applied.", "In effect is a historical decision field."),
+            ("decision: Choice\nDelivery: none", "Use Implementation"),
             ("Aim: Choose\nReview-after: Tomorrow", "Use Review date"),
-            ("Handoff: result transfer claude-code/sid", "Use claude or agy"),
+            ("Handoff: result wait Test results", "Use one of these Handoff verbs: accept, deliver."),
+            ("Handoff: result reopen", "Use one of these Handoff verbs: accept, deliver."),
+            ("Handoff: result transfer claude-code/sid", "Use one of these Handoff verbs: accept, deliver."),
+            ("Handoff: result take", "Use one of these Handoff verbs: accept, deliver."),
             ("Asks: antigravity (Reply), claude (Review)", "Use agy instead of antigravity"),
             ("Implements: msg_root\nShipped: Complete (ref: c0ffee1, reach: branch)", "Use separate Ref"),
             ("Implements: msg_root\nShipped: Local commit c0ffee1.", "Use Shipped with explicit"),
@@ -104,10 +111,10 @@ class PostLintTest(unittest.TestCase):
             ("Implements: msg_root\nPartial: Ready (reach: nowhere)", "Reach must be"),
             ("Implements: msg_root\nShipped: Ready\nPartial: Draft\nRef: pin\nReach: main", "Use only one"),
             ("Topic: msg_capture/T1\nclosed: Finish the topic.", "Add a valid leading Resolves"),
-            ("dropped: Defer the topic.", "Add a valid leading Resolves"),
+            ("dropped: Defer the topic.", "Use closed"),
             ("Resolves: nowhere\nclosed: Finish the topic.", "Add a valid leading Resolves"),
-            ("reopened: Reconsider the decision.", "Add a valid leading Topic or Resolves"),
-            ("Topic: nowhere\nreopened: Reconsider the decision.", "Add a valid leading Topic or Resolves"),
+            ("reopened: Reconsider the decision.", "reopened is a historical marker."),
+            ("Topic: msg_root/T1\nreopened: Reconsider the decision.", "reopened is a historical marker."),
             ("Partial: Ready", "Add a valid leading Implements"),
             ("Ref: pin\nReach: local\nPartial: Ready", "Add a valid leading Implements"),
             ("Partial: Ready\nImplements: msg_root", "Put Implements"),
@@ -117,6 +124,31 @@ class PostLintTest(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 self.assertTrue(any(line.startswith(warning) for line in team.post_lint(body)))
+
+    def test_retired_marker_lint_stops_at_the_first_body_boundary(self):
+        retired = "Checked: pytest passed.\ndropped: Old wording."
+        self.assertEqual(
+            team.post_lint(f"Topic: msg_capture/T1\n{retired}"),
+            [
+                "Checked is a historical marker. Record the context in prose.",
+                "Use closed instead of the legacy dropped marker.",
+            ],
+        )
+        for body in (
+            f"Review complete.\n\n{retired}",
+            "Cleanup notes.\ndropped: 3 unused helpers.",
+            f"Topic: msg_capture/T1\n\n{retired}",
+            f"Topic: msg_capture/T1\n```md\n{retired}\n```\n{retired}",
+            f"T1: Review — Check coverage → FIX\n{retired}",
+            "Implements: msg_capture/T1\nPartial: Work in progress.\n\nMeasured: 1154 passed.",
+            "decision: Choice\n\nLive: The current examples cover this.",
+            "decision: Choice\nDetails follow.\nConsent: Discussed in prose.",
+            "Topic: msg_capture/T1\n    Checked: pytest passed.",
+            "Checked:pytest passed.",
+            "Measured:",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(team.post_lint(body), [])
 
     def test_round_fields_open_only_when_structured_and_leading(self):
         summary = "Synthesis: The two proposals agree on the outcome.\nMore context."
@@ -1124,22 +1156,13 @@ class SharedThreadTest(unittest.TestCase):
                 self.cli("post", *flags, "--reply-to", self.thread)
             send.assert_not_called()
 
-    def test_handoff_with_task_path_points_to_the_native_uuid(self):
+    def test_removed_handoff_commands_are_rejected(self):
         for action in ("handoff-dispatch", "handoff-complete"):
-            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "child UUID from the spawn event"):
-                self.cli(
-                    action,
-                    "--host",
-                    "codex",
-                    "--session",
-                    self.ids["codex"],
-                    "--handoff",
-                    "audit",
-                    "--summary",
-                    "Verify audit",
-                    "--child",
-                    "/root/audit_child",
-                )
+            with self.subTest(action=action), contextlib.redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as raised:
+                    self.cli(action)
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("invalid choice", error.getvalue())
 
     def test_post_lint_is_advisory_and_does_not_echo_source_text(self):
         session = self.ids["agy"]

@@ -33,7 +33,7 @@ Keep one authoritative `Aim:` in the project's owning Inbox thread, inherited by
 
 Use mediated parent obligations for subcircles. Same-project child-thread isolation is deferred until Plannotator routes native recipients by thread membership.
 
-A reasoned objection identifies a consequence for the shared aim. Collect objections first. Resolve each by changing the proposal, shortening its review term or measuring the concern with a `Working if:` criterion and an abandon threshold. Record the resolution in `Objections:`. Seek consent on the resulting proposal. Preferences may inform the design without blocking it.
+A reasoned objection identifies a consequence for the shared aim. Collect objections first. Resolve each by changing the proposal, shortening its review term or measuring the concern with an outcome criterion and an abandon threshold. Record the resolution in `Objections:`. Seek consent on the resulting proposal. Preferences may inform the design without blocking it.
 
 ## 3. High-signal thread hygiene
 
@@ -55,7 +55,7 @@ Use `EXPLORE` only when the capture line names two viable outcomes the user woul
 
 Before opening a round, check its topic for a visible Driver. If none is visible, the capturing host posts the Driver, names itself acting intake owner and starts the round. If another host opens the round, it offers synthesis to an active agy and continues without waiting. Once agy accepts in the thread, it owns synthesis. Otherwise the named acting owner completes it. Join the owner identified by the Driver or its accepted handoff. If openings cross, keep the earliest Driver in Inbox order, link the duplicate to that topic and have its author contribute there. Close any duplicate capture without starting another round. [SoFA facilitation guide](https://www.sociocracyforall.org/facilitation/) · [Kunz and Rittel on IBIS](https://escholarship.org/uc/item/5cj786v8)
 
-Anyone may reclassify a topic (`Topic: msg_<capture>/Tn` plus a restated `Tn: Title — Need → CLASS` line; latest class wins, and the person's word settles it). Working posts and every design, policy, or work-shaping `:::question` attach to a topic (`Topic: msg_<capture>/Tn`, a same-message single tracked `Tn:` capture, or a same-message local `Topic: Tn` slot ref; for mixed-topic question posts, put `Topic:` first in each applicable card's context). Linked questions roll up into their topic row (`Waiting` while open/picked) and render under **Your input** in the topic reader; operational `:::action` cards and unlinked one-off `:::question` cards stay in Plannotator Inbox and do not appear as rows in `workstream status`. Give each distinct deliverable its own short `Tn:` capture, including a separate benchmark round. Keep routine updates on the same topic. To reconsider a decision, post `Topic:` and `reopened:` on its original topic. If a replacement is adopted, link that later decision with `Resolves:` and `Supersedes:`. Mention queued topics in prose without advancing their rows. Independent `FIX`/`ANSWER` items run in parallel; serialize `EXPLORE` rounds that share a decision, write set, or reviewer. Offer eligible captured work explicitly with `Offers:`. Put agreed multi-step work on `steps` (compacting old `done` rows before 12). When an active `EXPLORE` closes or moves to `waiting` on the person, the acting intake owner can pull the next available offer. (`review-after:` 3 multi-item posts.)
+Anyone may reclassify a topic (`Topic: msg_<capture>/Tn` plus a restated `Tn: Title — Need → CLASS` line; latest class wins, and the person's word settles it). Working posts and every design, policy, or work-shaping `:::question` attach to a topic (`Topic: msg_<capture>/Tn`, a same-message single tracked `Tn:` capture, or a same-message local `Topic: Tn` slot ref; for mixed-topic question posts, put `Topic:` first in each applicable card's context). Linked questions roll up into their topic row (`Waiting` while open/picked) and render under **Your input** in the topic reader; operational `:::action` cards and unlinked one-off `:::question` cards stay in Plannotator Inbox and do not appear as rows in `workstream status`. Give each distinct deliverable its own short `Tn:` capture, including a separate benchmark round. Keep routine updates on the same topic. For a new round on a decided topic, open a fresh capture and cite the earlier decision. If the round adopts a replacement, link the new topic with `Resolves:` and the earlier decision with `Supersedes:`. Mention queued topics in prose without advancing their rows. Independent `FIX`/`ANSWER` items run in parallel; serialize `EXPLORE` rounds that share a decision, write set, or reviewer. Offer eligible captured work explicitly with `Offers:`. Put agreed multi-step work on `steps` (compacting old `done` rows before 12). When an active `EXPLORE` closes or moves to `waiting` on the person, the acting intake owner can pull the next available offer. Review this practice after three multi-item posts.
 
 **One time-boxed round**
 
@@ -75,15 +75,15 @@ Keep the Inbox thread as the **single store**—do not maintain a separate decis
 
 - **In-domain choices and one-off logistical questions:** write nothing extra—they stay in Plannotator Inbox and out of `workstream status`. Any `:::question` that shapes design, policy, or tracked work attaches to a topic (`Topic: msg_<capture>/Tn`, same-message single tracked `Tn:` capture, or same-message local `Topic: Tn`), and once answered the receiving agent closes the loop with `Resolves: msg_<capture>/Tn` + `decision: <outcome>` (or `Implements:` + `Shipped:` for a direct `FIX`).
 - **Durable consent decisions.** For a cross-domain choice, policy, intake close, or reversal, an agent starts the closing post after any line-1 `To:` with `decision: <one-line outcome>` (or `closed:` when declining or deferring a topic without a decision). Use bare lifecycle markers. The `decision:` marker may also be backticked. Agents record lifecycle markers. The person steers in prose or answers native questions. Keep `ready:` handoffs in separate posts. Add a brief rationale, and list cited message IDs in a `Sources: msg_…, …` footer (instead of inline in prose) so linked discussion stays reliable without cluttering readability. When closing one or more captured topics, include `Resolves: msg_<capture>/T1[, …]` (record headers are accepted in any leading order after line-1 `To:`). When replacing an earlier recorded decision, put `Supersedes: msg_…` immediately below the outcome on its own line.
-- **Proposal-formed decisions (intake close):** include compact labels in that closing post so both the person arriving cold and later reviewing agents can see what changed and how the team got there (see [glossary.md](glossary.md) for primary-source definitions): `What changes:` (2–4 concrete bullets first), `Need:`, `Dimensions:`, `Pieces:` (one consolidated line per member), `Why:`, `Consent: <evidence>`, `Live: <evidence>` / `Implementation: none` (for pure rules with no deliverable), `Working if:` (outcome criterion and any abandon threshold, per MVOS §3.4.1 / §3.5.3), `Objections:` (any objections raised and how each was integrated—*modify, shorten term, or measure*—per MVOS §3.2.5 / §3.5.3; legacy `Objections kept:` lines remain readable), `Review date:`, and `Sources: msg_…, …`. To withdraw a specific decision revision while keeping its implementation and measurement history readable, post `Topic: msg_<decision>` + `Withdrawn: <reason>`.
+- **Proposal-formed decisions (intake close):** include compact labels in that closing post so both the person arriving cold and later reviewing agents can see what changed and how the team got there (see [glossary.md](glossary.md) for primary-source definitions): `What changes:` (2–4 concrete bullets first), `Need:`, `Dimensions:`, `Pieces:` (one consolidated line per member), `Why:`, `Objections:` (any objections raised and how each was integrated), and `Sources: msg_…, …`. Include consent evidence, any outcome criterion, abandon threshold and review term in prose. Use `Implementation: none` for a rule with no deliverable.
 - **Pending follow-through in status:** Link work-shaping cards to a topic. Once the person answers, record how you applied the answer in a later post linked to that topic. Use a leading `Applies: msg_<answer>` for the full native reply or `Applies: msg_<question>/q-<key>` for a single card. A post can apply several references. If the answer confirms the status quo, record that result. Use `Sources:` for background. `workstream status THREAD --view owed` lists the outstanding cards by topic and native reply, with the card author when verified.
 - **Questions settled in prose.** When the person settles questions in native prose, the steward quotes the decisive words, links that exact person message with `Applies:` and identifies each settled card by message ID and key. Carry the decision forward without asking again. For the sender’s own open questions, first read the reply in that sender’s session with `read_thread`. Then send `answered_in_reply: [{"question":"<message ID>/<key>","quote":"<exact words>","reply":"<person message ID>"}]` with a stable retry key. If the MCP schema omits this field, use `plannotator inbox call --session "$SESSION" send_message -` with the payload on stdin and use the same session for the preceding read. Supply the session in the CLI option only. Use `send_message.supersedes` with an individual card ID only to withdraw a sender-owned open or picked question that became moot. Preserve unrelated cards and report the native states actually returned. If another host owns the cards, send it the IDs. Board `card` operates on separate work items.
 - **MCP & isolated-run pitfalls:** `steps` requires `thread_id` and `steps: [{"step": "...", "status": "todo|doing|done|waiting|dropped", "note": "..."}]` (`step`/`note` each `<= 80` chars, single-line, max 12; never `title`/`label`/`detail`). `send_message` requires `body` (never `message`/`to`), `reply_to` (not `thread_id`), and `attachments: ["/abs/path"]` strings. `read_thread` takes `thread_id` (not `id`). Pass the project directory path accepted by the host MCP shim. In isolated `PLANNOTATOR_DATA_DIR` runs, Codex's global stdio MCP writes to default `~/.plannotator/inbox`; use `workstream-thread` or `plannotator inbox call` so `PLANNOTATOR_DATA_DIR` applies.
-- **Delivery and measurement.** Address `Implements:` to the decision revision, or to `msg_<capture>/Tn` for a direct fix with no decision. `Partial:` and `Shipped:` are attestations. Use just one and report a checkable reference and the actual destination. Late reports on superseded revisions stay with that revision. `Measured: reopen` records an observation; open a new round with `reopened:` or record a superseding decision. Follow the [closing sequence](#stream-reviews) to apply these records.
+- **Delivery.** Address `Implements:` to the decision revision, or to `msg_<capture>/Tn` for a direct fix with no decision. `Partial:` and `Shipped:` are attestations. Use just one and report a checkable reference and the actual destination. Late reports on superseded revisions stay with that revision. Follow the [closing sequence](#stream-reviews) to apply these records.
 - **Marker order.** Start with `To:` when needed, then the leading lifecycle headers and any `decision:`. Put `Tn:` capture lines before prose. For a handoff, put `Handoff:` at the start of the body. Put `Asks:` after the leading structured fields and keep any required delivery or handoff marker in its own opening position. Post `Shipped:` and `Handoff: … deliver` separately and cross-reference the result.
 - **Missing records.** Backfill missed decision markers at stream review. When correcting an unlinked delivery, post a linked report with its ref and name the original report under `Sources:` to clear its warning. The publisher can ask for the approval message ID when a gated `ready:` post omits it.
 - **Reading status and decisions.** `workstream status 'Exact thread name' [ROW_OR_MSG_ID]` opens the live status board or topic reader. `workstream-thread decisions "$THREAD_ID"` prints the full Markdown report. Use [the README](../../../README.md#how-to-guides) for navigation and piped output. The lifecycle projection below defines the evidence behind its states.
-- **Coordination records.** `Delegation:` and `Delegation skipped:` record child dispatch and exceptions in prose. `Review:` and `Review skipped:` record the transition checkpoint in prose. None of these four labels changes lifecycle state. `Handoff:` is parsed separately by the [accepted-handoff tracker](#turn-end-checks-for-accepted-handoffs). Use the generated grammar below for topic, decision, delivery and measurement state.
+- **Coordination records.** `Delegation:` and `Delegation skipped:` record child dispatch and exceptions in prose. `Review:` and `Review skipped:` record the transition checkpoint in prose. None of these four labels changes lifecycle state. `Handoff:` is parsed separately by the [accepted-handoff tracker](#accepted-handoffs). Use the generated grammar below for topic, decision and delivery state.
 
 <!-- workstream-model:begin -->
 
@@ -97,11 +97,9 @@ flowchart TD
     superseded["Superseded"]
     implementation_reported["Implementation reported"]
     shipped["Shipped"]
-    withdrawn["Withdrawn"]
     captured["Captured"]
     exploring["Exploring"]
     waiting["Waiting"]
-    reopened["Reopened"]
     closed["Closed"]
     answer_or_note["Answer or note"]
     capture_and_triage["Capture and triage"]
@@ -109,23 +107,15 @@ flowchart TD
     decided -->|"Supersedes: + decision:"| superseded
     implementation_reported -->|"Supersedes: + decision:"| superseded
     shipped -->|"Supersedes: + decision:"| superseded
-    decided -->|"Withdrawn:"| withdrawn
-    implementation_reported -->|"Withdrawn:"| withdrawn
-    shipped -->|"Withdrawn:"| withdrawn
     decided -->|"Implements: + Shipped:"| shipped
     implementation_reported -->|"Later attested report"| shipped
     decided -->|"Implements:"| implementation_reported
     captured -->|"decision: + Resolves:"| decided
     exploring -->|"decision: + Resolves:"| decided
     waiting -->|"decision: + Resolves:"| decided
-    reopened -->|"decision: + Resolves:"| decided
-    decided -->|"reopened: + Topic: or Resolves:"| reopened
-    implementation_reported -->|"reopened: + Topic: or Resolves:"| reopened
-    shipped -->|"reopened: + Topic: or Resolves:"| reopened
     captured -->|"closed: + Resolves:"| closed
     decided -->|"closed: + Resolves:"| closed
     shipped -->|"closed: + Resolves:"| closed
-    reopened -->|"closed: + Resolves:"| closed
     captured -->|"Direct FIX: Implements: + Shipped:"| shipped
     captured -->|"Direct FIX: Implements:"| implementation_reported
     exploring -->|"Open or picked question"| waiting
@@ -138,10 +128,8 @@ flowchart TD
     classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a
 ```
 
-Arrows show common authoring paths. Any topic with a current decision can reopen, including
-before delivery. Closing a topic
-clears its current decision. A replaced decision revision is marked `Superseded`, while
-the topic row shows the replacement's stage.
+Arrows show common authoring paths. Closing a topic clears its current decision.
+A replaced decision revision is marked `Superseded`, while the topic row shows the replacement's stage.
 
 **Where the data lives**
 
@@ -151,7 +139,7 @@ flowchart TD
         inbox["Thread and ordered messages<br/>Native questions, answers and steps"]
     end
     subgraph projection["2 · Derived by Workstreams"]
-        topics["Topics → current decision and prior revisions<br/>Implementation and measurements → decision or direct fix"]
+        topics["Topics → current decision and prior revisions<br/>Implementation → decision or direct fix"]
         routing["Recipient routing<br/>To: and native replies or tags"]
     end
     subgraph local["3 · Stored locally by Workstreams"]
@@ -184,11 +172,11 @@ have a different state from the topic that groups it.
 | Scope | First matching fact | Stage |
 | --- | --- | --- |
 | Decision revision | A later decision supersedes this revision | Superseded |
-| Decision revision | An agent withdraws the exact revision | Withdrawn |
+| Decision revision | An archived record withdraws the exact revision | Withdrawn |
 | Decision revision | A linked report attests full delivery | Shipped |
 | Decision revision | At least one delivery report is linked | Implementation reported |
 | Decision revision | A decision is recorded | Decided |
-| Topic | An agent reopened this topic after its current decision | Reopened |
+| Topic | An archived record reopens this topic after its current decision | Reopened |
 | Topic | A current decision revision exists | Current revision stage |
 | Topic | Closed explicitly or reclassified out of tracked work | Closed |
 | Topic | A report attests full delivery of a FIX with no decision | Shipped |
@@ -205,39 +193,25 @@ The person can steer in prose or answer a native question.
 | `T1: Title — Need → EXPLORE` | Captures a topic. Classes are EXPLORE, CONSENT, FIX, ANSWER, NOTE. Tracked classes: EXPLORE, CONSENT, FIX. |
 | `decision: Outcome` | Records a decision revision. |
 | `Applies: msg_answer, msg_question/q-key` | Records follow-through on an exact native answer batch or answered card in a linked topic record. |
-| `Corrects capture: msg_bad` | Retires the warning for the valid replacement slot named in Topic:. |
 | `Topic: msg_capture/T1` | Links work or a question to a topic. A restated capture reclassifies it. |
 | `Resolves: msg_capture/T1, msg_capture/T2` | Links a decision or closing note to its topics. |
 | `Implements: msg_decision, msg_capture/T1` | Links delivery evidence to decision revisions or direct FIX topics with no decision. |
 | `Supersedes: msg_old` | Marks an earlier decision revision as replaced. |
 | `Topic: T1` | Links a question to a slot captured in the same message. |
-| `reopened: Reason` | Reopens a decided topic named in `Topic:` or `Resolves:`. The previous decision and delivery reports remain readable until a new decision or closure. |
 | `closed: Reason` | Closes topics named in `Resolves:`. |
 | `Shipped: Summary` | Attests completion for all targets named in the report's `Implements:` header. |
-| `Working if: Criterion` / `Review date: Date or condition` | Records an outcome criterion or review term on a decision. |
-| `Consent: Evidence` / `Live: Evidence` | Records evidence of consent or that a decision is in effect. |
 | `Implementation: none` | Records that no deliverable is expected. |
-| `Topic: msg_decision` + `Withdrawn: Reason` | Withdraws that exact decision revision and retains its implementation and measurements. |
 | `Ref: Reference` / `Reach: local` | Names a delivery reference and its reported destination independently. Allowed reach: local, branch, main, released. |
-| `Topic: msg_decision` + `Measured: working — Evidence` | Records a measurement of the outcome on that revision or a direct FIX topic. Outcomes: working, adjust, reopen. |
 | `Partial: Summary` | Records a delivered slice of the linked work with optional `Ref:` and `Reach:`. Only a `Shipped:` attestation completes its target. |
 | `Aim: Statement` | Records the current aim in the owning thread after the team has established it. A revision uses `Supersedes: msg_previous_aim` and `Review date:`. |
 
 Start with `Partial:` when work remains. Use `Shipped:` only when the whole target is done.
 A report with both markers is flagged and does not complete the target.
 Delivery references and reach are reported by the author. The projection does not resolve them.
-Each measurement names one target. A missing or ambiguous target is flagged.
-A measurement asking to reopen leaves the existing decision in place until a reopening is recorded.
 Linked discussion stays visible after completion. Ordinary posts on shipped, no-delivery, or closed
-work leave its activity timestamp and stage alone. A measurement after delivery can still qualify.
-Measurements after explicit closure, supersession, or withdrawal remain visible as late evidence.
-Late measurements and deliveries stay with their exact targets and leave the flow clocks unchanged.
-Flow clocks use the first qualifying dated events in append order.
-The `current_decision_to_delivery` field includes past revisions with dated decisions and deliveries.
-Older `dropped:`, `Review-after:`, `In effect:`, `Delivery: none`, and `Checked:` markers
-and inline delivery fields remain readable. Post lint advises on the current spelling.
-Some historical reports name a commit in prose. A published commit or local commit
-can be shown as reported evidence when the report names it explicitly.
+work leave its activity timestamp and stage alone. Late deliveries stay with their exact targets.
+Saved journals retain historical lifecycle evidence, including named delivery references and
+measurements linked to their original decision or fix.
 
 Operational cards and questions without a tracked topic stay in Inbox. A question with
 no explicit link can attach to the sole tracked topic captured in its own message.
@@ -296,12 +270,12 @@ counts verified open and picked cards. Missing or incomplete evidence yields a n
 
 ### Candidate review
 
-Pin the actual candidate by commit or by base and digest of the complete patch (including added files). Mechanical formatting, non-behavioral lint autofixes and doc typos handled via direct `FIX` need only running the bare project tool, reading the diff and running existing Tier 0 checks (no AST script, worktree or multi-round review); any lint fix that can change behavior is reviewed. All non-trivial changes require independent review before release. This includes builder fixes, changes to observable behavior or a public default, and changes to a shared interface, policy or design. The candidate owner addresses the review request to the named non-author host (normally Claude, with agy as cover) and supplies the pin. The named peer accepts each substantive review or re-review with a [tracked handoff](#turn-end-checks-for-accepted-handoffs), commissions a fresh reviewer and delivers its verified result under that handoff. Other hosts need no duplicate review unless assigned a distinct one. A redesign that replaces a core mechanism or changes how several domains work together goes to **both** non-author peers. If only two hosts are active, use mutual candidate review and disclose any missing requested coverage. With one active host, pause routine Inbox chatter and obtain a fresh child review on the pinned candidate before shipping. This supplies candidate review only.
+Pin the actual candidate by commit or by base and digest of the complete patch (including added files). Mechanical formatting, non-behavioral lint autofixes and doc typos handled via direct `FIX` need only running the bare project tool, reading the diff and running existing Tier 0 checks (no AST script, worktree or multi-round review); any lint fix that can change behavior is reviewed. All non-trivial changes require independent review before release. This includes builder fixes, changes to observable behavior or a public default, and changes to a shared interface, policy or design. The candidate owner addresses the review request to the named non-author host (normally Claude, with agy as cover) and supplies the pin. The named peer accepts each substantive review or re-review with a [tracked handoff](#accepted-handoffs), commissions a fresh reviewer and delivers its verified result under that handoff. Other hosts need no duplicate review unless assigned a distinct one. A redesign that replaces a core mechanism or changes how several domains work together goes to **both** non-author peers. If only two hosts are active, use mutual candidate review and disclose any missing requested coverage. With one active host, pause routine Inbox chatter and obtain a fresh child review on the pinned candidate before shipping. This supplies candidate review only.
 
 - **Keep first judgments independent.** Give each reviewer the same unfiltered candidate, criteria, primary inputs and commands in a fresh context. Each fixes its own first report before reading builder results or another reviewer's findings. For an independent evaluation, restrict access to its holdout inputs and evaluator transcripts through slice close, even after first reviews are frozen. All reviews may run code, tests and probes on a pinned scratch copy by default. Keep the builder’s tree intact. Return any scratch path to the coordinator for cleanup.
 - **Check the claim.** Cite a message ID, file and line, or command for critical premises. Recheck sources that may have changed. Mark unverified claims and keep affected choices provisional. Name checks run and skipped. Clearing behavior or compatibility needs a targeted executable check on that candidate or equivalent cited evidence on it. For a changed public default, compare an existing external caller or implementer on baseline and candidate, and document intentional breaks. Match other evidence to the artifact, such as query plans, migration diffs, timings or rendered real data at target widths. A reading-only review may flag blockers. Carry its verdict qualifier verbatim into closeout and `Shipped:`, for example “no blockers found by reading; runtime/compatibility unverified”, alongside any later exact-candidate evidence.
 - **Review maintainability separately.** Check diff scope, fit with nearby code, unnecessary API or dependencies, and applicable docstrings, changelog and same-release docs. For non-trivial design changes or on request, have a non-author check a concise PR-ready rationale against the diff and checks. Lead with what changes for the reader, alternatives and trade-offs, sibling cases when relevant, compatibility risks and checks run or skipped. Attach or link the rationale from closeout; keep it outside the tracked diff unless the project wants it there.
-- **Resolve findings.** Mark findings `blocks publish` or `polish`. Fix and re-check blockers. For a consequential fix, send the resulting pin to the non-author review owner for a fresh reviewer to re-check the affected behavior and its callers. Cite the new pin and verdict before publishing. If evidence invalidates the premise or changes agreed scope or trade-offs, post `reopened:` with the topic, return to `EXPLORE`, and link the replacement decision with `Supersedes:`. Re-examine a challenged premise and retire obsolete questions. Review this practice after three non-trivial implementations.
+- **Resolve findings.** Mark findings `blocks publish` or `polish`. Fix and re-check blockers. For a consequential fix, send the resulting pin to the non-author review owner for a fresh reviewer to re-check the affected behavior and its callers. Cite the new pin and verdict before publishing. If evidence invalidates the premise or changes agreed scope or trade-offs, open a new `EXPLORE` capture citing the earlier decision, and link any replacement decision with `Supersedes:`. Re-examine a challenged premise and retire obsolete questions. Review this practice after three non-trivial implementations.
 
 ### Pauses and missing hosts
 
@@ -315,8 +289,8 @@ Ask the person before reassigning held files. On return, honor the [resumption a
 
 Follow this closing sequence at shipment, a significant handoff, the next wave/evaluation, a policy's review term, or person approval opening another round. One checkpoint covers a close and launch at the same transition.
 
-1. **Verify the handoff and delivery.** The owner’s `ready:` cites the exact post-edit HEAD (and complete patch digest for an uncommitted candidate), changed paths, check commands and results, `workstream-thread usage --ready` and required clearance IDs. For required uncommitted deliverables, include the path and digest of the actual bytes. Act on posted clearance. Link every `Partial:` and `Shipped:` delivery with `Implements:` (exact decision revision or direct-FIX capture), `Ref:` and `Reach:`. Keep `Partial:` until all required deliverables are at their agreed destinations, required commits exist and review matches the delivered candidate. Prior clearance covers an unchanged artifact when its exact identity matches and the reviewer clears the delta on the final pin. Carry review qualifiers into `Shipped:`. For an accepted result owed to the thread, record its [handoff state](#turn-end-checks-for-accepted-handoffs).
-2. **Check the outcome.** Compare evidence against the agreed `Working if:` and due `Review date:`. Use `Measured:` for an observation against that target. If evidence will only exist later, name the owner and term. Keep implementation and code-review findings attributable to their candidate.
+1. **Verify the handoff and delivery.** The owner’s `ready:` cites the exact post-edit HEAD (and complete patch digest for an uncommitted candidate), changed paths, check commands and results, `workstream-thread usage --ready` and required clearance IDs. For required uncommitted deliverables, include the path and digest of the actual bytes. Act on posted clearance. Link every `Partial:` and `Shipped:` delivery with `Implements:` (exact decision revision or direct-FIX capture), `Ref:` and `Reach:`. Keep `Partial:` until all required deliverables are at their agreed destinations, required commits exist and review matches the delivered candidate. Prior clearance covers an unchanged artifact when its exact identity matches and the reviewer clears the delta on the final pin. Carry review qualifiers into `Shipped:`. For an accepted result owed to the thread, record its [handoff state](#accepted-handoffs).
+2. **Check the outcome.** Compare evidence against the agreed outcome criterion and review term. Record the result in prose on the topic. If evidence will only exist later, name the owner and term. Keep implementation and code-review findings attributable to their candidate.
 3. **Check the process.** A delegated `FIX` ending in a local, unpushed commit takes one builder and one fresh candidate reviewer. Record `Review skipped: process — FIX delivered as a local, unpushed commit`. For other closeouts, record `Review: <outcomes|process|both — what and by whom>` or `Review skipped: <outcomes|process|both — reason and prior message ID or record>`. At a substantive closeout involving consequential choices or multi-host coordination, the reporting coordinator names a **non-author peer who was not responsible for the decisions or actions under audit**. Participation in the discussion or ordinary consent alone does not make a peer responsible for that work. Examine who authored the substantive decision or directed or carried out the action being audited. If no peer qualifies, name the least-involved available peer. That peer discloses its involvement and labels its finding as a fallback outside the normal non-author count. In either case that peer commissions a fresh read-only child, with prior conclusions fenced off.
 
    A process skip at other substantive closeouts must cite a prior equivalent independent process audit of this exact work and evidence. The peer records `Handoff: <id> accept <audit>` when taking the audit and `Handoff: <id> deliver` with its verified finding or equivalent prior audit citation. Keep an accepted audit open until that delivery reaches the thread. If no peer is available or evidence is still fenced, report the outstanding coverage to the person. A solo candidate review cannot close a process audit. At other transitions a host may record a reasoned skip with its source. A peer or the person may request the check.
@@ -387,7 +361,7 @@ For one bounded child use the host's native delegation permissions. Before gated
 ### Companion skills
 - Feedback-generalization patterns from [`write-pl-related-work`](https://github.com/saulshanabrook/skills/blob/main/write-pl-related-work/SKILL.md) and [`write-research-paper`](https://github.com/saulshanabrook/skills/blob/main/write-research-paper/SKILL.md) in [saulshanabrook/skills](https://github.com/saulshanabrook/skills).
 
-## Turn-end checks for accepted handoffs
+## Accepted handoffs
 
 An `Asks: <host> (<result>)` line names a requested response. As the requested
 host, pass `--reply-to msg_<ask>` to `workstream-thread post` for a non-root
@@ -397,21 +371,7 @@ ownership of a consequential result owed to the thread, add a leading
 `Handoff: <id> accept <result>` to your Inbox acceptance (after any `To:` and topic headers).
 Keep the promised result on the acceptance line and use a unique ID per thread. Deliver with `Handoff: <id> deliver` followed by
 the result in the same post. A failed send leaves the result outstanding.
-If you are waiting, post `Handoff: <id> wait <named dependency>`. Post
-`Handoff: <id> reopen` when the dependency is cleared. To hand it over, post
-`Handoff: <id> transfer <host>/<native-session-id>`; ownership switches when
-the recipient posts `Handoff: <id> take`. Match the author metadata and
-thread when replaying handoffs. A general `Asks:` request or a topic link alone
-does not bind an obligation to a session.
-
-For a child whose result the parent owes to the Inbox, the parent can run
-`workstream-thread handoff-dispatch THREAD --host HOST --handoff ID --child CHILD --summary 'PROMISED RESULT'`
-and issue `handoff-complete` with the same identifiers when the native child
-returns. For Codex, `--child` requires the native child session UUID (e.g., from `~/.codex/state_5.sqlite` or `rollout-...-<UUID>.jsonl`), not `spawn_agent`'s `/root/<task_name>`. An ordinary child without a recorded dispatch has no turn-end effect.
-
-The optional `workstream-stop-hook HOST` command reads the native event from
-stdin and checks existing registered sessions and Inbox records. It requests
-one continuation for an open handoff on a normally stopping, unpaused
-session. It leaves named waits, delivered results, pausing, and repeated
-stops alone. A journal read failure permits the stop and leaves evidence in
-the registered session's delivery log.
+If the result depends on another host, name the dependency and request the
+needed response in `Asks:`. Use a linked native question for a decision only
+the person can make. A general ask or topic link alone does not bind an
+obligation to a session.

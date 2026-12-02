@@ -3,8 +3,11 @@
 import re
 
 LEGACY_CLOSURES = ("dropped",)
-LEGACY_CHECK_MARKERS = ("Checked",)
-LEGACY_AGREEMENT_FIELDS = {"Review-after": "Review date", "In effect": "Live", "Delivery": "Implementation"}
+HISTORICAL_LINK_MARKERS = ("Corrects capture",)
+HISTORICAL_AGREEMENT_FIELDS = ("Working if", "Live", "Consent", "Review-after", "In effect", "Delivery")
+HISTORICAL_OUTCOME_MARKERS = ("Measured", "Checked")
+HISTORICAL_OUTCOMES = ("working", "adjust", "reopen")
+HISTORICAL_HANDOFF_ACTIONS = ("wait", "reopen", "transfer", "take")
 LEGACY_NATIVE_HOSTS = {"claude-code": "claude", "antigravity": "agy"}
 LEGACY_ASK_HOSTS = {**LEGACY_NATIVE_HOSTS, "claude code": "claude"}
 

@@ -2,13 +2,13 @@
 
 > **Aim:** Let a person direct work too large to supervise step by step—setting direction, seeing what was decided, implemented, and measured, and deciding only what needs them. Build this as a skill that reuses existing tools (iTerm2, [Plannotator](https://plannotator.ai), and each agent's own CLI) to give each harness the work it does best, grounded in cybernetic feedback loops—Endenburg's sociocracy ([Romme & Endenburg](https://doi.org/10.1287/orsc.1050.0169); *Many Voices One Song*) for peer governance and Agent Cybernetics ([arXiv:2605.10754](https://arxiv.org/html/2605.10754)) for measuring and improving both the work and the process.
 
-**Run Codex, Claude Code, and Antigravity together on one task.** Workstreams adds just three things on top of your existing tools: quiet targeted wakes across resumable sessions, lightweight decision/measure headers, and a live terminal status board (`workstream status`).
+**Run Codex, Claude Code, and Antigravity together on one task.** Workstreams adds just three things on top of your existing tools: quiet targeted wakes across resumable sessions, lightweight decision and delivery headers, and a live terminal status board (`workstream status`).
 
 | Split iTerm2 workspace (`agy`, `codex`, `claude`) | Shared Plannotator Inbox thread (questions, `To:` wakes & live checklist) |
 | --- | --- |
 | ![Antigravity, Codex, and Claude Code running together in a split iTerm2 window](assets/iterm-workstream.png) | ![Shared Plannotator Inbox thread showing an answered decision card, To: peer coordination, and the live steps checklist](assets/plannotator-inbox-thread.png) |
 
-| Live status board (`workstream status`) — Decision, Impl, and Measure at a glance | Focused topic reader (`Enter` on any row) |
+| Live status board (`workstream status`, earlier screenshot) | Focused topic reader (`Enter` on any row, earlier screenshot) |
 | --- | --- |
 | ![Live Textual status board showing chronological 1-line rows with Updated, Decision, Impl, Measure, and Topic / Decision columns](assets/decisions-index.png) | ![Focused topic reader showing Driver, Thinking, Your input, Decision, Implementation, and Measure](assets/decisions-reader.png) |
 
@@ -49,7 +49,7 @@ claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/pla
 
 2. **Watch progress and give feedback in the right place:**
    - **Plannotator Inbox:** Primary place to read summaries, answer `:::question` cards (answer them here, not in a terminal pane), and steer the team.
-   - **Live status board (`workstream status 'My task thread'`):** Open in another terminal tab to watch registered-host presence, observed turn state, and Inbox quiet time above each topic's **Decision**, **Impl**, and **Measure** live; press `Enter` on any row to open its full reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Implementation**, **Measure**, and **Sources**).
+   - **Live status board (`workstream status 'My task thread'`):** Open in another terminal tab to watch registered-host presence, observed turn state, and Inbox quiet time above each topic's **Decision** and **Impl** live; press `Enter` on any row to open its full reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Implementation**, and **Sources**).
    - **iTerm2 agent panes:** Low-level live tool output and optional direct steering—not where decisions or status are recorded (typing an open-ended task into Codex or Claude redirects it `To: agy` before working).
 
 ---
@@ -99,7 +99,7 @@ Use `workstream-thread lint --body-file message.md` to check record syntax befor
 - **Open the counted status rows.** Run `workstream status THREAD --view you` or choose `doing`, `queued`, `done`, `owed`, or `warnings`. Needs you lists open native questions and picks awaiting submission. Doing lists current claims and accepted, undelivered handoffs. Queued lists explicit offers available to pull, with counts for decide and build work. Done lists topics and decisions with explicit terminal evidence. Owed lists unapplied native replies, claims that need release, and available coordination findings. Warnings lists every observed rejected record, including new rejections. Use `--view warnings` to see its source, any known owner, and the next action. Each text row starts with its exact ID. In the interactive index, lane-only records use their kind and ID together, such as `question:msg_card/q-choice`. Add `--json` for the same lane in the v2 `rows` array.
 - **Read status from scripts or a terminal.** Bare `workstream` lists streams when either stdin or stdout is non-interactive. Use `workstream status THREAD --plain` (or `--no-tui`) for text from an interactive terminal. Use `workstream status THREAD --aim` for just the current aim.
 - **Observe all-idle advisories.** Run `workstream monitor THREAD` to sample Health every 60 seconds. Each JSON line on stdout reports unresolved work with affirmative idle evidence for every expected host, including the source message, relevant input IDs and observed native completions. Repeated evidence stays quiet. Missing evidence stays unknown, and read failures go to stderr. Use `--interval SECONDS` (5–3600) to change the delay, `--samples 1` for one sample, or Ctrl+C to stop a foreground run. For background observation, run `nohup workstream monitor THREAD >monitor.jsonl 2>monitor.err &` and keep the PID so you can stop it later. The monitor reads the local Inbox window and host evidence and emits advisories only to its own output.
-- **Inspect one child.** Run `workstream-thread usage THREAD --child CHILD_ID` with the Codex or agy child UUID or the Claude agent ID. The result uses the selected usage window. For Codex handoff commands, supply the native child UUID.
+- **Inspect one child.** Run `workstream-thread usage THREAD --child CHILD_ID` with the Codex or agy child UUID or the Claude agent ID. The result uses the selected usage window.
 - **Export review evidence.** Run `workstream-thread export THREAD` for a portable Markdown packet, or add `--json` and redirect stdout to save JSON. Use `--journal saved-messages.jsonl` to read an archive. `--topic REF` selects one topic. `--after MSG_ID` narrows the timeline and displayed questions, while lifecycle and waiting counts describe the prefix. `--until MSG_ID` fixes the message and question cutoff. With the latest cutoff, the question journal can include card updates made after the last message. The packet contains source IDs, typed lifecycle facts, and verified question state when available. Use `workstream-thread history --json` for authorized local transcript inspection.
 - **Pull an explicit offer.** Take the item and predecessor from `workstream status THREAD --view queued`. Run `workstream-thread pull THREAD --host HOST --item ITEM --expect PREDECESSOR --key KEY --json` in your registered native session. Start editing once read-back returns `accepted`. Return the item with `release`, the accepted claim source as `--expect`, and a fresh key. See the [queue markers and retry rules](src/plannotator_workstreams/references/collaboration.md#explicit-queue).
 - **Inspect Status, Usage, and Audit evidence.** Run `workstream status THREAD --json` for the complete topic board, lane counts and rows under `projection`, and fuller observations under `observation`. A null count marks incomplete evidence, such as missing native cards or unverified queue history. A null `projection.journal_cursor` means numbering used the current window because journal history was unavailable. Status lanes use a shared 25 ms native-read budget. The screen shows observed working or idle, presence, delivery pause, and Inbox quiet time. It omits the turn state when evidence is missing or the budget runs out. Use `workstream-thread usage THREAD --project DIR` for scoped token and child counts and `workstream-thread audit THREAD --project DIR` for the repeatable closing dossier and routing-compliance check. Both commands accept message or topic bounds. Use `--journal` with archived runs. Matching sibling question journals can verify the count awaiting the person at the same append cutoff. An Ask with no direct reply is a cue to inspect the source.
@@ -107,49 +107,6 @@ Use `workstream-thread lint --body-file message.md` to check record syntax befor
 - **Optional iTerm2 polish:** In iTerm2 Settings, enable *Show per-pane title bar with split panes* (*Appearance → Panes*), enable *Terminal may set tab/window title* (*Profiles → Default → Terminal*), disable *Dim inactive split panes* (*Appearance → Dimming*), and raise *Scrollback Lines* to 10,000+.
 
 ---
-
-### Enable the handoff Stop hook
-
-The optional Stop hook gives a registered agent one more turn when it is
-about to stop with a result it explicitly accepted and still owes the Inbox.
-[Handoff markers and examples](src/plannotator_workstreams/references/collaboration.md#turn-end-checks-for-accepted-handoffs)
-describe how to record a delivery, a wait, or a transfer.
-
-Use `command -v workstream-stop-hook` after installing or refreshing the
-Workstreams CLI. Merge the hook into the native configuration below, use the
-absolute path from that command, and start a new session. Keep any existing
-Stop handlers and use the host's normal hook trust controls.
-
-For Codex (`~/.codex/hooks.json`) or Claude Code
-(`~/.claude/settings.json`), append this to the existing `hooks.Stop` list.
-Change the final argument to `claude` for Claude Code.
-
-```json
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {"type": "command", "command": "/absolute/path/workstream-stop-hook codex", "timeout": 5}
-        ]
-      }
-    ]
-  }
-}
-```
-
-For Antigravity (`.agents/hooks.json` in the workspace), add a named hook
-group.
-
-```json
-{
-  "workstreams": {
-    "Stop": [
-      {"type": "command", "command": "/absolute/path/workstream-stop-hook agy", "timeout": 5}
-    ]
-  }
-}
-```
 
 ## How it fits together
 
@@ -161,7 +118,7 @@ flowchart TD
         inbox["Per-project journals: messages, questions, and steps"]
     end
     subgraph projected["2 · Derived by Workstreams"]
-        proj["Aim, topics, decisions, implementation, measurements, and To: wakes"]
+        proj["Aim, topics, decisions, implementation, and To: wakes"]
     end
     subgraph local["3 · Local session state"]
         state["Host registrations, read cursors, and pause flags"]
@@ -178,7 +135,7 @@ flowchart TD
 
 **Key terms:** a **workstream** is one shared Inbox thread spanning one or more repos; a **host** is one top-level agent session (`codex`, `claude`, or `agy`); a **wake** (`To:`) notifies addressed peers while leaving other posts quiet FYIs. See [references/glossary.md](src/plannotator_workstreams/references/glossary.md) for the full glossary of sociocracy, cybernetics, and workstream terms.
 
-### How a topic moves from Decision to Implementation to Measure
+### How a topic moves from decision to implementation
 
 Intake matches the ceremony to the uncertainty rather than the number of open panes: clear fixes (`FIX`) go straight to their domain owner, formed shared proposals (`CONSENT`) go straight to consent, and open or contested design choices (`EXPLORE`) run full **Proposal Forming** (`Driver → Dimensions → Pieces → Proposal → Consent`) before coding. Everything is projected live from the messages agents already send:
 
@@ -191,25 +148,18 @@ flowchart TD
     cap -->|"open design (EXPLORE)"| exp["Proposal Forming (Driver → Dimensions → Pieces)"]
     exp <-->|"optional :::question"| wait["Waiting"]
     exp -->|"synthesized proposal"| con
-    con -->|"consent"| dec["Consented / Live"]
+    con -->|"decision:"| dec["Decided"]
     dec -->|"shipped / partial"| impl
-    impl -->|"Measured: working"| wrk["Working"]
-    impl -->|"Measured: adjust"| adj["Adjust (fix & re-measure)"]
-    adj -->|"Measured: working"| wrk
-    impl -->|"Measured: reopen"| mreo["Reopen recommended"]
-    mreo -.->|"reopened:"| reop["Reopened"]
-    dec -.->|"reopened:"| reop
-    impl -.->|"reopened:"| reop
-    reop -->|"replacement decision"| dec
-    dec -.->|"Withdrawn: / closed:"| cls["Withdrawn / Closed"]
+    dec -.->|"Supersedes: + decision:"| dec
+    dec -.->|"closed:"| cls["Closed"]
 ```
 
-Any topic with a current decision can reopen (`reopened:`) before or after delivery; see [references/collaboration.md](src/plannotator_workstreams/references/collaboration.md#executable-lifecycle-model) for the full replay-checked diagram and precedence table.
+See the [lifecycle model](src/plannotator_workstreams/references/collaboration.md#executable-lifecycle-model) for the full diagram and stage precedence table.
 
 - **Specialized roles without bureaucracy:** Hosts coordinate disjoint writes, publication, questions and `steps` through the [standing roles](SKILL.md#authority).
 - **Lightweight coordinators, right-sized subagents:** Codex and Claude Code use medium effort for intake and coordination. Antigravity starts on `gemini-4-neon-high`, and a native child requested with `inherit` can use that model. Choose child settings for the assignment using the [routing guide](src/plannotator_workstreams/references/model-routing.md).
 - **Candidate review and closeout.** Reviewers inspect the pinned change before publication. At substantive closeout, a peer commissions a separate process audit against Inbox history and available native transcripts. See the [review and closeout rules](src/plannotator_workstreams/references/collaboration.md#4-independent-reviews-blind-fences-and-handoffs) for reduced-capacity cases.
-- **Evidence-backed status:** `workstream status` shows compact host presence, observed turn state, and Inbox quiet time above chronological 1-line rows with separate **Decision**, **Impl**, and **Measure** columns derived strictly from Inbox signals, refreshing live without disturbing scroll or selection. Operational prompts and one-off questions stay in Plannotator Inbox.
+- **Evidence-backed status:** `workstream status` shows compact host presence, observed turn state, and Inbox quiet time above chronological 1-line rows with separate **Decision** and **Impl** columns derived strictly from Inbox signals, refreshing live without disturbing scroll or selection. Operational prompts and one-off questions stay in Plannotator Inbox.
 
 ---
 
