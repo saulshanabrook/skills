@@ -13,6 +13,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from plannotator_workstreams import native_usage as usage
+from plannotator_workstreams.routing_compliance import TABLE_PIN, classify_route
 
 NOW = datetime(2026, 12, 1, 15, tzinfo=UTC)
 AT = "2026-12-01T12:00:00Z"
@@ -102,6 +103,52 @@ class NativeUsageTests(unittest.TestCase):
         self.assertEqual(len(old["nodes"]), 1)
         self.assertEqual(old["totals"]["tokens"]["claude"], parent["tokens"])
         self.assertIsNone(old["totals"]["reported_cost_usd"])
+
+    def test_claude_same_family_alias_and_version_report_the_explicit_request(self):
+        root = self.home / "projects/proj" / (ROOT + ".jsonl")
+        self.register("claude", root)
+        self.log(root, {"type": "system", "sessionId": ROOT, "timestamp": AT})
+        agent = "a012345678"
+        path = root.parent / ROOT / "subagents" / f"agent-{agent}.jsonl"
+        version = "claude-opus-5-5"
+        request = {
+            "type": "assistant",
+            "sessionId": ROOT,
+            "agentId": agent,
+            "isSidechain": True,
+            "timestamp": AT,
+            "requestedModel": version,
+            "requestedEffort": "high",
+            "effort": "high",
+            "message": {"id": "child", "model": version, "usage": {"input_tokens": 5, "output_tokens": 2}},
+        }
+        self.log(path, request)
+        path.with_suffix(".meta.json").write_text(json.dumps({"model": "opus", "effort": "high"}))
+        child = self.snapshot()["nodes"][1]
+        self.assertEqual(child["requested_settings"], {"model": version, "effort": "high"})
+        self.assertEqual(child["settings"], {"model": version, "effort": "high"})
+        self.assertEqual(classify_route("claude", "Deep", child, table_pin=TABLE_PIN)["verdict"], "primary")
+
+        for other_model, effort, model, ambiguous in (
+            ("opus", "high", version, False),
+            ("sonnet", "high", None, True),
+            ("claude-opus-4-8", "high", None, True),
+            ("opus", "medium", version, True),
+        ):
+            with self.subTest(other_model=other_model, effort=effort):
+                self.log(path, request, request | {"requestedModel": other_model, "requestedEffort": effort})
+                child = self.snapshot(until=CUTOFF)["nodes"][1]
+                self.assertEqual(child["requested_settings"]["model"], model)
+                self.assertEqual(child["requested_settings"].get("ambiguous", False), ambiguous)
+                self.assertEqual(child["settings"]["model"], version)
+                verdict = "unknown" if ambiguous else "primary"
+                self.assertEqual(classify_route("claude", "Deep", child, table_pin=TABLE_PIN)["verdict"], verdict)
+
+        self.log(path, request | {"message": {"id": "child", "usage": {"input_tokens": 5, "output_tokens": 2}}})
+        child = self.snapshot()["nodes"][1]
+        self.assertEqual(child["requested_settings"]["model"], version)
+        self.assertNotIn("model", child["settings"])
+        self.assertEqual(classify_route("claude", "Deep", child, table_pin=TABLE_PIN)["verdict"], "unknown")
 
     def test_claude_completion_is_parent_scoped_and_independent_of_request_totals(self):
         root = self.home / "projects/proj" / (ROOT + ".jsonl")

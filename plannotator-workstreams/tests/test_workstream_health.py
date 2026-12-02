@@ -629,12 +629,75 @@ class ActiveIdleTest(unittest.TestCase):
         self.assertEqual((result["activity"]["state"], result["activity"]["source"]), ("active", "msg_new"))
         self.assertEqual(result["coordination"], [])
         self.messages.append(
-            record("reply", "12:06", "Inspected.", author={"kind": "agent", "host": "claude"}, reply_to="msg_ask")
+            record(
+                "reply",
+                "12:06",
+                "Inspected.",
+                author={"kind": "agent", "host": "claude", "session": self.sessions[1]["session"]},
+                reply_to="msg_ask",
+            )
         )
         self.assertEqual(self.snapshot()["activity"]["idle"], "all_idle")
         self.messages.append(record("ship", "12:07", "Implements: msg_new/T1\nShipped: Fix.", author=self.codex))
         self.assertEqual(self.snapshot()["activity"]["state"], "settled")
         self.assertEqual(self.snapshot()["coordination"], [])
+
+    def test_ask_requires_exact_later_evidence_from_requested_host(self):
+        agy = {"kind": "agent", "session": self.sessions[0]["session"]}
+        claude = {"kind": "agent", "host": "claude", "session": self.sessions[1]["session"]}
+        self.messages.extend(
+            [
+                record("early", "12:04", "Applies: msg_ask\nEarly response.", author=agy, reply_to="msg_ask"),
+                record("ask", "12:05", "Topic: msg_topic/T1\nAsks: agy (Review plans), claude (Review code)"),
+                record("wrong", "12:06", "Applies: msg_ask\nWrong host.", author=self.codex, reply_to="msg_ask"),
+                record("person", "12:06", "", author=agy | {"kind": "person"}, reply_to="msg_ask"),
+                record("unresolved", "12:06", "Applies: msg_ask", author={"kind": "agent"}),
+                record("topicReply", "12:06", "Topic: msg_topic/T1\nReview plans.", author=agy),
+                record("sources", "12:06", "Sources: msg_ask\nReview plans.", author=agy),
+                record("card", "12:06", "Applies: msg_ask/q-plan\nReviewed the question.", author=agy),
+                record("quote", "12:06", "> Applies: msg_ask\nA quote.", author=agy),
+                record("fence", "12:06", "```text\nApplies: msg_ask\n```", author=agy),
+                record("partial", "12:06", "Applies: msg_askOther", author=agy),
+            ]
+        )
+        result = self.snapshot()
+        blockers = result["activity"]["blockers"]
+        self.assertEqual([ask["host"] for ask in blockers if ask["source"] == "msg_ask"], ["agy", "claude"])
+        self.assertEqual([ask["host"] for ask in result["follow_through"]], ["agy", "claude"])
+
+        self.messages.append(
+            record(
+                "applied",
+                "12:00",
+                "To: codex\n**agy:** Topic: msg_topic/T1\nApplies: `msg_ask`, msg_other\nReviewed the plans.",
+                author=agy,
+                reply_to=THREAD,
+            )
+        )
+        result = self.snapshot()
+        blockers = result["activity"]["blockers"]
+        self.assertEqual([ask["host"] for ask in blockers if ask["source"] == "msg_ask"], ["claude"])
+        self.assertEqual([ask["host"] for ask in result["follow_through"]], ["claude"])
+        self.messages.append(record("claude", "12:07", "Reviewed the code.", author=claude, reply_to="msg_ask"))
+        self.assertEqual(self.snapshot()["follow_through"], [])
+
+    def test_blank_and_unrecognized_asks_do_not_block_idle(self):
+        for body in ("Asks: ", "Asks: ,  ", "Asks: unknown (Review plans)"):
+            with self.subTest(body=body):
+                self.messages.append(record("malformed", "12:05", body, author=self.codex))
+                result = self.snapshot()
+                self.assertEqual(result["follow_through"], [])
+                self.assertEqual(result["activity"]["blockers"], [])
+                self.assertEqual(result["activity"]["idle"], "all_idle")
+                self.messages.pop()
+
+    def test_thread_root_default_reply_does_not_answer_ask(self):
+        agy = {"kind": "agent", "session": self.sessions[0]["session"]}
+        self.messages.insert(0, record("health", "11:59", "Asks: agy (Review the plan)", thread_id=THREAD))
+        self.messages.append(record("generic", "12:06", "General progress.", author=agy, reply_to=THREAD))
+        self.assertEqual([ask["source"] for ask in self.snapshot()["follow_through"]], [THREAD])
+        self.messages.append(record("applied", "12:07", f"Applies: {THREAD}\nReviewed the plan.", author=agy))
+        self.assertEqual(self.snapshot()["follow_through"], [])
 
     def test_real_claude_idle_requires_no_pending_children_and_complete_native_record(self):
         row = self.sessions[1]

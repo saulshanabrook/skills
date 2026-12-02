@@ -151,6 +151,82 @@ class WorkstreamAuditTest(unittest.TestCase):
         self.assertEqual(pending["routing"]["verdict"], "unknown")
         self.assertNotIn("RAW_REASON", json.dumps(result))
 
+    def test_delegation_prefers_latest_canonical_record_inside_each_report_window(self):
+        def dispatch(tokens, child=CHILD):
+            return f"Delegation: leaf=Deep model=gpt-6.2-sol child={child} tokens={tokens}; reason=Inspect settings."
+
+        thread = self.thread | {
+            "messages": [
+                post(THREAD, 1, "Opening", person=True),
+                post("msg_early", 2, dispatch(10)),
+                post("msg_first", 3, dispatch(20) + "\n" + dispatch(30)),
+                post("msg_latest", 4, dispatch(40)),
+                post("msg_legacy", 5, f"Delegation: (child={CHILD} tokens=50). Earlier format."),
+                post("msg_otherChild", 6, dispatch(60, LATER)),
+                post(
+                    "msg_otherHost",
+                    7,
+                    dispatch(70),
+                    author={"kind": "agent", "host": "agy", "session": LATER},
+                ),
+                post("msg_person", 8, dispatch(80), person=True),
+            ]
+        }
+        agy_root_id = f"agy:{LATER}"
+        observed = self.usage | {
+            "nodes": [
+                node(ROOT),
+                node(CHILD, child=True),
+                node(LATER, child=True),
+                node(LATER, host="agy"),
+                node(CHILD, child=True, host="agy") | {"root_id": agy_root_id, "parent_id": agy_root_id},
+            ]
+        }
+        with patch.object(audit, "usage_snapshot", return_value=observed):
+            for after, until, sources in (
+                (None, "msg_early", [("msg_early", 10)]),
+                (None, "msg_first", [("msg_first", 30)]),
+                ("msg_early", "msg_legacy", [("msg_latest", 40)]),
+                ("msg_latest", "msg_legacy", [("msg_legacy", 50)]),
+                (None, "msg_person", [("msg_latest", 40), ("msg_otherChild", 60), ("msg_otherHost", 70)]),
+            ):
+                with self.subTest(after=after, until=until):
+                    result = audit.report(thread, after=after, until=until, as_of=OBSERVED)
+                    records = result["delegation"]["records"]
+                    self.assertEqual([(record["source"], record["claimed_tokens"]) for record in records], sources)
+        self.assertEqual(
+            [record["native_id"] for record in records], [f"codex:{CHILD}", f"codex:{LATER}", f"agy:{CHILD}"]
+        )
+
+    def test_delegation_retains_records_without_a_validated_owner_and_child(self):
+        canonical = f"Delegation: child={CHILD} leaf=Deep tier=pro; reason=Inspect settings."
+        body = (
+            f"Delegation: (child={CHILD} tokens=10). Early record.\n"
+            f"Delegation: (child={CHILD} tokens=20). Latest record.\n"
+            "Delegation: leaf=Deep tier=pro; reason=Inspect settings.\n"
+            "Delegation: leaf=Deep tier=pro; reason=Inspect settings.\n"
+            f"Delegation skipped: child={CHILD} Prior evidence covers the task.\n"
+            "Delegation: Older assignment without a child ID.\n"
+            f"Delegation: child={CHILD} child=otherId"
+        )
+        invalid = {"kind": "agent", "host": "codex", "session": LATER}
+        thread = self.thread | {
+            "messages": [
+                post(THREAD, 1, "Opening", person=True),
+                post("msg_valid", 2, body),
+                post("msg_invalid", 3, canonical + "\n" + canonical, author=invalid),
+            ]
+        }
+        broken = node(LATER) | {"reasons": ["invalid_registration"]}
+        with patch.object(audit, "usage_snapshot", return_value=self.usage | {"nodes": [*self.usage["nodes"], broken]}):
+            records = audit.report(thread, until="msg_invalid", as_of=OBSERVED)["delegation"]["records"]
+        self.assertEqual([record["source"] for record in records], ["msg_valid"] * 6 + ["msg_invalid"] * 2)
+        self.assertEqual([record["explicit_child"] for record in records], [True, *([False] * 5), True, True])
+        self.assertEqual([record["skipped"] for record in records], [False, False, False, True, *([False] * 4)])
+        self.assertEqual(records[0]["claimed_tokens"], 20)
+        self.assertEqual(records[0]["native_id"], f"codex:{CHILD}")
+        self.assertTrue(all(record["native_id"] is None for record in records[1:]))
+
     def test_interval_rejects_unknown_or_reversed_bounds_and_accepts_empty_slice(self):
         with self.assertRaisesRegex(ValueError, "outside this thread"):
             audit.inbox_interval(self.thread, None, "msg_unknown")

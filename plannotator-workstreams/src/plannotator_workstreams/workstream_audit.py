@@ -157,48 +157,61 @@ def addresses(body):
 def delegation_records(messages, owners, nodes):
     """Match explicitly linked children inside the author's registered native tree."""
     children = {}
+    roots = set()
     for node in nodes:
         if node["parent_id"] is not None:
             children.setdefault((node["root_id"], node["session"]), []).append(node)
-    links = []
+        elif "invalid_registration" not in node.get("reasons", ()):
+            roots.add(node["id"])
+    links = {}
+    preferred = {}
     matched = set()
-    for post in messages:
+    for ordinal, post in enumerate(messages):
         if post["author"]["kind"] != "agent":
             continue
         owner = message_owner(post, owners)
         root = f"{owner.host}:{owner.session}" if owner else None
-        for line in team.unfenced_lines(team.message_content(post.get("body") or ""), skip_cards=True):
+        lines = team.unfenced_lines(team.message_content(post.get("body") or ""), skip_cards=True)
+        for line_number, line in enumerate(lines):
             record = parse_delegation(line) if line is not None else None
             if record is None:
                 continue
             explicit = record.fields
             child = explicit.get("child") if not record.skipped else None
+            position = ordinal, line_number
+            key = (root, child) if root in roots and child is not None else None
+            if key is not None:
+                # Prefer canonical evidence and use the latest record of the same kind.
+                previous = preferred.get(key)
+                if previous is not None:
+                    if links[previous]["evidence"] == "canonical" and not record.canonical:
+                        continue
+                    del links[previous]
+                preferred[key] = position
             leaf = explicit.get("leaf", "").casefold()
             leaf = leaf if leaf in LEAVES else None
             tokens = explicit.get("tokens", "")
             claimed = int(tokens) if tokens.isascii() and tokens.isdecimal() and len(tokens) <= 15 else None
-            candidates = children.get((root, child), []) if child else []
+            candidates = children.get(key, [])
             native = candidates[0] if len(candidates) == 1 else None
             if native:
                 matched.add(native["id"])
-            links.append(
-                {
-                    "source": post["id"],
-                    "owner": root,
-                    "skipped": record.skipped,
-                    "evidence": "canonical" if record.canonical else "legacy",
-                    "explicit_child": child is not None,
-                    "child": native["session"] if native else None,
-                    "native_id": native["id"] if native else None,
-                    "leaf": leaf,
-                    "claimed_tokens": claimed,
-                    "routing": classify_route(
-                        owner.host if owner else None, leaf, native, table_pin=explicit.get("route-table")
-                    ),
-                }
-            )
+            links[position] = {
+                "source": post["id"],
+                "owner": root,
+                "skipped": record.skipped,
+                "evidence": "canonical" if record.canonical else "legacy",
+                "explicit_child": child is not None,
+                "child": native["session"] if native else None,
+                "native_id": native["id"] if native else None,
+                "leaf": leaf,
+                "claimed_tokens": claimed,
+                "routing": classify_route(
+                    owner.host if owner else None, leaf, native, table_pin=explicit.get("route-table")
+                ),
+            }
     return {
-        "records": links,
+        "records": list(links.values()),
         "unmatched_native_children": sorted(
             node["id"] for group in children.values() for node in group if node["id"] not in matched
         ),

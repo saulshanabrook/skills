@@ -10,10 +10,9 @@ from . import team
 from .legacy_compat import LEGACY_NATIVE_HOSTS
 
 HANDOFF_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
-MARKER = re.compile(
-    rf"Handoff:[ \t]+({HANDOFF_ID.pattern})[ \t]+"
-    r"(accept|deliver|wait|reopen|transfer|take)(?:[ \t]+(\S.*))?"
-)
+ACTIONS = ("accept", "deliver", "wait", "reopen", "transfer", "take")
+MARKER_START = re.compile(rf"Handoff:[ \t]+({HANDOFF_ID.pattern})[ \t]+")
+MARKER = re.compile(rf"{MARKER_START.pattern}({'|'.join(ACTIONS)})(?:[ \t]+(\S.*))?")
 HOST_ALIASES = {**LEGACY_NATIVE_HOSTS, **{host: host for host in team.HOSTS}}
 
 

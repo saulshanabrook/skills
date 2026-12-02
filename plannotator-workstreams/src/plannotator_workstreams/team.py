@@ -554,7 +554,9 @@ def lint_capture_shape(line, candidate, capture_block):
 
 def post_lint(body: str) -> list[str]:
     """Advise on explicit record syntax in a post after its host label is applied."""
+    from .handoffs import ACTIONS as HANDOFF_ACTIONS
     from .handoffs import MARKER as HANDOFF_MARKER
+    from .handoffs import MARKER_START as HANDOFF_MARKER_START
 
     if len(body) > POST_LINT_BODY_LIMIT:
         return []
@@ -620,6 +622,8 @@ def post_lint(body: str) -> list[str]:
                 diagnostics.append("Name the promised result on the Handoff accept line.")
             if action == "transfer" and detail and detail.partition("/")[0] in LEGACY_NATIVE_HOSTS:
                 diagnostics.append("Use claude or agy for the host in a Handoff transfer.")
+        elif HANDOFF_MARKER_START.match(candidate):
+            diagnostics.append(f"Use one of these Handoff verbs: {', '.join(HANDOFF_ACTIONS)}.")
         if index == 0 and CHECK_LINE.fullmatch(line) and line.casefold().startswith(LEGACY_CHECK_PREFIX):
             diagnostics.append("Use Measured instead of the legacy Checked marker.")
         if header := RECORD_HEADER.fullmatch(line):

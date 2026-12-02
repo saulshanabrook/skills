@@ -45,8 +45,14 @@ class PostLintTest(unittest.TestCase):
             "closed: No work remains.\nResolves: msg_capture/T1",
             "Implements: msg_decision\nHandoff: audit accept A result",
             "Handoff: audit accept A result\n\nPartial: Only mentioned as part of the assignment.",
+            "Handoff: audit wait Build results",
+            "Handoff: audit reopen",
+            "Handoff: audit transfer claude/00000000-0000-0000-0000-000000000001",
+            "Handoff: audit take",
             "Handoff: audit deliver\nThe result. These old records are examples:\n"
             "> dropped: Historical.\n```md\nChecked: working — Verified.\nHandoff: audit accept\n```",
+            "Examples:\n> Handoff: audit complete\n    Handoff: audit complete\n"
+            "```md\nHandoff: audit complete\n```\n:::question\nHandoff: audit complete\n:::",
             "Prose.\nPartial: A delivery example within the report.",
             "Intro\n:::question\nTopic: msg_capture/T1\nWhich branch?\n:::\n",
             "Examples:\n"
@@ -74,6 +80,7 @@ class PostLintTest(unittest.TestCase):
             ("T1: Title — Need → UNKNOWN", "Use an unindented Tn"),
             ("Preface\nT1: Title — Need → FIX", "Put Tn captures"),
             ("Topic: msg_root\nPreface\nHandoff: result deliver\nThe result.", "Put Handoff"),
+            ("Topic: msg_root\nHandoff: result complete\nThe result.", "Use one of these Handoff verbs"),
             ("Handoff: result accept The result\nImplements: msg_decision", "Put Implements"),
             ("Topic: msg_root/T1\nHandoff: result accept\nA summary on the next line.", "Name the promised result"),
             ("Resolves: msg_root/T1\ndropped: Historical spelling.", "Use closed"),

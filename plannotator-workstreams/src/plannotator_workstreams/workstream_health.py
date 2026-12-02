@@ -175,24 +175,31 @@ def flow_and_outcomes(thread, entries, now):
     return flow, follow_through
 
 
-def asks_without_reply(messages):
-    """A direct reply is observable; prose quality or acceptance is a human judgment."""
+def asks_without_reply(messages, owners, thread_id):
+    """Recognize exact evidence from the requested host after an ask was appended."""
     asks = []
+    ask_sources = set()
     replies = set()
     for message in messages:
         author = message.get("author") or {}
         if author.get("kind") != "agent":
             continue
-        host = author.get("host")
-        host = LEGACY_ASK_HOSTS.get(host, host)
-        if host and message.get("reply_to"):
-            replies.add((message["reply_to"], host))
-        body = team.message_content(message.get("body") or "")
+        body = message.get("body") or ""
+        if owner := message_owner(message, owners):
+            headers, _, _, _, _ = team.record_headers(body)
+            references = set(headers.get("applies", ()))
+            reply = message.get("reply_to")
+            # Ordinary thread posts default to replying to the root.
+            if isinstance(reply, str) and reply != thread_id:
+                references.add(reply)
+            replies.update((source, owner.host) for source in references & ask_sources)
+        body = team.message_content(body)
         for line in team.unfenced_lines(body):
             if line and line.startswith("Asks: "):
                 value = line.removeprefix("Asks: ")
                 matches = list(team.ASK.finditer(value))
-                if not team.ASK.sub("", value).strip(" ,\t"):
+                if matches and not team.ASK.sub("", value).strip(" ,\t"):
+                    ask_sources.add(message["id"])
                     asks.extend(
                         {
                             "type": "ask_without_direct_reply",
@@ -863,12 +870,12 @@ def health_snapshot(thread, now=None, *, sessions=None, entries=None):
     if entries is None:
         entries = team.decision_entries(thread)
     flow, governance = flow_and_outcomes(thread, entries, now)
-    asks = asks_without_reply(thread["messages"])
-    governance.extend(asks)
     if sessions is None:
         sessions = runtime_and_usage(thread, now)
     registered = {native_owner(row["host"], row["session"]): row for row in sessions}
     owners = registered_by_session(registered)
+    asks = asks_without_reply(thread["messages"], owners, thread["thread_id"])
+    governance.extend(asks)
     handoffs = project_handoffs(thread["messages"], registered_sessions=owners)
     stopped, coverage = handoff_findings(thread["messages"], registered, owners, handoffs, now)
     activity = workstream_activity(thread["messages"], entries, handoffs, owners, asks)

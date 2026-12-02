@@ -23,7 +23,7 @@ MODELS = {
         r"(?:gpt-[0-9]o?(?:\.[0-9]{1,2})?(?:-(?:astra|sol|terra|luna|codex|mini|nano|pro))?"
         r"|gpt-daybreak-blue-latest|o[134](?:-(?:mini|pro))?)"
     ),
-    "claude": re.compile(r"claude-(?:opus|sonnet|haiku|fable)-[0-9](?:-[0-9]{1,2})?(?:-[0-9]{8})?"),
+    "claude": re.compile(r"claude-(opus|sonnet|haiku|fable)-[0-9](?:-[0-9]{1,2})?(?:-[0-9]{8})?"),
     "agy": re.compile(
         r"gemini-[0-9](?:\.[0-9])?-(?:flash(?:-lite)?|pro|neon-(?:high|medium)|hydrogen-tiered-(?:high|xhigh))"
     ),
@@ -580,6 +580,11 @@ def project_root(host, sid, log, cutoff, after, historical, claude_requests, inb
         if host != "claude" or evidence is None:
             return
         keys, models, efforts = evidence
+        versions = models - CLAUDE_ALIASES - {None}
+        if len(versions) == 1:
+            version = next(iter(versions))
+            if (match := MODELS["claude"].fullmatch(version)) and models == {match[1], version}:
+                models = versions
         for field, values in (("model", models), ("effort", efforts)):
             if len(values) == 1:
                 node["requested_settings"][field] = next(iter(values))
