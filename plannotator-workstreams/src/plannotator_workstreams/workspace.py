@@ -1895,7 +1895,9 @@ def feedback_command(
     /,
     *,
     project: ProjectOption = None,
-    note: Annotated[str, Parameter(help="An optional sanitized process note")] = "",
+    note: Annotated[
+        str, Parameter(help="Sanitized Workstreams feedback that applies across repos. Omit project internals.")
+    ] = "",
     send: Annotated[bool, Parameter(help="Send a GitHub draft after verified native approval")] = False,
     approval: Annotated[str | None, Parameter(help="Native Inbox question ID (message ID/card key)")] = None,
 ) -> None:

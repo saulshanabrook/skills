@@ -1840,7 +1840,9 @@ SESSION_FLAGS = "host session"
 HISTORY_FLAGS = "project after limit all json"
 JOURNAL_FLAGS = "project journal after until topic json"
 QUEUE_FLAGS = f"{SESSION_FLAGS} project item expect key json"
-POST_BODY_HELP = "Read a post body from stdin or --body-file FILE."
+POST_BODY_HELP = (
+    "Read a post body from stdin or --body-file FILE. For Markdown with backticks, use --body-file or <<'EOF'."
+)
 
 
 class HelpConsole(Console):

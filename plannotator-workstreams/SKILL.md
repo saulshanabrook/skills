@@ -46,6 +46,7 @@ Agree on disjoint write sets before parallel edits.
 ## Route the request
 
 Route clear bugs, prescribed edits, and factual questions to their owner. Acknowledge in Inbox if work exceeds a minute. For other requests typed in a Codex or Claude pane, relay verbatim `To: agy` with a capture first. Place unindented `Tn:` captures after leading headers and before prose.
+Include `— Need` in every capture.
 
 | Request type | Action |
 | --- | --- |
@@ -59,11 +60,12 @@ Route clear bugs, prescribed edits, and factual questions to their owner. Acknow
 
 1. **Before editing:** Builder reads `git blame` and linked PR review on affected lines. If one in-domain user-facing choice remains and the owner can recommend one, send a draft `:::question` `To: agy` (stay `FIX`, no pieces/consent, hold edits until native answer).
 2. **Build & Codex-first review:** Builder commits on a new branch (use a worktree only with concurrent writers) and runs project checks. Commission one fresh Codex reviewer on the pinned commit/patch; emit one canonical `Delegation: leaf=<Mechanical|Bounded|Deep|Frontier> model=<id> effort=<level> child=<exact-native-ID>; reason=<why>` once the native child ID is known (if dispatch only returns a path or nickname, report it in prose first and post the canonical `Delegation:` line once the native ID is available; for `agy`, use `tier=<setting>`). Pass explicit `model` and `effort` on every Claude Code `Agent` call (Deep `opus` high, Frontier `fable` high). Add a second family only for scope expansion, public-default/policy changes, or Frontier/redesign risk.
-3. **Close local `FIX`:** Deliver with `Implements: msg_<capture>/T1`, `Ref:`, `Reach: local`, `Shipped:` (include `same-family review` when Codex-only), `Review: code — msg_…`, `Review skipped: process — FIX delivered as a local, unpushed commit`, and `workstream feedback` (or `Relay skipped: <reason>` if no reusable findings or `feedback` is `off`). Put `all finished` on its own line in the facilitator closeout.
+3. **Close local `FIX`:** Put `Implements: msg_<capture>/Tn` in the leading headers of `Partial:` and `Shipped:` reports. Deliver with `Ref:`, `Reach: local`, `Shipped:` (include `same-family review` when Codex-only), `Review: code — msg_…`, `Review skipped: process — FIX delivered as a local, unpushed commit`, and `workstream feedback` (or `Relay skipped: <reason>` if no reusable findings or `feedback` is `off`). Put `all finished` on its own line in the facilitator closeout.
 
 ## Coordinate & open references only when needed
 
 Catch up on wake and before posting. Leave FYIs quiet; wake peers only with first-line `To: <host|all>`. Reply to `Asks:` with `--reply-to` or leading `Applies: msg_<ask>`. Keep Inbox as the single record.
+Post Markdown containing backticks via `<<'EOF'` or `--body-file` to prevent shell expansion.
 
 **Open a reference file ONLY when taking that branch (routine `FIX` is self-contained above—skip all 6 guides unless a trigger below applies):**
 - `EXPLORE` round, blind pieces, or `Aim:` change → [references/intake.md](src/plannotator_workstreams/references/intake.md#idea-intake)
