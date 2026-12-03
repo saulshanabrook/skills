@@ -82,9 +82,24 @@ test('reports the missing command once and lets Claude continue', async () => {
   assert.equal(await dispatch('session.start', { isInteractive: true }), 'continued')
   assert.equal(await dispatch('turn.complete', {}), 'continued')
   assert.equal(await dispatch('turn.complete', {}), 'continued')
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 3)
   assert.equal(logs.length, 1)
-  assert.match(logs[0], /uv tool install -e/)
+  assert.match(logs[0], /install workstream-thread and add it to PATH/)
+})
+
+test('uses Homebrew when PATH and the uv tool directory omit the command', async () => {
+  const fallback = '/opt/homebrew/bin/workstream-thread'
+  const { calls, logs, prompts, dispatch } = session({ env: { HOME: '/Users/example' }, fallback })
+  await dispatch('session.start', { isInteractive: true })
+  await nextTick()
+  assert.deepEqual(calls[1], [
+    '/bin/test', '-f', '/Users/example/.local/bin/workstream-thread', '-a', '-x',
+    '/Users/example/.local/bin/workstream-thread',
+  ])
+  assert.deepEqual(calls[2], ['/bin/test', '-f', fallback, '-a', '-x', fallback])
+  assert.equal(calls[3][0], fallback)
+  assert.deepEqual(prompts, ['review please'])
+  assert.deepEqual(logs, [])
 })
 
 test('leaves a non-interactive session alone', async () => {

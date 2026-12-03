@@ -11,10 +11,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from base64 import b64decode
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from rich.cells import cell_len
 from textual.widgets import Static
@@ -81,6 +82,7 @@ class WorkspaceTest(unittest.TestCase):
             dry_run=False,
             task=None,
             no_codex_memory=False,
+            agy_model=workspace.DEFAULT_AGY_MODEL,
         )
         return workspace.launch_plan(argparse.Namespace(action=action, **(options | kwargs)))
 
@@ -167,29 +169,39 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_start_targets_agy_for_focus_without_reordering_panes(self):
         run = self.patch(workspace.subprocess, "run")
-        with patch.object(
-            sys,
-            "argv",
-            [
-                "workspace",
-                "start",
-                self.title,
-                "--project",
-                str(self.root),
-                "--layout",
-                "tabs",
-                "--host",
-                "codex",
-                "--host",
-                "agy",
-                "--host",
-                "claude",
-            ],
+        with (
+            patch.dict(os.environ, PATH="/caller tools/bin:/usr/bin"),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "workspace",
+                    "start",
+                    self.title,
+                    "--project",
+                    str(self.root),
+                    "--layout",
+                    "tabs",
+                    "--host",
+                    "codex",
+                    "--host",
+                    "agy",
+                    "--host",
+                    "claude",
+                ],
+            ),
         ):
             workspace.main()
         launch = run.call_args.args[0]
         self.assertEqual(launch[3:5], ["tabs", "2"])
         self.assertEqual(len(launch[5:]), 3)
+        for cmd, host in zip(launch[5:], ("codex", "agy", "claude"), strict=True):
+            script = b64decode(shlex.split(cmd)[-1]).decode()
+            self.assertEqual(
+                shlex.split(script.splitlines()[0]),
+                ["export", f"PATH=/caller tools/bin:/usr/bin:{Path(sys.executable).parent}:/opt/homebrew/bin"],
+            )
+            self.assertIn(f"/bin/{host}", script)
 
     def test_real_launch_records_the_attempt_even_if_iterm_fails(self):
         prior = self.register("claude", self.root)
@@ -197,12 +209,19 @@ class WorkspaceTest(unittest.TestCase):
         directory = self.root / "agy project"
         directory.mkdir()
         failures = iter(
-            (subprocess.CalledProcessError(1, ["/usr/bin/osascript"]), PermissionError(13, "iTerm dispatch denied"))
+            (
+                subprocess.CalledProcessError(
+                    1, ["/usr/bin/osascript"], stderr="Not authorized to send Apple events to iTerm2. (-1743)\n"
+                ),
+                FileNotFoundError(2, "No such file or directory", "/usr/bin/osascript"),
+            )
         )
 
-        def fail(command, *, check):
+        def fail(command, *, check, stderr, text):
             self.assertEqual(command[0], "/usr/bin/osascript")
             self.assertTrue(check)
+            self.assertEqual(stderr, subprocess.PIPE)
+            self.assertTrue(text)
             unmarked = [
                 path for path in receipts.glob("*.json") if "dispatch_failure" not in json.loads(path.read_text())
             ]
@@ -230,9 +249,15 @@ class WorkspaceTest(unittest.TestCase):
             ],
         ):
             for _ in range(2):
-                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                with contextlib.redirect_stderr(io.StringIO()) as output, self.assertRaises(SystemExit) as result:
                     workspace.main()
                 self.assertEqual(result.exception.code, 1)
+                error = output.getvalue()
+                self.assertIn("Install iTerm2", error)
+                self.assertIn("Privacy & Security → Automation", error)
+                self.assertIn(f"join Inbox thread {self.thread}", error)
+                self.assertIn(f"cd -- {shlex.quote(str(directory))} && /bin/agy", error)
+                self.assertIn("--dry-run", error)
         self.assertEqual(run.call_count, 2)
         paths = sorted(receipts.glob("*.json"))
         self.assertEqual(len(paths), 2)
@@ -261,7 +286,7 @@ class WorkspaceTest(unittest.TestCase):
                     },
                 },
             )
-        self.assertCountEqual(outcomes, [{"returncode": 1}, {"errno": 13}])
+        self.assertCountEqual(outcomes, [{"returncode": 1}, {"errno": 2}])
 
     def test_dispatch_error_survives_failure_to_update_the_attempt_receipt(self):
         self.patch(workspace.subprocess, "run", side_effect=OSError("iTerm dispatch failed"))
@@ -283,7 +308,7 @@ class WorkspaceTest(unittest.TestCase):
         ):
             workspace.main()
         self.assertEqual(write.call_count, 2)
-        self.assertEqual(output.getvalue(), "iTerm dispatch failed\n")
+        self.assertTrue(output.getvalue().endswith("iTerm dispatch failed\n"))
         (path,) = (workspace.team.roster_dir(self.thread) / "startup").glob("*.json")
         self.assertNotIn("dispatch_failure", json.loads(path.read_text()))
 
@@ -318,6 +343,52 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(expected["resumed_session"], sid)
         self.assertFalse(expected["expects_hello"])
 
+    def test_interactive_start_opens_status_and_the_matching_inbox_thread(self):
+        run = self.patch(
+            workspace.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "http://localhost:4321\n")
+        )
+        settings = workspace.team.workstreams_state_dir() / "orchestration.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text('"ask"')
+        with (
+            patch.object(
+                sys, "argv", ["workstream", "start", self.thread, "--project", str(self.root), "--host", "agy"]
+            ),
+            patch.object(sys, "platform", "darwin"),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.dict(os.environ, CI="", SSH_CONNECTION=""),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            patch.object(output, "isatty", return_value=True),
+        ):
+            workspace.main()
+        agent, status, inbox = run.call_args_list
+        self.assertEqual(agent.args[0][2], workspace.ITERM)
+        self.assertEqual(status.args[0][2:4], [workspace.ITERM_STATUS, self.thread])
+        script = b64decode(shlex.split(status.args[0][4])[-1]).decode()
+        self.assertIn(
+            f"plannotator_workstreams.workspace status {self.thread} --project {shlex.quote(str(self.root))}", script
+        )
+        self.assertEqual(inbox.args[0], ["plannotator", "inbox", "--open", self.thread])
+        self.assertEqual(inbox.kwargs["env"]["PLANNOTATOR_INBOX_CONNECT"], "0")
+        self.assertIn(f"workstream status {self.thread}", output.getvalue())
+        self.assertIn("Inbox: http://localhost:4321", output.getvalue())
+
+    def test_ci_and_remote_starts_only_print_surface_commands(self):
+        run = self.patch(workspace.subprocess, "run")
+        for env in ({"CI": "true"}, {"SSH_CONNECTION": "example"}):
+            with (
+                self.subTest(env=env),
+                patch.object(sys, "platform", "darwin"),
+                patch.object(sys.stdin, "isatty", return_value=True),
+                patch.dict(os.environ, env),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+                patch.object(output, "isatty", return_value=True),
+            ):
+                workspace.show_start_surfaces(self.thread, self.title, self.root)
+                self.assertIn(f"workstream status {self.thread}", output.getvalue())
+                self.assertIn(f"plannotator inbox --open {self.thread}", output.getvalue())
+        run.assert_not_called()
+
     def test_exact_resume_by_name_and_per_host_directory(self):
         first_dir = self.root / "one host's checkout"
         first_dir.mkdir()
@@ -347,6 +418,10 @@ class WorkspaceTest(unittest.TestCase):
                         "never",
                         "--config",
                         'model_reasoning_effort="medium"',
+                        "--config",
+                        "tui.notifications=false",
+                        "--config",
+                        "notify=[]",
                         codex_id,
                     ],
                 ),
@@ -365,6 +440,8 @@ class WorkspaceTest(unittest.TestCase):
                         self.title,
                         "--model",
                         "sonnet",
+                        "--settings",
+                        '{"preferredNotifChannel":"notifications_disabled"}',
                         "--resume",
                         claude_id,
                     ],
@@ -378,6 +455,8 @@ class WorkspaceTest(unittest.TestCase):
                         "&&",
                         "/bin/agy",
                         "--dangerously-skip-permissions",
+                        "--settings",
+                        '{"notifications":false}',
                         "--model",
                         "gemini-4-neon-high",
                         "--conversation",
@@ -581,20 +660,147 @@ class WorkspaceTest(unittest.TestCase):
         payload = send.call_args.args[0]
         self.assertEqual(payload["body"], "To: agy\n\n" + task)
         self.assertEqual(payload["reply_to"], self.thread)
+        legacy_key = uuid5(NAMESPACE_URL, json.dumps([self.thread, task]))
+        self.assertEqual(payload["idempotency_key"], f"workstream-task/{legacy_key}")
         self.assertEqual(payload, send.call_args_list[0].args[0])
         self.assertIn("Inbox task msg_task addressed to agy.", shlex.split(command)[-1])
         self.assertNotIn(task, command)
 
-    def test_start_previews_task_without_writing_or_creating_a_thread_without_agy(self):
+    def test_start_targets_the_first_selected_host_if_agy_is_absent(self):
+        send = self.patch(
+            workspace, "send_launcher_message", return_value={"thread_id": self.thread, "message_id": "msg_task"}
+        )
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            claude, codex = self.plan("start", host=["claude", "codex"], task="Investigate")
+            self.plan("start", host=["codex", "claude"], task="Investigate")
+        first, second = (call.args[0] for call in send.call_args_list)
+        self.assertEqual(first["body"], "To: claude\n\nInvestigate")
+        self.assertEqual(second["body"], "To: codex\n\nInvestigate")
+        self.assertNotEqual(first["idempotency_key"], second["idempotency_key"])
+        self.assertIn("Inbox task msg_task addressed to claude.", shlex.split(claude[1])[-1])
+        self.assertNotIn("msg_task", codex[1])
+        self.assertIn(f"Sent task to claude in {self.thread}", output.getvalue())
+        self.assertIn(f"Sent task to codex in {self.thread}", output.getvalue())
+
+    def test_start_retry_keeps_the_task_with_the_first_host_after_a_partial_launch(self):
+        self.patch(workspace.shutil, "which", side_effect=lambda host: None if host == "agy" else f"/bin/{host}")
+
+        def post(payload):
+            self.add_thread(
+                "msg_task",
+                self.title,
+                thread_id=self.thread,
+                reply_to=self.thread,
+                body=payload["body"],
+                idempotency_key=payload["idempotency_key"],
+            )
+            return {"thread_id": self.thread, "message_id": "msg_task"}
+
+        send = self.patch(workspace, "send_launcher_message", side_effect=post)
+        opened = []
+
+        def dispatch(command, **kwargs):
+            opened.append([b64decode(shlex.split(pane)[-1]).decode() for pane in command[5:]])
+            if len(opened) == 1:
+                self.register("codex", self.root)
+                raise subprocess.CalledProcessError(1, command, stderr="Could not split iTerm window")
+
+        self.patch(workspace.subprocess, "run", side_effect=dispatch)
+        with (
+            patch.object(
+                sys, "argv", ["workstream", "start", self.thread, "--project", str(self.root), "--task", "Investigate"]
+            ),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit):
+                workspace.main()
+            workspace.main()
+
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0]["body"], "To: codex\n\nInvestigate")
+        self.assertEqual([len(panes) for panes in opened], [2, 1])
+        self.assertIn("msg_task addressed to codex", opened[0][0])
+        self.assertIn("/bin/claude", opened[1][0])
+        self.assertNotIn("msg_task", opened[1][0])
+        self.assertIn("Inbox task msg_task is already addressed to codex", output.getvalue())
+
+    def test_start_ignores_similar_journal_posts_without_the_exact_launcher_assignment(self):
+        body = "To: agy\n\nInvestigate"
+        key = workspace.launcher_task_key(self.thread, "Investigate", "agy")
+        for mid, reply, text, idempotency in (
+            ("msg_wrong_body", self.thread, body + ".", key),
+            ("msg_wrong_parent", "msg_reply", body, key),
+            ("msg_wrong_key", self.thread, body, "workstream-task/other"),
+        ):
+            self.add_thread(
+                mid, self.title, thread_id=self.thread, reply_to=reply, body=text, idempotency_key=idempotency
+            )
+        send = self.patch(
+            workspace, "send_launcher_message", return_value={"thread_id": self.thread, "message_id": "msg_task"}
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.plan("start", host=["codex"], task="Investigate")
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0]["body"], "To: codex\n\nInvestigate")
+
+    def test_start_only_targets_enabled_live_hosts_when_no_new_panes_open(self):
+        self.register("codex")
+        self.register("claude")
+        agy = self.register("agy")
+        (workspace.team.roster_dir(self.thread) / "agy" / agy / "enabled").unlink()
+        self.patch(workspace, "is_session_live", side_effect=lambda reg: reg["host"] != "codex")
+        send = self.patch(
+            workspace, "send_launcher_message", return_value={"thread_id": self.thread, "message_id": "msg_task"}
+        )
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.plan("start", task="Investigate"), [])
+        self.assertEqual(send.call_args.args[0]["body"], "To: claude\n\nInvestigate")
+        send.reset_mock()
+        self.patch(workspace, "is_session_live", return_value=False)
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(ValueError, "needs a live or newly launched host"),
+        ):
+            self.plan("start", task="Investigate")
+        send.assert_not_called()
+
+    def test_start_previews_the_fallback_task_without_sending_or_creating_a_thread(self):
         send = self.patch(workspace, "send_launcher_message")
         create = self.patch(workspace, "create_thread")
-        with self.assertRaisesRegex(ValueError, "needs a live or newly launched agy pane"):
-            self.plan("start", thread="New plan", host=["codex"], task="Investigate")
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.plan("start", thread="New plan", host=["agy"], task="Investigate", dry_run=True)
-        self.assertIn("Would send task to agy in msg_NEWWORKSTREAM", output.getvalue())
+            ((_, command),) = self.plan("start", thread="New plan", host=["codex"], task="Investigate", dry_run=True)
+        self.assertIn("Would send task to codex in msg_NEWWORKSTREAM", output.getvalue())
+        self.assertIn("Inbox task msg_NEWTASK addressed to codex.", shlex.split(command)[-1])
         create.assert_not_called()
         send.assert_not_called()
+
+    def test_start_uses_an_explicit_agy_model_or_lets_the_account_choose(self):
+        for choice, expected in [("example-model", "example-model"), ("default", None)]:
+            with (
+                self.subTest(choice=choice),
+                patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "workstream",
+                        "start",
+                        self.thread,
+                        "--project",
+                        str(self.root),
+                        "--host",
+                        "agy",
+                        "--dry-run",
+                        "--agy-model",
+                        choice,
+                    ],
+                ),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                workspace.main()
+                argv = shlex.split(output.getvalue().splitlines()[-1])
+                actual = argv[argv.index("--model") + 1] if "--model" in argv else None
+                self.assertEqual(actual, expected)
 
     def test_fresh_agy_join_can_read_a_task_posted_before_registration(self):
         agy_session = str(uuid4())

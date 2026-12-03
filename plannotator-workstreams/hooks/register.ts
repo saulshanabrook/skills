@@ -10,11 +10,13 @@ async function findRunner($: CoreEngineInterface) {
   const xdgData = await $.env.get('XDG_DATA_HOME')
   const home = await $.env.get('HOME')
   const directory = toolBin || xdgBin || (xdgData && `${xdgData}/../bin`) || (home && `${home}/.local/bin`)
-  if (!directory) return null
-
-  const candidate = `${directory}/workstream-thread`
-  const executable = await $.process.run(['/bin/test', '-f', candidate, '-a', '-x', candidate])
-  return executable.exitCode === 0 ? candidate : null
+  for (const bin of new Set([directory, '/opt/homebrew/bin'])) {
+    if (!bin) continue
+    const candidate = `${bin}/workstream-thread`
+    const executable = await $.process.run(['/bin/test', '-f', candidate, '-a', '-x', candidate])
+    if (executable.exitCode === 0) return candidate
+  }
+  return null
 }
 
 async function subscribe($: CoreEngineInterface, running: Set<string>, runner: string) {
@@ -55,7 +57,7 @@ export const register: Register = on => {
     if (runner) {
       await subscribe($, running, runner)
     } else if (event.isInteractive) {
-      $.ui.log('Workstreams: install workstream-thread with uv tool install -e ~/.agents/skills/plannotator-workstreams --managed-python --python 3.15.2, then restart or reload the plugin.')
+      $.ui.log('Workstreams: install workstream-thread and add it to PATH, then restart or reload the plugin.')
     }
     return started
   })

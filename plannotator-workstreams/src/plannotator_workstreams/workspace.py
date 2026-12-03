@@ -16,6 +16,7 @@ from contextlib import suppress
 from copy import copy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from textwrap import shorten
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, overload
@@ -27,7 +28,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from . import stall_supervisor, team
+from . import onboarding, stall_supervisor, team
 from . import workstream_model as model
 from .claude_status import setup as setup_claude_status
 from .handoffs import native_owner, registered_by_session
@@ -81,6 +82,27 @@ on run launchArgs
     end tell
 end run
 """
+
+ITERM_STATUS = """
+on run launchArgs
+    tell application id "com.googlecode.iterm2"
+        set statusThread to item 1 of launchArgs
+        repeat with statusWindow in windows
+            repeat with statusTab in tabs of statusWindow
+                repeat with statusPane in sessions of statusTab
+                    tell statusPane
+                        if (variable named "user.workstreamStatus") is statusThread then return
+                    end tell
+                end repeat
+            end repeat
+        end repeat
+        set statusWindow to (create window with default profile command (item 2 of launchArgs))
+        tell current session of statusWindow to set variable named "user.workstreamStatus" to statusThread
+    end tell
+end run
+"""
+
+DEFAULT_AGY_MODEL = "gemini-4-neon-high"
 
 
 def host_options(entries: Iterable[str]) -> dict[str, str]:
@@ -312,6 +334,44 @@ def orchestration_setting(path: Path) -> Literal["allow", "ask"] | None:
     return value
 
 
+def first_task_host(thread: str | None, planned: set[str], selected: Iterable[str]) -> str:
+    def live(host: str) -> bool:
+        return thread is not None and any(
+            (file.parent / "enabled").is_file() and is_session_live(json.loads(file.read_text()))
+            for file in (team.roster_dir(thread) / host).glob("*/registration.json")
+        )
+
+    if "agy" in planned or live("agy"):
+        return "agy"
+    # A partial launch can move a host from planned to live before a retry.
+    for host in selected:
+        if host != "agy" and (host in planned or live(host)):
+            return host
+    raise ValueError("--task needs a live or newly launched host. Select a host or resume its registered session.")
+
+
+def launcher_task_key(thread: str, task: str, host: str) -> str:
+    # Keep existing agy retry keys. Other recipients cannot reuse an agy post.
+    target = [thread, task] if host == "agy" else [thread, task, host]
+    return f"workstream-task/{uuid5(NAMESPACE_URL, json.dumps(target))}"
+
+
+def prior_launcher_task(thread: str, task: str, project: Path) -> tuple[str, str] | None:
+    keys = {launcher_task_key(thread, task, host): host for host in team.HOSTS}
+    journal = team.journal_for(project.resolve(strict=True))
+    for _, record in team.project_history(journal, thread).values():
+        key = record.get("idempotency_key")
+        host = keys.get(key) if isinstance(key, str) else None
+        if (
+            host is not None
+            and record.get("reply_to") == thread
+            and record.get("body") == f"To: {host}\n\n{task}"
+            and team.THREAD_ID.fullmatch(record["id"])
+        ):
+            return host, record["id"]
+    return None
+
+
 def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple[str, str]]:
     local_directory = Path.cwd()
     shell_pwd = Path(os.environ.get("PWD") or local_directory)
@@ -355,15 +415,29 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             if sid:
                 command.append("resume")
             command.extend(["--sandbox", "danger-full-access", "--ask-for-approval", "never"])
-            command.extend(["--config", 'model_reasoning_effort="medium"'])
+            command.extend(
+                [
+                    "--config",
+                    'model_reasoning_effort="medium"',
+                    "--config",
+                    "tui.notifications=false",
+                    "--config",
+                    "notify=[]",
+                ]
+            )
             if args.no_codex_memory:
                 command.extend(["--disable", "memories"])
         elif host == "claude":
             command.extend(
                 ["--dangerously-skip-permissions", "--effort", "medium", "--name", title, "--model", "sonnet"]
             )
+            command.extend(["--settings", '{"preferredNotifChannel":"notifications_disabled"}'])
         else:
-            command.extend(["--dangerously-skip-permissions", "--model", "gemini-4-neon-high"])
+            command.extend(["--dangerously-skip-permissions", "--settings", '{"notifications":false}'])
+            if args.agy_model != "default":
+                if not args.agy_model.strip():
+                    raise ValueError("--agy-model requires a model name or 'default'")
+                command.extend(["--model", args.agy_model])
         if sid:
             if host != "codex":
                 command.append("--resume" if host == "claude" else "--conversation")
@@ -374,19 +448,19 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             raise ValueError("Launch directories and arguments must contain no terminal control characters")
         planned.append((name, directory, command, host, sid, registration))
     task = args.task
+    task_message = None
+    task_host = None
     if task is not None:
         if not task.strip():
             raise ValueError("--task requires non-empty text")
-        if not any(host == "agy" for _, _, _, host, _, _ in planned):
-            agy_registrations = team.roster_dir(thread).glob("agy/*/registration.json") if thread else ()
-            if not any(
-                (file.parent / "enabled").exists() and is_session_live(json.loads(file.read_text()))
-                for file in agy_registrations
-            ):
-                raise ValueError(
-                    "--task needs a live or newly launched agy pane. "
-                    "Include --host agy or resume its registered session."
-                )
+        prior = prior_launcher_task(thread, task, project_path) if thread is not None else None
+        if prior is not None:
+            task_host, task_message = prior
+            print(f"Inbox task {task_message} is already addressed to {task_host} in {thread}")
+        else:
+            task_host = first_task_host(
+                thread, {host for _, _, _, host, _, _ in planned}, members if args.host or args.session else team.HOSTS
+            )
     setting_path = team.workstreams_state_dir() / "orchestration.json"
     orchestration = orchestration_setting(setting_path) if planned else None
     if (
@@ -417,19 +491,18 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
         else:
             thread, project_path = create_thread(title, project_path)
             print(f"Created Inbox thread {title!r} ({thread})")
-    task_message = None
-    if task is not None:
+    if task is not None and task_host is not None and task_message is None:
         if args.dry_run:
-            print(f"Would send task to agy in {thread}: {task!r}")
+            print(f"Would send task to {task_host} in {thread}: {task!r}")
             task_message = "msg_NEWTASK"
         else:
-            key = uuid5(NAMESPACE_URL, json.dumps([thread, task]))
+            assert thread is not None
             response = send_launcher_message(
                 {
                     "project_path": str(project_path),
                     "reply_to": thread,
-                    "body": f"To: agy\n\n{task}",
-                    "idempotency_key": f"workstream-task/{key}",
+                    "body": f"To: {task_host}\n\n{task}",
+                    "idempotency_key": launcher_task_key(thread, task, task_host),
                 }
             )
             if not isinstance(response, dict) or response.get("thread_id") != thread:
@@ -437,7 +510,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             task_message = response.get("message_id")
             if not isinstance(task_message, str) or not team.THREAD_ID.fullmatch(task_message):
                 raise ValueError("Inbox returned an invalid task message ID. Check the Inbox before retrying.")
-            print(f"Sent task to agy in {thread}")
+            print(f"Sent task to {task_host} in {thread}")
     panes = []
     for name, directory, command, host, sid, registration in planned:
         prompt = None
@@ -458,8 +531,8 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                 f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
                 "Restore this session's subscription and catch up from its saved cursor."
             )
-        if host == "agy" and task_message:
-            task_prompt = f"Read and triage the person's Inbox task {task_message} addressed to agy."
+        if host == task_host and task_message:
+            task_prompt = f"Read and triage the person's Inbox task {task_message} addressed to {host}."
             prompt = f"{prompt} {task_prompt}" if prompt else task_prompt
         if orchestration == "allow":
             prompt = f"{prompt} {ORCHESTRATION_PROMPT}" if prompt else ORCHESTRATION_PROMPT
@@ -472,31 +545,89 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
         if TYPE_CHECKING:
             # A nonempty pane list comes from the plan that resolved or created this thread.
             assert thread is not None
-        launch_panes(args, thread, project_path, panes, planned)
+        launch_panes(args, thread, project_path, panes, planned, focus_host=task_host or "agy")
     if launch and thread is not None and not args.dry_run:
         stall_supervisor.start(thread, project_path)
+        if args.action == "start":
+            show_start_surfaces(thread, title, project_path)
     return panes
+
+
+def pane_path() -> str:
+    # Login zsh may reset PATH independently of the shell that ran workstream.
+    paths = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    return os.pathsep.join(dict.fromkeys([*paths, str(Path(sys.executable).parent), "/opt/homebrew/bin"]))
+
+
+def iterm_command(name: str, command: str) -> str:
+    script = f"export PATH={shlex.quote(pane_path())}\nprintf '\\033]1;%s\\007' {shlex.quote(name)} && {command}"
+    encoded = b64encode(script.encode()).decode()
+    bootstrap = 'eval "$(printf %s "$1" | /usr/bin/base64 -D)"'
+    return shlex.join(["/bin/zsh", "-lc", bootstrap, "workstream", encoded])
+
+
+def show_start_surfaces(thread: str, title: str, project: Path) -> None:
+    status = ["status", thread, "--project", str(project)]
+    inbox = ["plannotator", "inbox", "--open", thread]
+    print(shlex.join(["workstream", *status]))
+    if (
+        sys.platform != "darwin"
+        or os.environ.get("CI")
+        or os.environ.get("SSH_CONNECTION")
+        or not (sys.stdin.isatty() and sys.stdout.isatty())
+    ):
+        print(shlex.join(inbox))
+        return
+
+    command = shlex.join([sys.executable, "-I", "-B", "-m", "plannotator_workstreams.workspace", *status])
+    name = f"{title if title.isprintable() else thread} (status)"
+    try:
+        with team.lock(team.roster_dir(thread) / "status-open.lock"):
+            subprocess.run(
+                ["/usr/bin/osascript", "-e", ITERM_STATUS, thread, iterm_command(name, command)],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Could not open Workstream status in iTerm2: {getattr(exc, 'stderr', None) or exc}", file=sys.stderr)
+
+    # The CLI reuses its open Inbox window for this thread. Setup owns host MCP wiring.
+    try:
+        result = subprocess.run(
+            inbox,
+            env=os.environ | {"PLANNOTATOR_INBOX_CONNECT": "0"},
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Could not open Inbox: {getattr(exc, 'stderr', None) or exc}", file=sys.stderr)
+        print(shlex.join(inbox))
+    else:
+        print(f"Inbox: {result.stdout.strip()}" if result.stdout.strip() else shlex.join(inbox))
 
 
 def launch_panes(
     args: argparse.Namespace,
     thread: str,
     project: Path,
-    panes: Iterable[tuple[str, str]],
-    planned: Iterable[PlannedPane],
+    panes: Collection[tuple[str, str]],
+    planned: Collection[PlannedPane],
+    *,
+    focus_host: str,
 ) -> None:
     # OSC 1 supplies the pane name as literal text. Profiles decide how to display it.
     # Pass the script through iTerm's command parser without a second round of quoting.
-    bootstrap = 'eval "$(printf %s "$1" | /usr/bin/base64 -D)"'
     on_error = "rc=$?; printf '\\nAgent exited with code %s.\\n' \"$rc\"; exec /bin/zsh -il"
-    commands = []
-    intake_index = 0
-    for name, command in panes:
-        script = f"printf '\\033]1;%s\\007' {shlex.quote(name)} && {command} || {{ {on_error}; }}"
-        encoded = b64encode(script.encode()).decode()
-        commands.append(shlex.join(["/bin/zsh", "-lc", bootstrap, "workstream", encoded]))
-        if args.action == "start" and name.endswith(" (agy)"):
-            intake_index = len(commands)
+    commands = [iterm_command(name, f"{command} || {{ {on_error}; }}") for name, command in panes]
+    intake_index = (
+        next((i for i, (_, _, _, host, _, _) in enumerate(planned, 1) if host == focus_host), 0)
+        if args.action == "start"
+        else 0
+    )
 
     roster = team.roster_dir(thread)
     receipts = roster / "startup"
@@ -522,7 +653,10 @@ def launch_panes(
     team.save(path, receipt)
     try:
         subprocess.run(
-            ["/usr/bin/osascript", "-e", ITERM, args.layout or "split", str(intake_index), *commands], check=True
+            ["/usr/bin/osascript", "-e", ITERM, args.layout or "split", str(intake_index), *commands],
+            check=True,
+            stderr=subprocess.PIPE,
+            text=True,
         )
     except (OSError, subprocess.CalledProcessError) as exc:
         receipt["dispatch_failure"] = (
@@ -531,7 +665,20 @@ def launch_panes(
         # The initial receipt remains available. Preserve the dispatch error.
         with suppress(OSError):
             team.save(path, receipt)
-        raise
+        detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
+        print(
+            "iTerm2 could not open all agent panes. Check for panes that already opened before retrying.\n"
+            "Install iTerm2 if needed. For a macOS Automation denial (-1743), allow your terminal to control "
+            "iTerm2 in System Settings → Privacy & Security → Automation.\n"
+            "To launch manually, run the following in separate terminal panes. "
+            "Use the PATH export in each pane if needed.",
+            file=sys.stderr,
+        )
+        print(f"  export PATH={shlex.quote(pane_path())}", file=sys.stderr)
+        for name, command in panes:
+            print(f"  {name}\n    {command}", file=sys.stderr)
+        print("Add --dry-run to the launch command to preview the panes.", file=sys.stderr)
+        raise ValueError(detail) from exc
 
 
 def registered_workstreams(
@@ -1574,7 +1721,10 @@ def browse_workstreams(thread: str | None = None, project: Path | None = None, i
 
 
 app = App(
-    name="workstream", help=__doc__, version_flags=(), default_parameter=Parameter(negative=(), show_default=False)
+    name="workstream",
+    help=__doc__,
+    version=lambda: version("plannotator-workstreams"),
+    default_parameter=Parameter(negative=(), show_default=False),
 )
 config = App(name="config", help="Read or change workstream settings.", version_flags=())
 app.command(config)
@@ -1603,6 +1753,9 @@ class PaneOptions:
 class LaunchOptions(PaneOptions):
     cwd: Annotated[tuple[str, ...], Parameter(metavar="HOST=DIR", help="Override a host launch directory")] = ()
     layout: Annotated[Literal["split", "tabs"] | None, Parameter(help="iTerm2 layout (defaults to split)")] = None
+    agy_model: Annotated[
+        str, Parameter(metavar="MODEL", help="Antigravity model. Use 'default' for the account's configured model")
+    ] = DEFAULT_AGY_MODEL
 
 
 type LaunchFlags = Annotated[LaunchOptions, Parameter(name="*")]
@@ -1622,6 +1775,23 @@ def browse_or_list() -> None:
         browse_workstreams()
     else:
         list_workstreams(None)
+
+
+@app.command(name="setup")
+def setup_command(
+    *,
+    host: HostOptions = (),
+    skill_dir: Annotated[Path | None, Parameter(help="Override the installed skill directory")] = None,
+) -> None:
+    """Install Workstreams skill links and show Inbox setup commands."""
+    onboarding.setup(host, skill_dir)
+
+
+@app.command(name="doctor")
+def doctor_command(*, host: HostOptions = ()) -> None:
+    """Check the local Workstreams installation and host wiring."""
+    if not onboarding.doctor(host):
+        raise SystemExit(1)
 
 
 @app.command(name="list")
@@ -1831,6 +2001,8 @@ def launch_from_cli(
     args = argparse.Namespace(action=action, thread=thread, task=task, no_codex_memory=no_codex_memory, **vars(options))
     panes = launch_plan(args, launch=True)
     if options.dry_run:
+        if panes:
+            print(f"export PATH={shlex.quote(pane_path())}")
         for name, command in panes:
             print(f"{name}\n  {command}")
 
@@ -1841,7 +2013,7 @@ def start_command(
     /,
     *,
     options: LaunchFlags = LaunchOptions(),
-    task: Annotated[str | None, Parameter(help="Send an Inbox task to agy")] = None,
+    task: Annotated[str | None, Parameter(help="Send an Inbox task to agy or the primary participating host")] = None,
     no_codex_memory: Annotated[bool, Parameter(help="Disable memories for newly launched Codex processes")] = False,
 ) -> None:
     """Launch hosts for a workstream. With no host or session, select installed, unregistered hosts."""
