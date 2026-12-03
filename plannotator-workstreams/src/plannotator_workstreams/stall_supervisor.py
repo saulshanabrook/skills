@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import sleep
+from traceback import extract_tb
 from typing import Any
 from uuid import uuid4
 
@@ -286,10 +287,12 @@ def main() -> None:
             try:
                 previous, running = supervisor.tick(previous)
             except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
-                error = type(exc).__name__
+                frame = extract_tb(exc.__traceback__)[-1]
+                error = f"{type(exc).__name__} in {Path(frame.filename).name}:{frame.lineno} ({frame.name})"
                 if error != last_error:
                     print(
-                        f"Stall supervisor could not sample or send for {thread} ({error}).",
+                        f"{datetime.now(UTC).isoformat()} "
+                        f"Stall supervisor could not sample or send for {thread}: {error}.",
                         file=sys.stderr,
                         flush=True,
                     )

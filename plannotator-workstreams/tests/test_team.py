@@ -684,13 +684,28 @@ class SharedThreadTest(unittest.TestCase):
         self.assertIn("burst19", json.loads((member / "cursor.json").read_text())["seen"])
 
     def test_start_runs_the_installed_watcher_module(self):
-        with patch.object(team.subprocess, "Popen") as spawn:
+        with (
+            patch.dict(
+                os.environ,
+                {"ANTIGRAVITY_LS_ADDRESS": "localhost:1234", "ANTIGRAVITY_CSRF_TOKEN": "fixture"},
+            ),
+            patch.object(team.subprocess, "Popen") as spawn,
+        ):
             self.cli("start", "--host", "agy", "--session", self.ids["agy"])
 
         spawn.assert_called_once()
         command = spawn.call_args.args[0]
         self.assertEqual(command[:6], [sys.executable, "-I", "-B", "-m", team.__name__, "serve"])
         self.assertEqual(spawn.call_args.kwargs["pass_fds"], (int(command[-1]),))
+
+    def test_agy_start_without_native_environment_fails_before_detaching(self):
+        with (
+            patch.dict(os.environ, {"ANTIGRAVITY_LS_ADDRESS": "", "ANTIGRAVITY_CSRF_TOKEN": ""}),
+            patch.object(team.subprocess, "Popen") as spawn,
+            self.assertRaisesRegex(ValueError, "current Antigravity session"),
+        ):
+            self.cli("start", "--host", "agy", "--session", self.ids["agy"])
+        spawn.assert_not_called()
 
     def test_idle_watcher_saves_cursor_for_unaddressed_posts(self):
         member = team.roster_dir(self.thread) / "codex" / self.ids["codex"]
@@ -759,6 +774,7 @@ class SharedThreadTest(unittest.TestCase):
                 ):
                     self.cli("serve", *serve)
                 self.assertNotIn("private-fixture", str(failure.exception))
+                self.assertRegex(str(failure.exception), r"^\d{4}-\d{2}-\d{2}T.*\+00:00 agy watcher:")
                 run.assert_called_once()
                 batch = json.loads((member / "cursor.json").read_text())["pending"]
                 self.assertEqual(batch["token"], "msg_deliver")

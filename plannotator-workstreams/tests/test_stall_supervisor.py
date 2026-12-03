@@ -844,3 +844,26 @@ def test_partial_implements_claim_prevents_unassigned_nudge(implementation):
     clock.now.return_value += timedelta(minutes=1)
     assert worker.tick(None) == (None, True)
     send.assert_not_called()
+
+
+def test_worker_logs_error_location_without_the_exception_message(running, monkeypatch, capsys):
+    worker, *_ = running
+    run_lock = worker.roster / "stall-run.lock"
+    with run_lock.open("a+") as handle:
+        descriptor = os.dup(handle.fileno())
+    monkeypatch.setattr(sys, "argv", ["stall_supervisor", THREAD, str(worker.project), str(descriptor)])
+    monkeypatch.setattr(stalls.subprocess, "check_output", lambda *args, **kwargs: str(worker.data))
+
+    def sample(self, previous):
+        raise ValueError("private fake payload")
+
+    monkeypatch.setattr(stalls.Supervisor, "tick", sample)
+    monkeypatch.setattr(stalls, "sleep", Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        stalls.main()
+    error = capsys.readouterr().err
+    stamp, _, detail = error.partition(" ")
+    assert datetime.fromisoformat(stamp).utcoffset() == timedelta()
+    assert "ValueError in test_stall_supervisor.py:" in detail
+    assert "(sample)" in detail
+    assert "private fake payload" not in detail

@@ -5,7 +5,8 @@ import math
 import re
 import sqlite3
 from collections import Counter, deque
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -13,6 +14,7 @@ from uuid import UUID
 from . import team
 from .handoffs import message_owner, native_owner, registered_by_session
 from .native_idle import codex_top_level, file_version, native_database, stamp
+from .routing_compliance import AGY_TIERS
 from .session_live import session_root
 from .workstream_health import TOKEN_FIELDS
 
@@ -38,6 +40,7 @@ CLAUDE_USAGE_TRAILER = re.compile(
     r"<tool_uses>[0-9]{1,15}</tool_uses>\s*<duration_ms>[0-9]{1,15}</duration_ms>\s*"
     r"</usage>\s*</task-notification>\s*\Z"
 )
+AGY_INVOKE_SUBAGENT = b"type.googleapis.com/exa.cortex.core.tools.InvokeSubagent"
 
 
 type NativeReadEvidence = tuple[set[str | int], set[str | None], set[str | None]]
@@ -115,6 +118,111 @@ def claude_completion(record: dict[str, Any]) -> tuple[str, int | None] | None:
     if not result:
         return task[1], None
     return task[1], int(trailer[1]) if re.search(r"<status>completed</status>", head) else None
+
+
+def protobuf_field(data: bytes | int | None, *path: int) -> bytes | int | None:
+    """Read one singular varint or length-delimited field from a native message."""
+
+    def varint(payload: bytes, offset: int) -> tuple[int, int]:
+        value = 0
+        for shift in range(0, 70, 7):
+            if offset >= len(payload):
+                break
+            byte = payload[offset]
+            offset += 1
+            value |= (byte & 127) << shift
+            if byte < 128 and value < 2**64:
+                return value, offset
+        raise ValueError("invalid native varint")
+
+    for tag in path:
+        if not isinstance(data, bytes):
+            return None
+        offset = 0
+        field = None
+        while offset < len(data):
+            key, offset = varint(data, offset)
+            number, wire = divmod(key, 8)
+            if not 0 < number < 2**29:
+                raise ValueError("invalid native field")
+            if wire == 0:
+                value, offset = varint(data, offset)
+            elif wire == 2:
+                size, offset = varint(data, offset)
+                value = data[offset : offset + size] if number == tag else None
+                offset += size
+            elif wire in (1, 5):
+                offset += 8 if wire == 1 else 4
+                value = None
+            else:
+                raise ValueError("unsupported native wire type")
+            if offset > len(data):
+                raise ValueError("truncated native field")
+            if number == tag:
+                if field is not None or value is None:
+                    raise ValueError("ambiguous native field")
+                field = value
+        data = field
+    return data
+
+
+def agy_requested_tiers(
+    home: Path, parent: str, cutoff: datetime, after: datetime | None
+) -> dict[str, set[str | None]]:
+    """Join allowlisted requested tiers to child UUIDs from agy's native launch steps."""
+    result: dict[str, set[str | None]] = {}
+    try:
+        with native_database(home / "conversations" / f"{parent}.db") as db:
+            if db.execute("SELECT cascade_id FROM trajectory_meta").fetchall() != [(parent,)]:
+                return {}
+            # The transcript JSONL exports resolved models and tool arguments, but omits
+            # the structured child identity. The native tool step stores both.
+            for metadata, payload in db.execute(
+                "SELECT metadata, step_payload FROM steps "
+                "WHERE step_type=132 AND step_format=0 AND instr(step_payload, ?)",
+                (AGY_INVOKE_SUBAGENT,),
+            ):
+                try:
+                    # Step metadata field 1 is the creation Timestamp.
+                    seconds = protobuf_field(metadata, 1, 1)
+                    nanos = protobuf_field(metadata, 1, 2)
+                    if not isinstance(seconds, int) or (
+                        nanos is not None and (not isinstance(nanos, int) or not 0 <= nanos < 10**9)
+                    ):
+                        continue
+                    micros, submicro = divmod(nanos or 0, 1000)
+                    when = datetime.fromtimestamp(seconds, UTC) + timedelta(microseconds=micros)
+                    if (when, submicro) > (cutoff, 0) or after is not None and (when, submicro) <= (after, 0):
+                        continue
+                    # The tool call names invoke_subagent and records its original JSON
+                    # arguments. Tool output 140.2.6 has the typed InvokeSubagent request
+                    # and result, whose fields 1.12 and 2.1 witness tier and child.
+                    if (
+                        protobuf_field(payload, 5, 4, 2) != b"invoke_subagent"
+                        or protobuf_field(payload, 140, 2, 6, 1) != AGY_INVOKE_SUBAGENT
+                    ):
+                        continue
+                    child = protobuf_field(payload, 140, 2, 6, 2, 2, 1)
+                    if not isinstance(child, bytes) or not (owner := native_owner("agy", child.decode("ascii"))):
+                        continue
+                except READ_ERRORS:
+                    continue
+                try:
+                    arguments = protobuf_field(payload, 5, 4, 3)
+                    args = json.loads(arguments) if isinstance(arguments, bytes) else None
+                    tier = args.get("Model") if isinstance(args, dict) else None
+                    if (
+                        not isinstance(tier, str)
+                        or tier not in AGY_TIERS
+                        or protobuf_field(payload, 140, 2, 6, 2, 1, 12) != tier.encode("ascii")
+                    ):
+                        tier = None
+                except READ_ERRORS:
+                    tier = None
+                result.setdefault(owner.session, set()).add(tier)
+    except READ_ERRORS:
+        return {}
+    return result
 
 
 def read_node(
@@ -593,9 +701,31 @@ def project_root(
 ) -> tuple[list[dict[str, Any]], set[str]]:
     rid = f"{host}:{sid}"
     root = new_node(host, sid, rid, None)
-    nodes = [root]
+    nodes = {rid: root}
+    required = {rid}
     reasons = set()
     completions = {}
+
+    def include_child(node: dict[str, Any]) -> bool:
+        # A proved zero can wait for a spare slot. Its descendants may still
+        # be active, in which case they need the ancestor in the report.
+        if node["metered_records"] != 0 or node["subagent_tokens_source"] is not None:
+            chain = [node["id"]]
+            parent_id = node["parent_id"]
+            while parent_id not in required:
+                chain.append(parent_id)
+                parent_id = nodes[parent_id]["parent_id"]
+            if len(required) + len(chain) > NODE_LIMIT:
+                reasons.add("node_limit")
+                return False
+            required.update(chain)
+        nodes[node["id"]] = node
+        return True
+
+    def selected_nodes() -> list[dict[str, Any]]:
+        spare = NODE_LIMIT - len(required)
+        visible = required | set(islice((node_id for node_id in nodes if node_id not in required), spare))
+        return [node for node_id, node in nodes.items() if node_id in visible]
 
     def observe(node: dict[str, Any], path: Path) -> NativeReadEvidence | None:
         try:
@@ -630,7 +760,9 @@ def project_root(
                 node["requested_settings"]["ambiguous"] = True
         for key in keys:
             previous = claude_requests.setdefault(key, node)
-            if previous is not node:
+            # A shared request entirely outside the window contributes zero
+            # in both logs. Keep its key to detect a cross-window duplicate.
+            if previous is not node and (node["metered_records"], previous["metered_records"]) != (0, 0):
                 for candidate in (node, previous):
                     candidate.update(tokens=None, coverage="unknown", metered_records=None)
                     if "overlapping_request_ids" not in candidate["reasons"]:
@@ -663,8 +795,12 @@ def project_root(
                 node = new_node(host, child, rid, rid)
                 evidence = observe(node, path)
                 if evidence is not None or not historical:
-                    if len(seen) >= NODE_LIMIT:
-                        reasons.add("node_limit")
+                    if evidence is not None and child in completions:
+                        count, source = completions[child]
+                        # Counted completions carry a source with an ISO timestamp from stamp().
+                        if count is not None and (after is None or stamp(source["at"]) > after):  # ty: ignore[unsupported-operator]
+                            node.update(subagent_tokens=count, subagent_tokens_source=source)
+                    if not include_child(node):
                         break
                     seen.add(child)
                     if not historical:
@@ -677,18 +813,13 @@ def project_root(
                         except (*READ_ERRORS, AttributeError):
                             pass
                     accept(node, evidence)
-                    if evidence is not None and child in completions:
-                        count, source = completions[child]
-                        # Counted completions carry a source with an ISO timestamp from stamp().
-                        if count is not None and (after is None or stamp(source["at"]) > after):  # ty: ignore[unsupported-operator]
-                            node.update(subagent_tokens=count, subagent_tokens_source=source)
-                    nodes.append(node)
         else:
             database = "state_5.sqlite" if host == "codex" else "conversation_summaries.db"
             with native_database(home / database) as db:
                 pending = deque([root])
                 while pending:
                     parent = pending.popleft()
+                    agy_tiers = None
                     if host == "agy":
                         children = db.execute(
                             """
@@ -705,7 +836,8 @@ def project_root(
                         )
                     for record in children:
                         child = record[0]
-                        if native_owner(host, child) is None or child in seen:
+                        owner = native_owner(host, child)
+                        if owner is None or child in seen:
                             if not historical:
                                 reasons.add("unverified_child_identity")
                             continue
@@ -738,15 +870,22 @@ def project_root(
                         else:
                             include = observe(node, path) is not None or not historical
                         if include:
-                            if len(seen) >= NODE_LIMIT:
-                                reasons.add("node_limit")
-                                return nodes, reasons
-                            seen.add(child)
-                            nodes.append(node)
-                            pending.append(node)
+                            if include_child(node):
+                                if host == "agy":
+                                    if agy_tiers is None:
+                                        agy_tiers = agy_requested_tiers(home, parent["session"], cutoff, after)
+                                    tiers = agy_tiers.get(owner.session, set())
+                                    if len(tiers) == 1 and None not in tiers:
+                                        node["requested_settings"]["tier"] = next(iter(tiers))
+                                    elif len(tiers) > 1:
+                                        node["requested_settings"]["ambiguous"] = True
+                                seen.add(child)
+                                pending.append(node)
+                            elif len(required) == NODE_LIMIT:
+                                return selected_nodes(), reasons
     except READ_ERRORS:
         reasons.add("incomplete_native_tree")
-    return nodes, reasons
+    return selected_nodes(), reasons
 
 
 def usage_snapshot(

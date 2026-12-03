@@ -252,6 +252,100 @@ class NativeUsageTests(unittest.TestCase):
         self.assertIsNone(self.snapshot()["nodes"][0]["planner_tool_calls"])
         self.assertIsNone(self.snapshot()["nodes"][0]["compactions"])
 
+    def test_agy_requested_tier_requires_dated_native_launch_with_exact_child_identity(self):
+        root = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
+        self.register("agy", root)
+        row = {
+            "type": "PLANNER_RESPONSE",
+            "created_at": AT,
+            "step_index": 0,
+            "model": "gemini-4-neon-high",
+            "input_tokens": 4,
+            "output_tokens": 1,
+        }
+        self.log(root, row, dict(row, step_index=1, created_at=NOW.isoformat()))
+        child = self.home / "brain" / CHILD / ".system_generated/logs/transcript.jsonl"
+        self.log(child, row, dict(row, step_index=1, created_at=NOW.isoformat()))
+        with closing(sqlite3.connect(self.home / "conversation_summaries.db")) as db, db:
+            db.executescript(
+                "CREATE TABLE conversation_summaries(conversation_id,parent_conversation_id);"
+                "CREATE TABLE conversation_parents(conversation_id,parent_id);"
+            )
+            db.execute("INSERT INTO conversation_parents VALUES (?,?)", (CHILD, ROOT))
+        observed = self.snapshot(after=CUTOFF)["nodes"][1]
+        self.assertEqual(observed["settings"], {"model": "gemini-4-neon-high"})
+        self.assertNotIn("tier", observed["requested_settings"])
+
+        def varint(number):
+            data = bytearray()
+            while number >= 128:
+                data.append((number & 127) | 128)
+                number >>= 7
+            data.append(number)
+            return data
+
+        def field(tag, value):
+            if isinstance(value, int):
+                return varint(tag * 8) + varint(value)
+            return varint(tag * 8 + 2) + varint(len(value)) + value
+
+        def launch(child_id, model, typed_model, *, args=None):
+            if args is None:
+                args = json.dumps({"Model": model, "Prompt": "PRIVATE"}).encode()
+            request = field(2, b"invoke_subagent") + field(3, args)
+            identity = field(2, field(1, child_id.encode()))
+            detail = field(1, field(12, typed_model.encode())) + identity
+            result = field(6, field(1, b"type.googleapis.com/exa.cortex.core.tools.InvokeSubagent") + field(2, detail))
+            return field(5, field(4, request)) + field(140, field(2, result))
+
+        db_path = self.home / "conversations" / f"{ROOT}.db"
+        db_path.parent.mkdir()
+        with closing(sqlite3.connect(db_path)) as db:
+            db.executescript(
+                "CREATE TABLE trajectory_meta(cascade_id);"
+                "CREATE TABLE steps(step_type, step_format, metadata, step_payload);"
+            )
+            db.execute("INSERT INTO trajectory_meta VALUES (?)", (ROOT,))
+            invoked = datetime.fromisoformat(LATER)
+            seconds = field(1, int(invoked.timestamp()))
+            metadata = field(1, seconds)
+            entries = [(132, 0, metadata, launch(CHILD, "inherit", "inherit"))]
+            # A response for a different child, in this correctly identified native
+            # parent, supplies no setting for the child in the usage tree.
+            entries.append((132, 0, metadata, launch(GRANDCHILD, "flash", "flash")))
+            db.executemany("INSERT INTO steps VALUES (?,?,?,?)", entries)
+            db.commit()
+            parent, node = self.snapshot(after=CUTOFF)["nodes"]
+            self.assertEqual(node["requested_settings"], {"model": None, "effort": None, "tier": "inherit"})
+            self.assertEqual(
+                classify_route("agy", "frontier", node, table_pin=TABLE_PIN, parent_settings=parent["settings"])[
+                    "verdict"
+                ],
+                "primary",
+            )
+            self.assertNotIn("tier", self.snapshot(until=CUTOFF)["nodes"][1]["requested_settings"])
+            self.assertNotIn("tier", self.snapshot(after=invoked)["nodes"][1]["requested_settings"])
+            db.execute("UPDATE steps SET metadata=?", (field(1, seconds + field(2, 1)),))
+            db.commit()
+            self.assertNotIn("tier", self.snapshot(until=invoked)["nodes"][1]["requested_settings"])
+            self.assertEqual(self.snapshot(after=invoked)["nodes"][1]["requested_settings"]["tier"], "inherit")
+            db.execute("UPDATE trajectory_meta SET cascade_id=?", (GRANDCHILD,))
+            db.commit()
+            self.assertNotIn("tier", self.snapshot(after=CUTOFF)["nodes"][1]["requested_settings"])
+            db.execute("UPDATE trajectory_meta SET cascade_id=?", (ROOT,))
+            db.execute("UPDATE steps SET step_payload=?", (launch(CHILD, "inherit", "pro"),))
+            db.commit()
+            self.assertNotIn("tier", self.snapshot(after=CUTOFF)["nodes"][1]["requested_settings"])
+            db.executemany("INSERT INTO steps VALUES (?,?,?,?)", entries)
+            db.commit()
+            self.assertTrue(self.snapshot(after=CUTOFF)["nodes"][1]["requested_settings"]["ambiguous"])
+            db.execute(
+                "UPDATE steps SET step_payload=? WHERE step_payload=?",
+                (launch(CHILD, "inherit", "inherit", args=b"PRIVATE malformed"), launch(CHILD, "inherit", "pro")),
+            )
+            db.commit()
+            self.assertTrue(self.snapshot(after=CUTOFF)["nodes"][1]["requested_settings"]["ambiguous"])
+
     def test_stale_report_and_overlapping_claude_request(self):
         root = self.home / "projects/proj" / (ROOT + ".jsonl")
         self.register("claude", root)
@@ -1041,6 +1135,78 @@ class NativeUsageTests(unittest.TestCase):
         ):
             self.log(path, *rows)
             self.assertIsNone(self.snapshot(after=start)["nodes"][1]["tokens"])
+
+    def test_after_cap_prioritizes_active_children_and_their_ancestors(self):
+        root = self.codex_log(self.counter(AT, 4, 1), self.counter(LATER, 9, 3))
+        active = str(UUID(int=4))
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+            for sid, parent in ((CHILD, ROOT), (GRANDCHILD, ROOT), (active, GRANDCHILD)):
+                path = root.with_name(f"rollout-{sid}.jsonl")
+                counter = self.counter(AT, 2, 1)
+                counter["payload"]["thread_id"] = sid
+                stop = {
+                    "type": "event_msg",
+                    "timestamp": AT,
+                    "payload": {"type": "task_complete", "turn_id": "child-turn", "thread_id": sid},
+                }
+                rows = [counter, stop]
+                if sid == active:
+                    end = self.counter(LATER, 6, 3)
+                    end["payload"]["thread_id"] = sid
+                    rows.append(end)
+                self.log(
+                    path,
+                    {
+                        "type": "session_meta",
+                        "timestamp": AT,
+                        "payload": {"id": sid, "source": {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}},
+                    },
+                    *rows,
+                )
+                db.execute("INSERT INTO threads VALUES (?,?)", (sid, str(path)))
+                db.execute("INSERT INTO thread_spawn_edges VALUES (?,?)", (parent, sid))
+        with patch.object(usage, "NODE_LIMIT", 3):
+            report = self.snapshot(after=CUTOFF)
+            capped_lifetime = self.snapshot()
+        self.assertEqual([row["session"] for row in report["nodes"]], [ROOT, GRANDCHILD, active])
+        self.assertEqual(report["nodes"][2]["parent_id"], report["nodes"][1]["id"])
+        self.assertEqual(report["nodes"][1]["metered_records"], 0)
+        self.assertEqual(report["reasons"], [])
+        self.assertEqual(report["coverage"], "complete")
+        self.assertEqual(report["totals"]["tokens"]["codex"], {"input_tokens": 9, "output_tokens": 4})
+        self.assertEqual(capped_lifetime["reasons"], ["node_limit"])
+        with patch.object(usage, "NODE_LIMIT", 2):
+            missing = self.snapshot(after=CUTOFF)
+        self.assertEqual(missing["reasons"], ["node_limit"])
+        self.assertIsNone(missing["totals"]["tokens"]["codex"])
+
+    def test_after_cap_keeps_uncertain_claude_children_and_detects_omitted_overlap(self):
+        root = self.home / "projects/proj" / (ROOT + ".jsonl")
+        self.register("claude", root)
+        row = {
+            "type": "assistant",
+            "timestamp": LATER,
+            "sessionId": ROOT,
+            "message": {"id": "root", "usage": {"input_tokens": 7, "output_tokens": 2}},
+        }
+        self.log(root, row)
+        old, uncertain = "a000001", "a000002"
+        subagents = root.parent / ROOT / "subagents"
+        self.log(
+            subagents / f"agent-{old}.jsonl",
+            dict(row, timestamp=AT, agentId=old, isSidechain=True),
+        )
+        self.log(
+            subagents / f"agent-{uncertain}.jsonl",
+            dict(row, timestamp=AT, agentId=uncertain, isSidechain=True, message={"id": "child"}),
+        )
+        with patch.object(usage, "NODE_LIMIT", 2):
+            report = self.snapshot(after=CUTOFF)
+        self.assertEqual([node["session"] for node in report["nodes"]], [ROOT, uncertain])
+        self.assertEqual(report["nodes"][0]["reasons"], ["overlapping_request_ids"])
+        self.assertIn("no_verified_counters", report["nodes"][1]["reasons"])
+        self.assertEqual(report["coverage"], "incomplete")
+        self.assertIsNone(report["totals"]["tokens"]["claude"])
 
     def test_preexisting_claude_and_agy_children_need_full_dated_request_counters(self):
         claude = self.home / "projects/proj" / (ROOT + ".jsonl")

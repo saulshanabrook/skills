@@ -15,6 +15,7 @@ import tempfile
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, make_dataclass, replace
+from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPException
 from itertools import chain
 from pathlib import Path
@@ -1754,6 +1755,10 @@ def codex_queue_available(session: str) -> bool:
         return conn.execute("SELECT 1 FROM queued_items WHERE thread_id = ? LIMIT 1", (session,)).fetchone() is None
 
 
+class DeliveryError(RuntimeError):
+    """A watcher failure with a safe message for the delivery log."""
+
+
 def deliver(host: str, session: str, batch: WakeBatch) -> str:
     if host == "codex":
         command = ["codex", "queue", "--thread", session, "--message", batch["text"], "--resume"]
@@ -1765,7 +1770,7 @@ def deliver(host: str, session: str, batch: WakeBatch) -> str:
         result = subprocess.run(command, capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
         # TimeoutExpired includes the command arguments, including the private wake text.
-        raise RuntimeError(f"{host} delivery timed out. Check the destination before retrying.") from None
+        raise DeliveryError(f"{host} delivery timed out. Check the destination before retrying.") from None
     if host == "agy":
         try:
             response = json.loads(result.stdout)
@@ -1780,7 +1785,7 @@ def deliver(host: str, session: str, batch: WakeBatch) -> str:
                 and "csrf" in error.casefold()
             )
         ):
-            raise RuntimeError(
+            raise DeliveryError(
                 "Antigravity server connection or CSRF rejected. The batch remains pending. "
                 "Check the destination, then run workstream-thread start from the current Antigravity session."
             )
@@ -1790,9 +1795,9 @@ def deliver(host: str, session: str, batch: WakeBatch) -> str:
             or not isinstance(response.get("response"), dict)
             or "sendMessage" not in response["response"]
         ):
-            raise RuntimeError("Unconfirmed agy delivery. Check the destination before retrying.")
+            raise DeliveryError("Unconfirmed agy delivery. Check the destination before retrying.")
     if result.returncode:
-        raise RuntimeError(f"{host} delivery exited {result.returncode}. Check the destination before retrying.")
+        raise DeliveryError(f"{host} delivery exited {result.returncode}. Check the destination before retrying.")
     return "queued; inspect resume warning" if result.stderr.strip() else "accepted by host"
 
 
@@ -2194,6 +2199,13 @@ def main() -> None:
                 except BlockingIOError:
                     print("A watcher is already running for this session and thread.")
                     return
+                if host == "agy" and not all(
+                    os.environ.get(key) for key in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN")
+                ):
+                    raise ValueError(
+                        "Start the watcher from the current Antigravity session. "
+                        "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are required."
+                    )
                 proc = subprocess.Popen(
                     [
                         sys.executable,
@@ -2218,21 +2230,35 @@ def main() -> None:
                 )
             print(f"Watcher PID {proc.pid}. Delivery log: {member / 'delivery.log'}")
             return
-        guard = os.fdopen(a.lock_fd) if a.lock_fd is not None else lock(member / "watch.lock", blocking=False)
-        with guard:
-            ready = (lambda: codex_queue_available(session)) if host == "codex" else None
-            while (member / "enabled").exists():
-                batch = wait_batch(member, ready)
-                if batch:
-                    gate = lock(task.parent / f"codex-{session}.lock") if ready else contextlib.nullcontext()
-                    with gate:
-                        if not (member / "enabled").exists():
-                            break
-                        if ready is not None and not ready():
-                            continue
-                        receipt = deliver(host, session, batch)
-                        print(time.time(), batch["token"], receipt, flush=True)
-                        acknowledge(member, batch["token"])
+        try:
+            guard = os.fdopen(a.lock_fd) if a.lock_fd is not None else lock(member / "watch.lock", blocking=False)
+            with guard:
+                ready = (lambda: codex_queue_available(session)) if host == "codex" else None
+                while (member / "enabled").exists():
+                    batch = wait_batch(member, ready)
+                    if batch:
+                        gate = lock(task.parent / f"codex-{session}.lock") if ready else contextlib.nullcontext()
+                        with gate:
+                            if not (member / "enabled").exists():
+                                break
+                            if ready is not None and not ready():
+                                continue
+                            receipt = deliver(host, session, batch)
+                            print(time.time(), batch["token"], receipt, flush=True)
+                            acknowledge(member, batch["token"])
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            TypeError,
+            KeyError,
+            subprocess.SubprocessError,
+            sqlite3.Error,
+        ) as exc:
+            detail = str(exc) if isinstance(exc, DeliveryError) else type(exc).__name__
+            if isinstance(exc, OSError) and exc.errno is not None:
+                detail += f" (errno {exc.errno})"
+            raise DeliveryError(f"{datetime.now(UTC).isoformat()} {host} watcher: {detail}") from None
 
 
 @contextlib.contextmanager
