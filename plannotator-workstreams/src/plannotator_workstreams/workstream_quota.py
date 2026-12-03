@@ -1,4 +1,4 @@
-"""Read provider quota on demand and assess the local snapshots used by status."""
+"""Collect provider quota and assess the local snapshots used by status."""
 
 import ctypes
 import errno
@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from selectors import EVENT_READ, DefaultSelector
 from tempfile import NamedTemporaryFile
@@ -22,6 +22,7 @@ from .native_idle import stamp
 
 SOURCES = {"codex": "Codex app-server", "agy": "agy usage", "claude": "Claude status line cache"}
 PROVIDER_TIMEOUT = 3.0
+REFRESH_INTERVAL = timedelta(minutes=5)
 MAX_BYTES = 256 * 1024
 AGY_UNTOUCHED = "1970-01-01T00:00:00Z"
 AGY_POOLS = {"gemini-5h": "gemini", "gemini-weekly": "gemini", "3p-5h": "3p", "3p-weekly": "3p"}
@@ -513,43 +514,69 @@ def cached_quota(now: datetime) -> dict[str, dict[str, object]]:
     return {host: quota_detail(read_cached_quota(host, now), now, host=host, include_badge=True) for host in team.HOSTS}
 
 
+def collect_quota(host: str, *, cache_unknown: bool) -> ProviderQuota:
+    source = SOURCES[host]
+    reader, adapter = (read_codex, codex_windows) if host == "codex" else (read_agy, agy_windows)
+    try:
+        payload, captured = reader()
+        result = ProviderQuota(source, adapter(payload), captured_at=captured.isoformat())
+    except FileNotFoundError:
+        return ProviderQuota(source, reason="provider CLI missing")
+    except TimeoutError, subprocess.TimeoutExpired:
+        return ProviderQuota(source, reason="provider timed out")
+    except ValueError, RecursionError:
+        return ProviderQuota(source, reason="invalid provider response")
+    except OSError, subprocess.SubprocessError, RuntimeError:
+        return ProviderQuota(source, reason="provider request failed")
+    if cache_unknown or any(
+        assess_window(window, captured, captured, host=host).used_percent is not None for window in result.windows
+    ):
+        with suppress(OSError, ValueError):
+            write_quota_cache(
+                host,
+                {
+                    "captured_at": result.captured_at,
+                    "windows": [
+                        {key: value for key, value in asdict(window).items() if value is not None}
+                        for window in result.windows
+                    ],
+                },
+            )
+    if not result.windows:
+        result.reason = "no quota windows reported"
+    return result
+
+
+def refresh_quota(now: datetime | None = None) -> None:
+    """Run at most one periodic attempt per state root, even across supervisor restarts."""
+    directory = quota_cache_path("codex").parent
+    attempt = directory / "refresh-attempt"
+    with suppress(OSError, ValueError):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with team.lock(directory / "refresh.lock", blocking=False):
+            now = now or datetime.now(UTC)
+            last_attempt = None
+            with suppress(FileNotFoundError):
+                last_attempt = stamp(read_bounded_file(attempt)[0].decode())
+            if last_attempt is not None and timedelta(0) <= now - last_attempt < REFRESH_INTERVAL:
+                return
+            # Charge the interval before contacting either provider, including failed attempts.
+            atomic_write(attempt, now.isoformat().encode())
+            for host in ("codex", "agy"):
+                collect_quota(host, cache_unknown=False)
+
+
 def show_quota(hosts: list[str], claude_cache: Path | None, *, as_json: bool) -> None:
     providers = {}
     as_of = datetime.now(UTC)
-    for host, source in SOURCES.items():
+    for host in SOURCES:
         if hosts and host not in hosts:
             continue
-        try:
-            if host == "claude":
-                as_of = datetime.now(UTC)
-                result = read_cached_quota(host, as_of, claude_cache)
-            else:
-                reader, adapter = (read_codex, codex_windows) if host == "codex" else (read_agy, agy_windows)
-                payload, captured = reader()
-                result = ProviderQuota(source, adapter(payload), captured_at=captured.isoformat())
-                with suppress(OSError, ValueError):
-                    write_quota_cache(
-                        host,
-                        {
-                            "captured_at": result.captured_at,
-                            "windows": [
-                                {key: value for key, value in asdict(window).items() if value is not None}
-                                for window in result.windows
-                            ],
-                        },
-                    )
-        except FileNotFoundError:
-            result = ProviderQuota(source, reason="provider CLI missing")
-        except TimeoutError, subprocess.TimeoutExpired:
-            result = ProviderQuota(source, reason="provider timed out")
-        except ValueError, RecursionError:
-            result = ProviderQuota(source, reason="invalid provider response")
-        except OSError, subprocess.SubprocessError, RuntimeError:
-            result = ProviderQuota(source, reason="provider request failed")
-        if not result.windows and result.reason is None:
-            result.reason = "no quota windows reported"
-        providers[host] = result
-        if host != "claude":
+        if host == "claude":
+            as_of = datetime.now(UTC)
+            providers[host] = read_cached_quota(host, as_of, claude_cache)
+        else:
+            providers[host] = collect_quota(host, cache_unknown=True)
             as_of = datetime.now(UTC)
 
     for result in providers.values():

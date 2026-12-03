@@ -20,7 +20,7 @@ from .handoffs import (
     project_handoffs,
     registered_by_session,
 )
-from .native_idle import agy_idle, codex_idle, codex_top_level, file_version, log_records, stamp
+from .native_idle import agy_idle, codex_idle, codex_terminal, codex_top_level, file_version, log_records, stamp
 from .session_live import is_session_live
 from .startup_health import startup_findings
 from .workstream_model import (
@@ -286,7 +286,11 @@ def native_observations(
     if readable_tail:
         try:
             if host == "codex":
-                idle = codex_idle(path, session, rows, now, read_limit, deadline=deadline)
+                root_end = codex_terminal(rows, session, None, now)
+                if root_end and file_version(path) == initial:
+                    if root_end.kind == "task_complete" and not root_end.late_children:
+                        completion = {"kind": root_end.kind, "at": root_end.at.isoformat()}
+                    idle = codex_idle(path, session, root_end, now, read_limit, deadline=deadline)
             elif host == "agy":
                 idle = agy_idle(path, session, latest, now)
             elif host == "claude" and pending_counts_clear and completion:
@@ -295,6 +299,8 @@ def native_observations(
                     idle = completion
             if idle and file_version(path) != initial:
                 idle = None
+            elif host == "codex" and idle and idle["kind"] == "task_complete":
+                completion = {key: idle[key] for key in ("kind", "at")}
         except OSError, ValueError, sqlite3.Error:
             idle = None
     if deadline is not None:

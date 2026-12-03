@@ -4,6 +4,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from textwrap import dedent
 from time import monotonic
+from unittest.mock import Mock
 
 import pytest
 
@@ -16,6 +17,48 @@ NOW = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
 @pytest.fixture(autouse=True)
 def quota_state(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
+def test_periodic_quota_refresh_shares_a_lease_and_persists_attempts(monkeypatch):
+    deadline = NOW + timedelta(hours=2)
+    previous = NOW - timedelta(minutes=5)
+    quota.write_quota_cache(
+        "codex",
+        {
+            "captured_at": previous.isoformat(),
+            "windows": [{"used_percent": 15, "window_minutes": 300, "reset_at": deadline.isoformat()}],
+        },
+    )
+    older_codex = quota.quota_cache_path("codex").read_bytes()
+    agy_sample = {"remaining_fraction": 0.25, "reset_time": deadline.isoformat()}
+    agy = Mock(
+        side_effect=[
+            ({"command": {"data": {"groups": [{"buckets": [agy_sample]}]}}}, NOW),
+            ({"command": {"data": {"groups": []}}}, NOW + quota.REFRESH_INTERVAL),
+        ]
+    )
+    codex_sample = {"usedPercent": 16, "windowDurationMins": 300, "resetsAt": int(deadline.timestamp())}
+    codex = Mock(side_effect=[TimeoutError, ({"rateLimits": {"primary": codex_sample}}, NOW + quota.REFRESH_INTERVAL)])
+    monkeypatch.setattr(quota, "read_codex", codex)
+    monkeypatch.setattr(quota, "read_agy", agy)
+    with quota.team.lock(quota.quota_cache_path("codex").parent / "refresh.lock"):
+        quota.refresh_quota(NOW)
+    codex.assert_not_called()
+    agy.assert_not_called()
+
+    quota.refresh_quota(NOW)
+    quota.refresh_quota(NOW + timedelta(minutes=1))
+    codex.assert_called_once_with()
+    agy.assert_called_once_with()
+    assert quota.quota_cache_path("codex").read_bytes() == older_codex
+    assert quota.cached_quota(NOW)["agy"]["captured_at"] == NOW.isoformat()
+    assert not quota.quota_cache_path("claude").exists()
+
+    quota.refresh_quota(NOW + quota.REFRESH_INTERVAL)
+    assert codex.call_count == agy.call_count == 2
+    cached = quota.cached_quota(NOW + quota.REFRESH_INTERVAL)
+    assert cached["codex"]["captured_at"] == (NOW + quota.REFRESH_INTERVAL).isoformat()
+    assert cached["agy"]["captured_at"] == NOW.isoformat()
 
 
 def test_agy_reads_only_native_buckets_and_does_not_invent_an_untouched_reset():

@@ -20,6 +20,7 @@ THREAD = "msg_stall"
 SOURCE = "msg_accept"
 SID = str(UUID(int=1))
 NOW = datetime(2026, 11, 30, 12, 20, tzinfo=UTC)
+CODEX_CHILD_END = NOW - timedelta(seconds=1)
 
 
 def event(mid=SOURCE, at="2026-11-30T12:05:00Z", **changes):
@@ -58,6 +59,37 @@ def running(tmp_path, monkeypatch, request):
             + "\n"
         )
         monkeypatch.setattr(workstream_health, "is_session_live", lambda _: True)
+    elif host == "codex":
+        parent_end = NOW.replace(minute=10)
+        child = str(UUID(int=2))
+        native = root / "sessions/2026/11/30"
+        native.mkdir(parents=True)
+        log = native / f"rollout-test-{SID}.jsonl"
+        child_log = native / f"rollout-test-{child}.jsonl"
+        for sid, path, source, ended in (
+            (SID, log, "cli", parent_end),
+            (child, child_log, {"subagent": {"thread_spawn": {"parent_thread_id": SID}}}, CODEX_CHILD_END),
+        ):
+            rows = [
+                {"type": "session_meta", "payload": {"id": sid, "source": source}},
+                {
+                    "type": "event_msg",
+                    "timestamp": ended.isoformat(),
+                    "payload": {"type": "task_complete", "thread_id": sid, "turn_id": f"{sid}-turn"},
+                },
+            ]
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        with closing(sqlite3.connect(root / "state_5.sqlite")) as state, state:
+            state.executescript(
+                """
+                CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT);
+                CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT PRIMARY KEY, status TEXT);
+                """
+            )
+            state.executemany("INSERT INTO threads VALUES (?, ?)", [(SID, str(log)), (child, str(child_log))])
+            state.execute("INSERT INTO thread_spawn_edges VALUES (?, ?, 'open')", (SID, child))
+        with closing(sqlite3.connect(root / "queue_1.sqlite")) as queue, queue:
+            queue.execute("CREATE TABLE queued_items (thread_id TEXT)")
     else:
         log = root / "brain" / SID / ".system_generated/logs/transcript.jsonl"
         log.parent.mkdir(parents=True)
@@ -109,15 +141,27 @@ def running(tmp_path, monkeypatch, request):
     monkeypatch.setattr(team, "journal_for", Mock(return_value=journal))
     monkeypatch.setattr(stalls, "datetime", clock)
     monkeypatch.setattr(stalls, "observe", lambda thread, **kw: observe(thread, clock.now(), **kw))
+    monkeypatch.setattr(stalls, "refresh_quota", Mock())
     send = Mock(return_value={"thread_id": THREAD, "message_id": "msg_wake"})
     monkeypatch.setattr(team, "send_launcher_message", send)
-    presence = root / "presence"
+    presence = root / ("thread-writer-locks" if host == "codex" else "presence")
     presence.mkdir()
-    watcher = (member / "watch.lock").open("a+") if host == "agy" else nullcontext()
+    watcher = (member / "watch.lock").open("a+") if host in team.STALL_WATCH_HOSTS else nullcontext()
     with watcher as guard, team.lock(presence / f"{SID}.lock"):
         if guard:
             fcntl.flock(guard, fcntl.LOCK_EX)
         yield worker, root, member, journal, window, clock, send, guard
+
+
+def test_only_open_supervisor_ticks_request_quota_refresh(running):
+    worker, _, _, _, window, _, _, _ = running
+    worker.tick(None)
+    stalls.refresh_quota.assert_called_once_with()
+
+    window["resolved_at"] = NOW.isoformat()
+    assert worker.tick(None) == (None, False)
+    assert worker.tick(None) == (None, False)
+    stalls.refresh_quota.assert_called_once_with()
 
 
 def test_real_observation_and_registered_watcher_deliver_exactly_one_nudge(running, monkeypatch):
@@ -480,6 +524,33 @@ def test_native_completion_must_be_five_minutes_old_before_either_qualifying_sam
     first, _ = worker.tick(None)
     assert first.changed_at is None
     clock.now.return_value = NOW.replace(minute=16)
+    worker.tick(first)
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_codex_child_progress_defers_a_nudge_and_keeps_the_parent_input_boundary(running):
+    worker, _, _, _, window, clock, send, _ = running
+    observed = observe(window, clock.now(), inspect_native=True)
+    assert observed["idle"] == "all_idle"
+    assert observed["sessions"][0]["idle_evidence"]["completion"] == {
+        "kind": "task_complete",
+        "at": NOW.replace(minute=10).isoformat(),
+        "progress_at": CODEX_CHILD_END.isoformat(),
+    }
+    newer_input = window["messages"][0] | {"created_at": NOW.replace(minute=12).isoformat()}
+    assert observe(window | {"messages": [newer_input]}, clock.now(), inspect_native=True)["idle"] == "unknown"
+
+    for minute in (20, 21):
+        clock.now.return_value = NOW.replace(minute=minute)
+        assert worker.tick(None) == (None, True)
+    send.assert_not_called()
+
+    clock.now.return_value = CODEX_CHILD_END + stalls.STALL_AFTER
+    first, _ = worker.tick(None)
+    assert first.candidate.progress == CODEX_CHILD_END
+    send.assert_not_called()
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
     worker.tick(first)
     send.assert_called_once()
 

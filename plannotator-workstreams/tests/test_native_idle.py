@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 
 from plannotator_workstreams.workstream_health import native_observations
 
@@ -49,7 +50,7 @@ class NativeIdleTests(unittest.TestCase):
     def test_agy_checks_both_link_sources_and_keeps_the_roots_own_time(self):
         db = self.agy_tree()
         result = native_observations(self.log, "agy", "root", NOW)
-        self.assertEqual(result["idle_completion"], {"kind": "CASCADE_RUN_STATUS_IDLE", "at": AT})
+        self.assertEqual(result["idle_completion"], {"kind": "CASCADE_RUN_STATUS_IDLE", "at": AT, "progress_at": LATER})
         self.assertIsNone(result["completion"])
         original = sqlite3.connect(":memory:")
         self.addCleanup(original.close)
@@ -90,13 +91,32 @@ class NativeIdleTests(unittest.TestCase):
         )
         self.assertEqual(
             native_observations(self.log, "agy", "root", NOW)["idle_completion"],
-            {"kind": "CASCADE_RUN_STATUS_IDLE", "at": "2026-11-30T12:00:00.431030+00:00"},
+            {"kind": "CASCADE_RUN_STATUS_IDLE", "at": "2026-11-30T12:00:00.431030+00:00", "progress_at": LATER},
         )
 
     def test_agy_refuses_a_stale_summary_or_wrong_registration(self):
         self.agy_tree()
         self.assertIsNone(native_observations(self.log, "agy", "other", NOW)["idle_completion"])
         self.log.write_text(json.dumps({"type": "USER_INPUT", "created_at": LATER}) + "\n")
+        self.assertIsNone(native_observations(self.log, "agy", "root", NOW)["idle_completion"])
+
+    def test_full_agy_scan_checks_every_linked_descendant_in_a_large_tree(self):
+        db = self.agy_tree()
+        db.executemany(
+            "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 0, 0, ?, ?, 'root')",
+            [(f"child-{index}", LATER, AT) for index in range(82)],
+        )
+        observed = native_observations(self.log, "agy", "root", NOW)
+        self.assertEqual(
+            observed["idle_completion"], {"kind": "CASCADE_RUN_STATUS_IDLE", "at": AT, "progress_at": LATER}
+        )
+        bounded = native_observations(self.log, "agy", "root", NOW, deadline=monotonic() + 2)
+        self.assertIsNone(bounded.get("idle_completion"))
+
+        db.execute(
+            "UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1 "
+            "WHERE conversation_id='child-0'"
+        )
         self.assertIsNone(native_observations(self.log, "agy", "root", NOW)["idle_completion"])
 
     def rollout(self, sid, parent=None, *, event="task_complete", when=AT):
@@ -151,13 +171,85 @@ class NativeIdleTests(unittest.TestCase):
                 obs = native_observations(self.log, "codex", "root", NOW)
                 stop = {"kind": "task_complete", "at": AT}
                 self.assertEqual(obs["completion"], stop)
-                self.assertEqual(obs["idle_completion"], stop if sid == "unrelated" else None)
+                self.assertEqual(obs["idle_completion"], stop | {"progress_at": LATER} if sid == "unrelated" else None)
                 queue.execute("DELETE FROM queued_items")
         self.rollout("root", event="turn_aborted")
         obs = native_observations(self.log, "codex", "root", NOW)
         self.assertIsNone(obs["completion"])
-        self.assertEqual(obs["idle_completion"], {"kind": "turn_aborted", "at": AT})
+        self.assertEqual(obs["idle_completion"], {"kind": "turn_aborted", "at": AT, "progress_at": LATER})
         state.execute("DELETE FROM threads WHERE id='grandchild'")
+        self.assertIsNone(native_observations(self.log, "codex", "root", NOW)["idle_completion"])
+
+    def test_codex_ignores_late_child_completion_on_an_observed_older_turn(self):
+        state, _ = self.codex_tree()
+        child = "019acdfd-67c0-7dd0-b101-43eff438fcec"
+        state.execute("INSERT INTO threads VALUES (?, ?)", (child, str(self.rollout(child, "root", when=LATER))))
+        state.execute("INSERT INTO thread_spawn_edges VALUES ('root', ?, 'open')", (child,))
+        end = {
+            "type": "event_msg",
+            "timestamp": LATER,
+            "payload": {"type": "task_complete", "thread_id": "root", "turn_id": "newer-turn"},
+        }
+        base = self.log.read_text() + json.dumps(end) + "\n"
+        late = {
+            "type": "event_msg",
+            "timestamp": "2026-11-30T12:08:00+00:00",
+            "payload": {
+                "type": "item_completed",
+                "thread_id": "root",
+                "turn_id": "root-turn",
+                "item": {
+                    "type": "SubAgentActivity",
+                    "kind": "completed",
+                    "id": "child-activity",
+                    "agent_thread_id": child,
+                    "agent_path": "/root/child",
+                    "model": None,
+                    "reasoning_effort": None,
+                },
+                "started_at_ms": 1796040000000,
+                "completed_at_ms": 1796040480000,
+            },
+        }
+        self.log.write_text(base + json.dumps(late) + "\n")
+        observed = native_observations(self.log, "codex", "root", NOW)
+        boundary = {"kind": "task_complete", "at": LATER}
+        self.assertEqual(observed["idle_completion"], boundary | {"progress_at": late["timestamp"]})
+        self.assertEqual(observed["completion"], boundary)
+
+        state.execute("DELETE FROM thread_spawn_edges WHERE child_thread_id=?", (child,))
+        observed = native_observations(self.log, "codex", "root", NOW)
+        self.assertIsNone(observed["idle_completion"])
+        self.assertIsNone(observed["completion"])
+        state.execute("INSERT INTO thread_spawn_edges VALUES ('root', ?, 'open')", (child,))
+
+        started = {
+            "type": "event_msg",
+            "timestamp": "2026-11-30T12:10:00+00:00",
+            "payload": {"type": "task_started", "thread_id": "root", "turn_id": "next-turn"},
+        }
+        with self.log.open("a") as stream:
+            stream.write(json.dumps(started) + "\n")
+        self.assertIsNone(native_observations(self.log, "codex", "root", NOW)["idle_completion"])
+
+        for changed in ({"turn_id": "unobserved-turn"}, {"completed_at_ms": True}):
+            with self.subTest(changed=changed):
+                self.log.write_text(base + json.dumps(late | {"payload": late["payload"] | changed}) + "\n")
+                self.assertIsNone(native_observations(self.log, "codex", "root", NOW)["idle_completion"])
+
+    def test_full_codex_scan_checks_every_open_edge_in_a_large_tree(self):
+        state, _ = self.codex_tree()
+        for index in range(100):
+            sid = f"child-{index}"
+            state.execute("INSERT INTO threads VALUES (?, ?)", (sid, str(self.rollout(sid, "root", when=LATER))))
+            state.execute("INSERT INTO thread_spawn_edges VALUES ('root', ?, 'open')", (sid,))
+        observed = native_observations(self.log, "codex", "root", NOW)
+        self.assertEqual(observed["idle_completion"], {"kind": "task_complete", "at": AT, "progress_at": LATER})
+        bounded = native_observations(self.log, "codex", "root", NOW, deadline=monotonic() + 2)
+        self.assertIsNone(bounded["idle_completion"])
+
+        # The traversal's stack reaches this child after the other 99.
+        self.rollout("child-0", "root", event="task_started", when=LATER)
         self.assertIsNone(native_observations(self.log, "codex", "root", NOW)["idle_completion"])
 
     def test_codex_rejects_mismatched_or_inconclusive_rollouts(self):

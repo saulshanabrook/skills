@@ -20,6 +20,7 @@ from .workstream_audit import observe
 from .workstream_health import topic_refs
 from .workstream_projection import validate_message
 from .workstream_queue import registrations, replay_queue
+from .workstream_quota import refresh_quota
 
 SAMPLE_INTERVAL = 60
 MIN_SAMPLE_GAP = timedelta(seconds=SAMPLE_INTERVAL)
@@ -79,7 +80,10 @@ def candidate_for(
     for row in observation["sessions"]:
         if row["idle"] != "idle" or row["presence"] != "live" or row["delivery_enabled"] is not True:
             return None
-        progress.append(stamp(row["idle_evidence"]["completion"]["at"]))
+        completion = row["idle_evidence"]["completion"]
+        progress.append(stamp(completion["at"]))
+        if "progress_at" in completion:
+            progress.append(stamp(completion["progress_at"]))
     if None in progress:
         return None
     last_progress = max(value for value in progress if value is not None)
@@ -211,6 +215,7 @@ class Supervisor:
                     state["epoch"] = None
                     team.save(self.path, state)
             return None, False
+        refresh_quota()
         journal = team.journal_for(self.project, data_dir=self.data)
         sample = self.sample(thread, journal, epoch)
         if sample is None:

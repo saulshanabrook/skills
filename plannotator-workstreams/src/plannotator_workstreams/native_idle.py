@@ -4,12 +4,23 @@ import json
 import sqlite3
 from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 from typing import Any
+from uuid import UUID
 
 from .session_live import session_root
+
+BOUNDED_TREE_NODES = 64
+
+
+@dataclass(frozen=True)
+class CodexTerminal:
+    kind: str
+    at: datetime
+    late_children: dict[str, datetime]
 
 
 def stamp(value: object) -> datetime | None:
@@ -76,7 +87,7 @@ def native_database(path: Path, *, deadline: float | None = None) -> Generator[s
 def session_tree(
     root: str, children: Callable[[str], Iterable[object]], *, deadline: float | None = None
 ) -> Iterator[tuple[str, str | None]]:
-    """Bound per-refresh work and reject cycles or ambiguous ancestry."""
+    """Reject cycles or ambiguous ancestry, with optional observation bounds."""
     pending = [(root, None)]
     seen = {root}
     while pending:
@@ -85,7 +96,12 @@ def session_tree(
         session, parent = pending.pop()
         yield session, parent
         for child in children(session):
-            if not isinstance(child, str) or not child or child in seen or len(seen) >= 64:
+            if (
+                not isinstance(child, str)
+                or not child
+                or child in seen
+                or (deadline is not None and len(seen) >= BOUNDED_TREE_NODES)
+            ):
                 raise ValueError("incomplete native session tree")
             seen.add(child)
             pending.append((child, session))
@@ -119,6 +135,7 @@ def agy_idle(
                 )
             )
 
+        progress = latest
         for sid, parent in session_tree(session, children, deadline=deadline):
             rows = db.execute(
                 """
@@ -145,9 +162,13 @@ def agy_idle(
                     return None
                 if observe_working and row[:3] == ("CASCADE_RUN_STATUS_RUNNING", 1, 0):
                     return {"kind": row[0], "at": modified.isoformat()}
+                root_modified = modified
                 root_end = {"kind": "CASCADE_RUN_STATUS_IDLE", "at": modified.isoformat()}
             if row[:3] != ("CASCADE_RUN_STATUS_IDLE", 0, 0):
                 return None
+            progress = max(progress, modified)
+    if progress > root_modified:
+        root_end["progress_at"] = progress.isoformat()
     return root_end
 
 
@@ -164,9 +185,35 @@ def codex_top_level(row: object, session: str) -> bool:
     )
 
 
-def codex_terminal(
-    rows: list[dict[str, Any]], session: str, parent: str | None, now: datetime
-) -> dict[str, str] | None:
+def codex_child_completion_id(payload: dict[str, Any], session: str) -> str | None:
+    match payload:
+        case {
+            "thread_id": owner,
+            "started_at_ms": started,
+            "completed_at_ms": completed,
+            "item": {
+                "type": "SubAgentActivity",
+                "kind": "completed",
+                "id": str(item_id),
+                "agent_thread_id": str(child),
+            },
+        } if (
+            owner == session
+            and child != session
+            and item_id
+            and type(started) is int
+            and type(completed) is int
+            and 0 < started <= completed
+        ):
+            try:
+                if str(UUID(child)) == child:
+                    return child
+            except ValueError:
+                pass
+    return None
+
+
+def codex_terminal(rows: list[dict[str, Any]], session: str, parent: str | None, now: datetime) -> CodexTerminal | None:
     if not rows or rows[0].get("type") != "session_meta":
         return None
     meta = rows[0].get("payload")
@@ -188,6 +235,8 @@ def codex_terminal(
             return None
 
     terminal = turn = root_turn = latest = None
+    completed_turns: set[str] = set()
+    late_children: dict[str, datetime] = {}
     for row in rows[1:]:
         kind, payload = row.get("type"), row.get("payload")
         if kind == "session_meta" or row.get("isSidechain") or not isinstance(payload, dict):
@@ -200,8 +249,22 @@ def codex_terminal(
         when = stamp(row.get("timestamp"))
         if when is None or when > now:
             return None
-        latest = max(latest, when) if latest else when
         turn_id = payload.get("turn_id")
+        # The parent can log a child's completion against an earlier completed turn.
+        if (
+            parent is None
+            and terminal is not None
+            and event == "item_completed"
+            and latest is not None
+            and when >= latest
+            and isinstance(turn_id, str)
+            and turn_id in completed_turns
+            and payload.get("root_turn_id", turn_id) == turn_id
+            and (child := codex_child_completion_id(payload, session)) is not None
+        ):
+            late_children[child] = max(when, late_children.get(child, when))
+            continue
+        latest = max(latest, when) if latest else when
         if event in ("task_complete", "turn_aborted"):
             expected_root = turn_id if parent is None else root_turn
             if (
@@ -213,8 +276,10 @@ def codex_terminal(
                 and payload.get("root_turn_id", expected_root) != expected_root
             ):
                 return None
-            terminal = {"kind": event, "at": when.isoformat()}
+            terminal = (event, when)
             turn = root_turn = None
+            if parent is None and event == "task_complete":
+                completed_turns.add(turn_id)
         else:
             terminal = None
             if event == "task_started" or kind == "turn_context":
@@ -228,22 +293,21 @@ def codex_terminal(
                 if turn is not None and turn_id != turn:
                     return None
                 turn = turn_id
-    return terminal
+    return CodexTerminal(*terminal, late_children) if terminal is not None else None
 
 
 def codex_idle(
     log: Path,
     session: str,
-    rows: list[dict[str, Any]],
+    root_end: CodexTerminal,
     now: datetime,
     limit: int,
     *,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
-    root_end = codex_terminal(rows, session, None, now)
-    if root_end is None:
-        return None
     home = session_root("codex", session, log)
+    unverified_children = root_end.late_children.copy()
+    progress = root_end.at
     with (
         native_database(home / "state_5.sqlite", deadline=deadline) as state,
         native_database(home / "queue_1.sqlite", deadline=deadline) as queue,
@@ -272,8 +336,14 @@ def codex_idle(
             if parent is not None:
                 logs[path] = file_version(path)
                 child_rows, _, readable = log_records(path, "codex", limit)
-                if not readable or not codex_terminal(child_rows, sid, parent, now):
+                if not readable or (child_end := codex_terminal(child_rows, sid, parent, now)) is None:
                     return None
-        if any(file_version(path) != initial for path, initial in logs.items()):
+                progress = max(progress, child_end.at)
+                if parent == session:
+                    progress = max(progress, unverified_children.pop(sid, progress))
+        if unverified_children or any(file_version(path) != initial for path, initial in logs.items()):
             return None
-    return root_end
+    evidence = {"kind": root_end.kind, "at": root_end.at.isoformat()}
+    if progress > root_end.at:
+        evidence["progress_at"] = progress.isoformat()
+    return evidence
