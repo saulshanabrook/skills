@@ -991,8 +991,8 @@ class WorkspaceTest(unittest.TestCase):
             ([*args, "1", "--aim"], 2, "--aim applies to status without an item"),
             ([*args, "--aim", "--json"], 2, "--aim applies to status without an item"),
             ([*args, "--aim", "--view", "you"], 2, "--aim applies to status without an item"),
-            (["workstream", "list", "--aim"], 2, "--aim applies to status without an item"),
-            (["workstream", "list", "--no-tui"], 2, "--plain applies only to status"),
+            (["workstream", "list", "--aim"], 2, "Unknown option: --aim"),
+            (["workstream", "list", "--no-tui"], 2, "Unknown option: --no-tui"),
         ):
             with (
                 self.subTest(argv=flags),

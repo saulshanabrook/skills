@@ -307,13 +307,23 @@ def test_invalid_settings_shape_stays_byte_identical_and_private(tmp_path, capsy
     assert settings.read_bytes() == raw
 
 
-@pytest.mark.parametrize("flags", [("--w", "--expect", "absent"), ("--write",)])
-def test_setup_requires_literal_write_and_expected_revision(tmp_path, monkeypatch, capsys, flags):
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (("--w", "--expect", "absent"), "Unknown option: --w"),
+        (("--write=true", "--expect", "absent"), "--write --expect REVISION"),
+        (("--write=false",), "--write --expect REVISION"),
+        (("--write",), "--write --expect REVISION"),
+        (("--expect", "absent"), "--write --expect REVISION"),
+    ],
+)
+def test_setup_requires_literal_write_and_expected_revision(tmp_path, monkeypatch, capsys, flags, message):
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["workstream", "config", "claude-status-line", *flags])
     with pytest.raises(SystemExit) as error:
         workspace.main()
     assert error.value.code == 2
-    assert "--write --expect REVISION" in capsys.readouterr().err
+    assert message in capsys.readouterr().err
     assert not (tmp_path / ".claude").exists()
 
 

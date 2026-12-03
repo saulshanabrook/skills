@@ -14,13 +14,14 @@ from base64 import b64encode
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import suppress
 from copy import copy
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from textwrap import shorten
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, overload
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from cyclopts import App, Parameter
 from rich.cells import cell_len
 from rich.console import Console
 from rich.table import Table
@@ -1570,272 +1571,308 @@ def browse_workstreams(thread: str | None = None, project: Path | None = None, i
         DecisionBrowser(thread, snapshot_loader(thread, project), item).run()
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("list", "status", "monitor", "quota", "start", "resume", "pause", "config"))
-    parser.add_argument(
-        "thread", nargs="?", help="Inbox thread ID/name or config operation get, set, or claude-status-line"
+app = App(
+    name="workstream", help=__doc__, version_flags=(), default_parameter=Parameter(negative=(), show_default=False)
+)
+config = App(name="config", help="Read or change workstream settings.", version_flags=())
+app.command(config)
+
+
+def validate_thread(_: type[str], thread: str) -> None:
+    if not thread:
+        raise ValueError("Supply a non-empty Inbox thread name or ID")
+
+
+type ThreadArgument = Annotated[str, Parameter(help="Inbox thread ID or name", validator=validate_thread)]
+type ProjectOption = Annotated[Path | None, Parameter(help="Inbox project directory")]
+type HostOptions = Annotated[tuple[Literal["codex", "claude", "agy"], ...], Parameter(help="Repeat to select hosts")]
+type JsonOption = Annotated[bool, Parameter(name="--json", help="Print structured JSON")]
+
+
+@dataclass(frozen=True)
+class PaneOptions:
+    project: ProjectOption = None
+    host: HostOptions = ()
+    session: Annotated[tuple[str, ...], Parameter(metavar="HOST=UUID", help="Select a native session")] = ()
+    dry_run: Annotated[bool, Parameter(help="Preview the commands without running them")] = False
+
+
+@dataclass(frozen=True)
+class LaunchOptions(PaneOptions):
+    cwd: Annotated[tuple[str, ...], Parameter(metavar="HOST=DIR", help="Override a host launch directory")] = ()
+    layout: Annotated[Literal["split", "tabs"] | None, Parameter(help="iTerm2 layout (defaults to split)")] = None
+
+
+type LaunchFlags = Annotated[LaunchOptions, Parameter(name="*")]
+
+
+WRITE_USAGE = "Use config claude-status-line --write --expect REVISION to apply the preview"
+
+
+def usage_error(message: str) -> NoReturn:
+    print(f"workstream: error: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+class HelpConsole(Console):
+    def on_broken_pipe(self) -> None:
+        # Let cli_stdout handle the disconnected reader.
+        raise
+
+
+@app.default
+def browse_or_list() -> None:
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        browse_workstreams()
+    else:
+        list_workstreams(None)
+
+
+@app.command(name="list")
+def list_command(
+    *,
+    project: ProjectOption = None,
+    include_resolved: Annotated[bool, Parameter(name="--all", help="Include archived Inbox threads")] = False,
+) -> None:
+    """List workstreams."""
+    list_workstreams(project, include_resolved=include_resolved)
+
+
+@app.command(name="quota")
+def quota_command(
+    *,
+    host: HostOptions = (),
+    claude_cache: Annotated[
+        Path | None, Parameter(metavar="FILE", help="Override the default Claude quota cache")
+    ] = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Inspect provider quota for the selected hosts, or all hosts by default."""
+    if claude_cache is not None and host and "claude" not in host:
+        usage_error("--claude-cache requires selecting the claude host")
+    show_quota(list(host), claude_cache, as_json=as_json)
+
+
+@config.default
+def config_usage() -> None:
+    usage_error("Use config get orchestration, config set orchestration allow|ask, or config claude-status-line")
+
+
+@config.command(name="get")
+def config_get(key: Literal["orchestration"], /) -> None:
+    """Read the orchestration setting."""
+    print(orchestration_setting(team.workstreams_state_dir() / f"{key}.json") or "ask")
+
+
+@config.command(name="set")
+def config_set(key: Literal["orchestration"], value: Literal["allow", "ask"], /) -> None:
+    """Set the standing orchestration authorization."""
+    setting_path = team.workstreams_state_dir() / f"{key}.json"
+    setting_path.parent.mkdir(parents=True, exist_ok=True)
+    with team.lock(setting_path.with_suffix(".lock")):
+        team.save(setting_path, value)
+    print(value)
+
+
+@config.command(name="claude-status-line")
+def config_claude_status_line(
+    *,
+    write: Annotated[bool, Parameter(help="Apply the reviewed settings change and save a backup")] = False,
+    expect: Annotated[str | None, Parameter(metavar="REVISION", help="Revision from the setup preview")] = None,
+) -> None:
+    """Preview or apply Claude quota capture setup."""
+    if write != (expect is not None):
+        usage_error(WRITE_USAGE)
+    setup_claude_status(write=write, expect=expect)
+
+
+def resolve_status_target(thread: str, project: Path | None) -> tuple[str, Path | None]:
+    if not team.THREAD_ID.fullmatch(thread):
+        thread, _, project = resolve_thread(
+            thread, project.expanduser() if project else Path.cwd(), registered=project is None
+        )
+    return thread, project
+
+
+@app.command(name="monitor")
+def monitor_command(
+    thread: ThreadArgument,
+    /,
+    *,
+    project: ProjectOption = None,
+    interval: Annotated[int, Parameter(metavar="SECONDS", help="Sampling delay, 5–3600 (default: 60)")] = 60,
+    samples: Annotated[int | None, Parameter(metavar="COUNT", help="Stop after COUNT samples")] = None,
+) -> None:
+    """Monitor workstream health."""
+    if not 5 <= interval <= 3600:
+        usage_error("--interval must be between 5 and 3600 seconds")
+    if samples is not None and samples < 1:
+        usage_error("--samples must be positive")
+    thread, project = resolve_status_target(thread, project)
+    data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True, timeout=2).strip())
+    with suppress(KeyboardInterrupt):
+        monitor(
+            data_dir / "inbox" / "inbox.json",
+            thread,
+            project.expanduser() if project is not None else None,
+            interval=interval,
+            samples=samples,
+        )
+
+
+@app.command(name="status", usage="workstream status [OPTIONS] THREAD [ITEM]")
+def status_command(
+    thread: ThreadArgument,
+    item: Annotated[str | None, Parameter(help="Decision row or message ID")] = None,
+    /,
+    *,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    view: Annotated[
+        Literal["you", "doing", "queued", "done", "owed", "warnings"] | None,
+        Parameter(help="List the rows counted in one status lane"),
+    ] = None,
+    plain: Annotated[
+        bool, Parameter(name=("--plain", "--no-tui"), help="Print status without opening the TUI")
+    ] = False,
+    show_aim: Annotated[bool, Parameter(name="--aim", help="Print only the current workstream aim")] = False,
+) -> None:
+    """Show workstream status or read a decision."""
+    if view and item:
+        usage_error("--view applies to status without an item")
+    if show_aim and (item or view or as_json):
+        usage_error("--aim applies to status without an item, --view, or --json")
+    thread, project = resolve_status_target(thread, project)
+    if not (as_json or view or plain or show_aim) and sys.stdin.isatty() and sys.stdout.isatty():
+        browse_workstreams(thread, project, item)
+        return
+    data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True).strip())
+    record = team.read_window_decisions(data_dir / "inbox" / "inbox.json", thread, project)
+    if show_aim:
+        projection, _ = status_projection(record, data_dir, {})
+        aim = projection.entries.aim
+        if aim is None:
+            raise ValueError(f"No current aim recorded for {thread}.")
+        print(aim.text)
+        return
+    observation = observe(record, bounded_native=True) if as_json or not item else None
+    registered = (
+        registered_by_session(native_owner(session["host"], session["session"]) for session in observation["sessions"])
+        if observation is not None
+        else {}
     )
-    parser.add_argument("item", nargs="?", help="Decision row/message ID or config key")
-    parser.add_argument("value", nargs="?", help="Value for config set")
-    parser.add_argument(
-        "--project", type=Path, help="Inbox project directory (start defaults to the current directory)"
-    )
-    parser.add_argument(
-        "--host",
-        choices=team.HOSTS,
-        action="append",
-        default=[],
-        help="Repeat to select hosts (quota defaults to all hosts, start to installed, unregistered hosts)",
-    )
-    parser.add_argument(
-        "--session",
-        action="append",
-        default=[],
-        metavar="HOST=UUID",
-        help="Add a native session on start, or select a registered session for resume or pause",
-    )
-    parser.add_argument(
-        "--cwd", action="append", default=[], metavar="HOST=DIR", help="Override this host's launch directory"
-    )
-    parser.add_argument(
-        "--layout", choices=("split", "tabs"), help="Arrange the iTerm2 window (defaults to split panes)"
-    )
-    parser.add_argument("--task", help="Send a task to agy in the Inbox on start")
-    parser.add_argument(
-        "--no-codex-memory",
-        action="store_true",
-        help="Disable the memories feature for Codex processes launched by start",
-    )
-    parser.add_argument("--dry-run", action="store_true", help="Preview thread creation and commands without launching")
-    parser.add_argument(
-        "--write", action="store_true", help="Apply the reviewed Claude status line setup and save a backup"
-    )
-    parser.add_argument("--expect", metavar="REVISION", help="Settings revision from the Claude status line preview")
-    parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
-    parser.add_argument(
-        "--json", action="store_true", help="Print status with native findings or provider quota as JSON"
-    )
-    parser.add_argument(
-        "--claude-cache", type=Path, metavar="FILE", help="Override the default Claude quota cache with quota"
-    )
-    parser.add_argument("--view", choices=LANE_LABELS, help="List the rows counted in one status lane")
-    parser.add_argument("--plain", "--no-tui", action="store_true", help="Print status without opening the TUI")
-    parser.add_argument("--aim", action="store_true", help="Print only the current workstream aim")
-    parser.add_argument("--interval", type=int, metavar="SECONDS", help="Monitor sampling delay, 5–3600 (default: 60)")
-    parser.add_argument("--samples", type=int, metavar="COUNT", help="Stop monitoring after COUNT samples")
-    try:
-        if len(sys.argv) == 1 and sys.stdin.isatty() and sys.stdout.isatty():
-            browse_workstreams()
-            return
-        args = parser.parse_args(["list"] if len(sys.argv) == 1 else None)
-        if (args.interval is not None or args.samples is not None) and args.action != "monitor":
-            parser.error("--interval and --samples apply only to monitor")
-        if args.task is not None and args.action != "start":
-            parser.error("--task applies only to start")
-        if args.json and args.action not in ("status", "quota"):
-            parser.error("--json applies only to status and quota")
-        if args.claude_cache is not None and args.action != "quota":
-            parser.error("--claude-cache applies only to quota")
-        if args.view and (args.action != "status" or args.item):
-            parser.error("--view applies to status without an item")
-        if args.plain and args.action != "status":
-            parser.error("--plain applies only to status")
-        if args.aim and (args.action != "status" or args.item or args.view or args.json):
-            parser.error("--aim applies to status without an item, --view, or --json")
-        if args.no_codex_memory and args.action != "start":
-            parser.error("--no-codex-memory applies only to start")
-        if args.write or args.expect is not None:
-            if args.action != "config" or args.thread != "claude-status-line":
-                parser.error("--write and --expect apply only to config claude-status-line")
-            if not args.write or "--write" not in sys.argv[1:] or args.expect is None:
-                parser.error("Use config claude-status-line --write --expect REVISION to apply the preview")
-        if args.action == "quota":
-            if any(
-                (
-                    args.thread,
-                    args.item,
-                    args.value,
-                    args.project,
-                    args.session,
-                    args.cwd,
-                    args.layout,
-                    args.dry_run,
-                    args.all,
-                )
-            ):
-                parser.error("Use quota [--host HOST] [--claude-cache FILE] [--json]")
-            if args.claude_cache is not None and args.host and "claude" not in args.host:
-                parser.error("--claude-cache requires selecting the claude host")
-            show_quota(args.host, args.claude_cache, as_json=args.json)
-            return
-        if args.action == "config":
-            if args.project or args.host or args.session or args.cwd or args.layout or args.dry_run or args.all:
-                parser.error("config accepts no launch or project options")
-            if args.thread == "claude-status-line":
-                if args.item or args.value:
-                    parser.error("Use config claude-status-line [--write --expect REVISION]")
-                setup_claude_status(write=args.write, expect=args.expect)
-                return
-            setting_path = team.workstreams_state_dir() / "orchestration.json"
-            if args.thread == "get" and args.item == "orchestration" and args.value is None:
-                print(orchestration_setting(setting_path) or "ask")
-            elif args.thread == "set" and args.item == "orchestration" and args.value in ("allow", "ask"):
-                setting_path.parent.mkdir(parents=True, exist_ok=True)
-                with team.lock(setting_path.with_suffix(".lock")):
-                    team.save(setting_path, args.value)
-                print(args.value)
-            else:
-                parser.error(
-                    "Use config get orchestration, config set orchestration allow|ask, or config claude-status-line"
-                )
-            return
-        if args.value is not None:
-            parser.error("A value applies only to config set")
-        if args.item and args.action != "status":
-            parser.error("An item applies only to status")
-        if args.action == "list":
-            if args.thread or args.host or args.session or args.cwd or args.layout or args.dry_run:
-                parser.error("list accepts only --project DIR and --all")
-            list_workstreams(args.project, include_resolved=args.all)
-            return
-        if args.all:
-            parser.error("--all applies only to list")
-        if not args.thread:
-            parser.error(f"{args.action} requires a thread name or ID")
-        if args.action in ("status", "monitor"):
-            if args.action == "monitor":
-                if args.host or args.session or args.cwd or args.layout or args.dry_run:
-                    parser.error("Use monitor THREAD [--project DIR] [--interval SECONDS] [--samples COUNT]")
-                if args.interval is not None and not 5 <= args.interval <= 3600:
-                    parser.error("--interval must be between 5 and 3600 seconds")
-                if args.samples is not None and args.samples < 1:
-                    parser.error("--samples must be positive")
-            elif args.host or args.session or args.cwd or args.layout or args.dry_run:
-                parser.error("Use status THREAD [ITEM | --view LANE | --aim] [--project DIR] [--plain] [--json]")
-            thread, project = args.thread, args.project
-            if not team.THREAD_ID.fullmatch(thread):
-                thread, _, project = resolve_thread(
-                    thread,
-                    project.expanduser() if project else Path.cwd(),
-                    registered=project is None,
-                )
-            if args.action == "monitor":
-                data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True, timeout=2).strip())
-                with suppress(KeyboardInterrupt):
-                    monitor(
-                        data_dir / "inbox" / "inbox.json",
-                        thread,
-                        project.expanduser() if project is not None else None,
-                        interval=args.interval if args.interval is not None else 60,
-                        samples=args.samples,
-                    )
-                return
-            if not (args.json or args.view or args.plain or args.aim) and sys.stdin.isatty() and sys.stdout.isatty():
-                browse_workstreams(thread, project, args.item)
-                return
-            data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True).strip())
-            record = team.read_window_decisions(data_dir / "inbox" / "inbox.json", thread, project)
-            if args.aim:
-                projection, _ = status_projection(record, data_dir, {})
-                aim = projection.entries.aim
-                if aim is None:
-                    raise ValueError(f"No current aim recorded for {thread}.")
-                print(aim.text)
-                return
-            observation = observe(record, bounded_native=True) if args.json or not args.item else None
-            registered = (
-                registered_by_session(
-                    native_owner(session["host"], session["session"]) for session in observation["sessions"]
-                )
-                if observation is not None
-                else {}
+    projection, cursor = status_projection(record, data_dir, registered)
+    if observation is not None:
+        projection = with_coordination(projection, observation["findings"])
+    entries = decision_rows(projection.entries)
+    selected = match_decision_item(entries, item) if item else None
+    if item and not selected:
+        raise ValueError(f"No decision record matches {item!r}. Run workstream status THREAD to see the rows.")
+    if as_json and not view:
+        assert observation is not None
+        observation = observe(record, now=stamp(observation["as_of"]), inspect_native=True, entries=projection.entries)
+    if observation is not None and (as_json or not view) and (now := stamp(observation["as_of"])) is not None:
+        observation = observation | {"quota": cached_quota(now)}
+    if as_json:
+        assert observation is not None
+        print(
+            json.dumps(
+                status_json(record, projection, entries, observation, selected, journal_cursor=cursor, view=view),
+                ensure_ascii=False,
+                indent=2,
             )
-            projection, cursor = status_projection(record, data_dir, registered)
-            if observation is not None:
-                projection = with_coordination(projection, observation["findings"])
-            entries = decision_rows(projection.entries)
-            selected = match_decision_item(entries, args.item) if args.item else None
-            if args.item and not selected:
-                raise ValueError(
-                    f"No decision record matches {args.item!r}. Run workstream status THREAD to see the rows."
-                )
-            if args.json and not args.view:
-                assert observation is not None
-                observation = observe(
-                    record, now=stamp(observation["as_of"]), inspect_native=True, entries=projection.entries
-                )
-            if (
-                observation is not None
-                and (args.json or not args.view)
-                and (now := stamp(observation["as_of"])) is not None
-            ):
-                observation = observation | {"quota": cached_quota(now)}
-            if args.json:
-                assert observation is not None
-                print(
-                    json.dumps(
-                        status_json(
-                            record, projection, entries, observation, selected, journal_cursor=cursor, view=args.view
-                        ),
-                        ensure_ascii=False,
-                        indent=2,
-                    )
-                )
-            elif args.view:
-                render_status_view(projection.lanes[args.view])
-            elif selected is not None:
-                clean_record, _ = health_question_records(record)
-                print_decision_detail(clean_record, entries, selected)
+        )
+    elif view:
+        render_status_view(projection.lanes[view])
+    elif selected is not None:
+        clean_record, _ = health_question_records(record)
+        print_decision_detail(clean_record, entries, selected)
+    else:
+        assert observation is not None
+        columns = shutil.get_terminal_size(fallback=(100, 24)).columns
+        print(render_decision_overview(record, projection, entries, columns, observation))
+
+
+@app.command(name="pause")
+def pause_command(
+    thread: ThreadArgument, /, *, options: Annotated[PaneOptions, Parameter(name="*")] = PaneOptions()
+) -> None:
+    """Pause workstream notifications for registered sessions."""
+    resolved_thread, _, members, project = selected_members(
+        argparse.Namespace(action="pause", thread=thread, **vars(options)),
+        (options.project or Path.cwd()).expanduser(),
+    )
+    if TYPE_CHECKING:
+        # Pause resolves an existing thread and requires a registered session for each selected host.
+        assert resolved_thread is not None
+    if not options.dry_run:
+        stall_supervisor.pause(resolved_thread, project)
+    for host, (sid, _) in members.items():
+        if TYPE_CHECKING:
+            assert sid is not None
+        command = [sys.executable, "-I", "-B", "-m", "plannotator_workstreams.team"]
+        command.extend(["stop", resolved_thread, "--host", host, "--session", sid])
+        if options.dry_run:
+            print(shlex.join(command))
+        else:
+            subprocess.run(command, check=True)
+            label = f"Paused {host}"
+            detail = "Inbox notifications. Quit its terminal session when ready."
+            if sys.stdout.isatty():
+                Console(highlight=False).print(Text(label, style="yellow"), detail, soft_wrap=True)
             else:
-                assert observation is not None
-                columns = shutil.get_terminal_size(fallback=(100, 24)).columns
-                print(render_decision_overview(record, projection, entries, columns, observation))
-            return
-        if args.action == "pause":
-            if args.cwd:
-                parser.error("--cwd applies only to start or resume")
-            thread, _, members, project = selected_members(args, (args.project or Path.cwd()).expanduser())
-            if TYPE_CHECKING:
-                # Pause resolves an existing thread and requires a registered session for each selected host.
-                assert thread is not None
-            if not args.dry_run:
-                stall_supervisor.pause(thread, project)
-            for host, (sid, _) in members.items():
-                if TYPE_CHECKING:
-                    assert sid is not None
-                command = [
-                    sys.executable,
-                    "-I",
-                    "-B",
-                    "-m",
-                    "plannotator_workstreams.team",
-                    "stop",
-                    thread,
-                    "--host",
-                    host,
-                    "--session",
-                    sid,
-                ]
-                if args.dry_run:
-                    print(shlex.join(command))
-                else:
-                    subprocess.run(command, check=True)
-                    label = f"Paused {host}"
-                    detail = "Inbox notifications. Quit its terminal session when ready."
-                    if sys.stdout.isatty():
-                        Console(highlight=False).print(Text(label, style="yellow"), detail, soft_wrap=True)
-                    else:
-                        print(label, detail)
-            return
-        panes = launch_plan(args, launch=True)
-        if args.dry_run:
-            for name, command in panes:
-                print(f"{name}\n  {command}")
+                print(label, detail)
+
+
+def launch_from_cli(
+    action: Literal["start", "resume"],
+    thread: str,
+    options: LaunchOptions,
+    *,
+    task: str | None = None,
+    no_codex_memory: bool = False,
+) -> None:
+    args = argparse.Namespace(action=action, thread=thread, task=task, no_codex_memory=no_codex_memory, **vars(options))
+    panes = launch_plan(args, launch=True)
+    if options.dry_run:
+        for name, command in panes:
+            print(f"{name}\n  {command}")
+
+
+@app.command(name="start")
+def start_command(
+    thread: ThreadArgument,
+    /,
+    *,
+    options: LaunchFlags = LaunchOptions(),
+    task: Annotated[str | None, Parameter(help="Send an Inbox task to agy")] = None,
+    no_codex_memory: Annotated[bool, Parameter(help="Disable memories for newly launched Codex processes")] = False,
+) -> None:
+    """Launch hosts for a workstream. With no host or session, select installed, unregistered hosts."""
+    launch_from_cli("start", thread, options, task=task, no_codex_memory=no_codex_memory)
+
+
+@app.command(name="resume")
+def resume_command(thread: ThreadArgument, /, *, options: LaunchFlags = LaunchOptions()) -> None:
+    """Reopen registered sessions."""
+    launch_from_cli("resume", thread, options)
+
+
+def main() -> None:
+    try:
+        tokens = sys.argv[1:]
+        command, bound, _ = app.parse_args(tokens, console=HelpConsole())
+        # Cyclopts accepts --flag=value. Settings edits require literal --write.
+        if command is config_claude_status_line and "write" in bound.arguments and "--write" not in tokens:
+            usage_error(WRITE_USAGE)
+        command(*bound.args, **bound.kwargs)
+        if command == app.help_print:
+            raise SystemExit(0)
     except BrokenPipeError:
         raise
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        parser.exit(1, f"{exc}\n")
+        print(exc, file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 def cli() -> None:

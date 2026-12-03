@@ -677,9 +677,13 @@ class WorkstreamAuditTest(unittest.TestCase):
             ):
                 main()
             self.assertEqual(exit_status.exception.code, 0)
-            match = re.search(r"\{([a-z,-]+)\}\s+\[thread\]", output.getvalue())
-            self.assertIsNotNone(match, f"Cannot find {program} subcommands in --help")
-            actions = set(match[1].split(","))
+            if program == "workstream":
+                actions = set(re.findall(r"^│ +([a-z-]+) +", output.getvalue(), re.MULTILINE))
+            else:
+                match = re.search(r"\{([a-z,-]+)\}\s+\[thread\]", output.getvalue())
+                self.assertIsNotNone(match, f"Cannot find {program} subcommands in --help")
+                actions = set(match[1].split(","))
+            self.assertTrue(actions, f"Cannot find {program} subcommands in --help")
             for source in docs:
                 text = source.read_text()
                 commands = set(re.findall(rf"`{program}[ \t]+([a-z][a-z-]*)(?=[ \t`])", text))
