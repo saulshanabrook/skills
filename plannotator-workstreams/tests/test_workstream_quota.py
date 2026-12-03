@@ -1,7 +1,9 @@
 import json
 import os
 import sys
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from selectors import SelectSelector
 from textwrap import dedent
 from time import monotonic
 from unittest.mock import Mock
@@ -340,12 +342,20 @@ def test_future_claude_window_cannot_hide_a_fresh_independent_window():
         (timedelta(hours=5, seconds=1), "reset is outside the sampled window"),
     ],
 )
-def test_high_usage_with_unusable_window_stays_unknown(reset_delta, expected):
-    window = quota.Window(window_minutes=300, used_percent=99, reset_at=(NOW + reset_delta).isoformat())
-    assert quota.assess_window(window, NOW, NOW, host="codex") == quota.Assessment(reason=expected)
+@pytest.mark.parametrize("host", ["codex", "agy"])
+def test_high_usage_with_unusable_window_stays_unknown(reset_delta, expected, host):
+    reset = (NOW + reset_delta).isoformat()
+    window = (
+        quota.Window(window_minutes=300, used_percent=99, reset_at=reset)
+        if host == "codex"
+        else quota.Window(
+            id="gemini-5h", name="Five Hour Limit Remaining", window="5h", remaining_percent=1, reset_at=reset
+        )
+    )
+    assert quota.assess_window(window, NOW, NOW, host=host) == quota.Assessment(reason=expected)
 
 
-def test_quota_text_compares_used_elapsed_and_pace(monkeypatch, capsys):
+def test_quota_text_uses_common_window_labels_and_keeps_json_precision(monkeypatch, capsys):
     capture = datetime.now(UTC)
     reset = int((capture + timedelta(hours=2.5)).timestamp())
     monkeypatch.setattr(
@@ -356,11 +366,25 @@ def test_quota_text_compares_used_elapsed_and_pace(monkeypatch, capsys):
             capture,
         ),
     )
-    quota.show_quota(["codex"], None, as_json=False)
-    assert "30% used · 50.0% elapsed · behind pace" in capsys.readouterr().out
+    quota.write_quota_cache(
+        "claude",
+        {
+            "captured_at": int(capture.timestamp()),
+            "rate_limits": {"seven_day": {"used_percentage": 30.625, "resets_at": int(capture.timestamp()) + 302400}},
+        },
+    )
+    quota.show_quota(["codex", "claude"], None, as_json=False)
+    text = capsys.readouterr().out
+    assert "codex 5h · 30% used · 50% elapsed · behind pace" in text
+    assert "claude weekly · 31% used · 50% elapsed · behind pace" in text
+    assert f"resets {datetime.fromtimestamp(reset).astimezone():%a %H:%M %Z}" in text
+    assert " old" in text
+    quota.show_quota(["claude"], None, as_json=True)
+    (window,) = json.loads(capsys.readouterr().out)["providers"]["claude"]["windows"]
+    assert window["used_percent"] == 30.625
 
 
-def test_red_overrides_yellow_and_untimed_agy_has_no_pace():
+def test_red_overrides_yellow_for_verified_agy_windows():
     reset = NOW + timedelta(hours=2)
     quota.write_quota_cache(
         "codex",
@@ -377,8 +401,20 @@ def test_red_overrides_yellow_and_untimed_agy_has_no_pace():
         {
             "captured_at": NOW.isoformat(),
             "windows": [
-                {"id": "3p-5h", "remaining_percent": 10, "reset_at": reset.isoformat()},
-                {"id": "3p-weekly", "remaining_percent": 8, "reset_at": reset.isoformat()},
+                {
+                    "id": "3p-5h",
+                    "window": "5h",
+                    "name": "Five Hour Limit Remaining",
+                    "remaining_percent": 10,
+                    "reset_at": reset.isoformat(),
+                },
+                {
+                    "id": "3p-weekly",
+                    "window": "weekly",
+                    "name": "Weekly Limit Remaining",
+                    "remaining_percent": 8,
+                    "reset_at": reset.isoformat(),
+                },
             ],
         },
     )
@@ -386,11 +422,22 @@ def test_red_overrides_yellow_and_untimed_agy_has_no_pace():
     assert details["codex"]["badge"] == {"color": "red", "text": "near limit", "window": 1}
     assert details["codex"]["windows"][0]["assessment"]["color"] == "yellow"
     assert details["agy"]["badge"] == {"color": "red", "text": "near limit", "window": 1}
-    for i, used in enumerate((90, 92)):
-        assessment = details["agy"]["windows"][i]["assessment"]
-        assert assessment["elapsed_percent"] is None
-        assert assessment["used_percent"] == used
-        assert assessment["pace"] == "unknown"
+    short, weekly = details["agy"]["windows"]
+    assert short["window_minutes"] is weekly["window_minutes"] is None
+    assert short["assessment"] == {
+        "used_percent": 90,
+        "elapsed_percent": 60,
+        "pace": "ahead",
+        "color": "yellow",
+        "reason": None,
+    }
+    assert weekly["assessment"] == {
+        "used_percent": 92,
+        "elapsed_percent": pytest.approx(100 * (1 - 2 / 168)),
+        "pace": "on pace",
+        "color": "red",
+        "reason": None,
+    }
     assert details["claude"]["badge"] == {"color": "unknown", "text": "unknown", "window": None}
     aged = quota.cached_quota(NOW + timedelta(seconds=quota.SHORT_MAX_AGE + 1))["agy"]
     assert aged["windows"][0]["assessment"]["reason"] == "stale sample"
@@ -520,53 +567,86 @@ def test_codex_deadline_spans_handshake_and_quota_read(provider_stub, monkeypatc
     assert result["reason"] == "provider timed out"
 
 
-def test_quota_cli_multiple_providers_and_text_unknowns(provider_stub, monkeypatch, capfd):
-    provider_stub(
-        "agy",
-        """
-        import json, sys
-        assert sys.argv[1:] == ["usage", "--json"]
-        print("secret-stderr", file=sys.stderr)
-        print(json.dumps({"command": {"data": {"groups": [{"buckets": [
-            {"id": "gemini-5h", "remaining_fraction": 0.5, "reset_time": "2026-12-03T16:00:00Z"},
-            {"id": "3p-5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
-            {"id": "3p-weekly", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
-        ]}]}}}, indent=2))
-    """,
-    )
+@pytest.fixture
+def agy_output(tmp_path, monkeypatch):
+    def install(payload, *, exit_code=0):
+        output = tmp_path / "agy-output"
+        output.write_bytes(payload)
+
+        @contextmanager
+        def transport(command):
+            assert command == ["agy", "usage", "--json"]
+            with output.open("rb") as stdout:
+                yield Mock(stdout=stdout, wait=Mock(return_value=exit_code))
+
+        monkeypatch.setattr(quota, "quota_process", transport)
+        monkeypatch.setattr(quota, "DefaultSelector", SelectSelector)
+        monkeypatch.setattr(quota, "monotonic", lambda: 0.0)
+
+    return install
+
+
+def test_quota_cli_multiple_providers_and_text_unknowns(agy_output, monkeypatch, capsys):
+    captured = datetime.now(UTC)
+    reset = captured + timedelta(hours=2.5)
+    buckets = [
+        {
+            "id": "gemini-5h",
+            "name": "Five Hour Limit Remaining",
+            "window": "5h",
+            "remaining_fraction": 0.50123,
+            "reset_time": reset.isoformat(),
+        },
+        {
+            "id": "3p-5h",
+            "name": "Five Hour Limit Remaining",
+            "window": "5h",
+            "remaining_fraction": 1,
+            "reset_time": quota.AGY_UNTOUCHED,
+        },
+        {
+            "id": "3p-weekly",
+            "name": "Weekly Limit Remaining",
+            "window": "weekly",
+            "remaining_fraction": 1,
+            "reset_time": quota.AGY_UNTOUCHED,
+        },
+    ]
+    agy_output(json.dumps({"command": {"data": {"groups": [{"buckets": buckets}]}}}).encode())
+    monkeypatch.setattr(quota, "read_codex", Mock(side_effect=FileNotFoundError))
     monkeypatch.setattr(sys, "argv", ["workstream", "quota"])
     workspace.main()
-    stdout, stderr = capfd.readouterr()
+    stdout, stderr = capsys.readouterr()
     assert stderr == ""
-    assert "gemini · gemini-5h · 50% used · 50% remaining · elapsed unknown" in stdout
-    assert "Untouched pools · 3p (3p-5h, 3p-weekly)" in stdout
-    assert stdout.count("3p-") == 2
+    assert "agy 5h · 50% used · 50% elapsed · on pace" in stdout
+    assert "agy untouched · 3p (5h, weekly)" in stdout
     assert "1970" not in stdout and "100% remaining" not in stdout
     assert "provider CLI missing" in stdout
     assert "cache file missing" in stdout
     quota.show_quota(["agy"], None, as_json=True)
-    rows = json.loads(capfd.readouterr().out)["providers"]["agy"]["windows"]
+    rows = json.loads(capsys.readouterr().out)["providers"]["agy"]["windows"]
     assert [(w["id"], w["pool"], w["reason"]) for w in rows] == [
         ("gemini-5h", "gemini", None),
         ("3p-5h", "3p", "untouched"),
         ("3p-weekly", "3p", "untouched"),
     ]
-    assert rows[0]["assessment"]["elapsed_percent"] is None
+    assert rows[0]["remaining_percent"] == 50.123
+    assert rows[0]["assessment"]["elapsed_percent"] == pytest.approx(50, abs=0.1)
+    assert rows[1]["assessment"]["elapsed_percent"] is rows[2]["assessment"]["elapsed_percent"] is None
 
 
 @pytest.mark.parametrize(
-    ("provider_code", "reason"),
+    ("payload", "exit_code", "reason"),
     [
-        ("print('{}')", "invalid provider response"),
-        ("print('secret-provider-content')", "invalid provider response"),
-        ("print(' ' * 300000)", "invalid provider response"),
-        ("print('{}')\nraise SystemExit(1)", "provider request failed"),
+        (b"{}", 0, "invalid provider response"),
+        (b"secret-provider-content", 0, "invalid provider response"),
+        (b"{}", 1, "provider request failed"),
     ],
 )
-def test_agy_reports_provider_failure_without_echoing_the_response(provider_code, reason, provider_stub, capfd):
-    provider_stub("agy", provider_code)
+def test_agy_reports_provider_failure_without_echoing_the_response(payload, exit_code, reason, agy_output, capsys):
+    agy_output(payload, exit_code=exit_code)
     quota.show_quota(["agy"], None, as_json=True)
-    stdout, stderr = capfd.readouterr()
+    stdout, stderr = capsys.readouterr()
     assert stderr == "" and "secret-provider-content" not in stdout
     result = json.loads(stdout)["providers"]["agy"]
     assert result["status"] == "unknown"
@@ -574,9 +654,9 @@ def test_agy_reports_provider_failure_without_echoing_the_response(provider_code
 
 
 @pytest.mark.parametrize("size", [256 * 1024, 256 * 1024 + 1])
-def test_quota_byte_cap_accepts_exactly_256_kibibytes(size, provider_stub, tmp_path):
+def test_quota_byte_cap_accepts_exactly_256_kibibytes(size, agy_output, tmp_path):
     agy = json.dumps({"command": {"data": {"groups": []}}}).encode()
-    provider_stub("agy", f"import sys\nsys.stdout.buffer.write({agy!r}.ljust({size}))")
+    agy_output(agy.ljust(size))
     cache = tmp_path / "claude.json"
     claude = json.dumps({"captured_at": int(NOW.timestamp()), "rate_limits": {}}).encode()
     cache.write_bytes(claude.ljust(size))

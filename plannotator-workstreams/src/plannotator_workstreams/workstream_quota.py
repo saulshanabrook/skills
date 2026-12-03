@@ -26,6 +26,8 @@ REFRESH_INTERVAL = timedelta(minutes=5)
 MAX_BYTES = 256 * 1024
 AGY_UNTOUCHED = "1970-01-01T00:00:00Z"
 AGY_POOLS = {"gemini-5h": "gemini", "gemini-weekly": "gemini", "3p-5h": "3p", "3p-weekly": "3p"}
+AGY_DURATIONS = {("5h", "Five Hour Limit Remaining"): 300, ("weekly", "Weekly Limit Remaining"): 10080}
+WINDOW_LABELS = {300: "5h", 10080: "weekly"}
 CLAUDE_WINDOWS = {"five_hour": 300, "seven_day": 10080}
 SHORT_MAX_AGE = 15 * 60
 WEEKLY_MAX_AGE = 60 * 60
@@ -73,15 +75,23 @@ class Assessment:
     reason: str | None = None
 
 
+def window_duration(window: Window, host: str) -> int | None:
+    if host != "agy":
+        return window.window_minutes
+    pool = AGY_POOLS.get(window.id or "")
+    if pool is not None and window.id == f"{pool}-{window.window}":
+        return AGY_DURATIONS.get((window.window, window.name))
+    return None
+
+
 def assess_window(window: Window, captured: datetime | None, now: datetime, *, host: str) -> Assessment:
     if captured is None:
         return Assessment(reason=window.reason or "sample time unavailable")
     age = (now - captured).total_seconds()
     if age < 0:
         return Assessment(reason="sample time is in the future")
-    duration = window.window_minutes
-    weekly = duration == 10080 or (host == "agy" and duration is None and window.id in {"gemini-weekly", "3p-weekly"})
-    if age > (WEEKLY_MAX_AGE if weekly else SHORT_MAX_AGE):
+    duration = window_duration(window, host)
+    if age > (WEEKLY_MAX_AGE if duration == 10080 else SHORT_MAX_AGE):
         return Assessment(reason="stale sample")
     if window.reason:
         return Assessment(reason=window.reason)
@@ -594,42 +604,50 @@ def show_quota(hosts: list[str], claude_cache: Path | None, *, as_json: bool) ->
             )
         )
         return
+    from .workstream_health import age
+
     for host, result in providers.items():
-        age = f", sample age {result.sample_age_seconds}s" if result.sample_age_seconds is not None else ""
-        reason = f" · unknown ({result.reason})" if result.reason else ""
-        print(f"{host} ({result.source}{age}){reason}")
+        if result.reason:
+            print(f"{host} · unknown ({result.reason})")
         untouched: dict[str | None, list[str]] = {}
         for window in result.windows:
-            name = window.name or window.id or "Quota"
-            if host == "agy" and window.id:
-                name = window.id
+            duration = window_duration(window, host)
+            if duration is None:
+                period = window.id or window.name or window.window or "quota"
+            else:
+                period = WINDOW_LABELS.get(duration, f"{duration}m")
             if window.reason == "untouched":
-                untouched.setdefault(window.pool, []).append(name)
+                untouched.setdefault(window.pool, []).append(period)
                 continue
-            if window.pool:
-                name = f"{window.pool} · {name}"
-            details = [window.window] if window.window else []
-            if window.window_minutes is not None:
-                details.append(f"{window.window_minutes} min")
-            if window.used_percent is not None:
-                details.append(f"{window.used_percent:g}% used")
-            if window.remaining_percent is not None:
-                details.append(f"{round(100 - window.remaining_percent, 12):g}% used")
-                details.append(f"{window.remaining_percent:g}% remaining")
-            assessment = assess_window(window, result.sample_time(window), as_of, host=host)
+            name = f"{host} {period}"
+            if host == "agy" and window.pool not in (None, "gemini"):
+                name = f"{name} ({window.pool})"
+            if host == "codex" and duration is not None and window.id not in (None, "codex"):
+                name = f"{name} ({window.name or window.id})"
+            captured = result.sample_time(window)
+            assessment = assess_window(window, captured, as_of, host=host)
+            used = 100 - window.remaining_percent if window.remaining_percent is not None else window.used_percent
+            details = [f"{used:.0f}% used" if used is not None else "used unknown"]
             if assessment.elapsed_percent is None:
                 details.append("elapsed unknown")
             else:
-                details.append(f"{assessment.elapsed_percent:.1f}% elapsed")
+                details.append(f"{assessment.elapsed_percent:.0f}% elapsed")
                 pace = {"on pace": "on pace", "ahead": "ahead of pace", "behind": "behind pace"}.get(assessment.pace)
                 if pace is not None:
                     details.append(pace)
-            details.append(f"resets {window.reset_at}" if window.reset_at else "reset unknown")
-            if reason := assessment.reason or window.reason:
+            if (reset := stamp(window.reset_at)) is not None:
+                with suppress(OSError, OverflowError, ValueError):
+                    reset = reset.astimezone()
+                details.append(f"resets {reset:%a %H:%M %Z}")
+            else:
+                details.append("reset unknown")
+            if captured is not None and captured <= as_of:
+                details.append(f"{age(int((as_of - captured).total_seconds()))} old")
+            if reason := assessment.reason:
                 details.append(reason)
-            print(f"  {name} · {' · '.join(details)}")
+            print(f"{name} · {' · '.join(details)}")
         if untouched:
             pools = " · ".join(
                 f"{pool} ({', '.join(names)})" if pool else ", ".join(names) for pool, names in untouched.items()
             )
-            print(f"  Untouched pools · {pools}")
+            print(f"{host} untouched · {pools}")

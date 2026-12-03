@@ -14,6 +14,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import time
+from uuid import UUID
 
 from . import team
 from .workstream_quota import (
@@ -29,10 +30,33 @@ from .workstream_quota import (
 )
 
 MODULE = "plannotator_workstreams.claude_status"
+ACTIVITY_SESSIONS = 32
+
+
+def observe_api_activity(existing: object, native: object) -> tuple[dict[str, int], bool]:
+    cached = existing.get("api_activity") if isinstance(existing, dict) else None
+    sessions = {
+        key: value
+        for key, value in (cached.items() if isinstance(cached, dict) else ())
+        if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{64}", key) and type(value) is int and 0 <= value < 2**53
+    }
+    advanced = False
+    match native:
+        case {"session_id": str(session), "cost": {"total_api_duration_ms": int(duration)}} if (
+            type(duration) is int and 0 <= duration < 2**53
+        ):
+            with suppress(ValueError):
+                key = sha256(UUID(session).bytes).hexdigest()
+                prior = sessions.get(key)
+                if prior is None or duration > prior:
+                    sessions.pop(key, None)
+                    sessions[key] = duration
+                    advanced = prior is not None
+    return dict(list(sessions.items())[-ACTIVITY_SESSIONS:]), advanced
 
 
 def merge_windows(
-    existing: object, limits: dict[str, dict[str, int | float]], now: int
+    existing: object, limits: dict[str, dict[str, int | float]], now: int, *, active: bool = False
 ) -> dict[str, dict[str, int | float]]:
     previous = claude_rate_limits(existing)
     payload = existing if isinstance(existing, dict) else {}
@@ -56,7 +80,7 @@ def merge_windows(
                     )
                 )
             ):
-                rows[key] = prior | {"captured_at": captured}
+                rows[key] = prior | {"captured_at": now if active and prior == current else captured}
                 continue
         if current is not None:
             rows[key] = current | {"captured_at": now}
@@ -67,7 +91,8 @@ def capture(data: bytes) -> str | None:
     if len(data) > MAX_BYTES:
         return None
     try:
-        limits = claude_rate_limits(json.loads(data))
+        native = json.loads(data)
+        limits = claude_rate_limits(native)
     except ValueError, RecursionError:
         return None
     if not limits:
@@ -87,8 +112,14 @@ def capture(data: bytes) -> str | None:
         existing = None
         with suppress(OSError, ValueError, RecursionError):
             existing = json.loads(read_bounded_file(path)[0])
-        rows = merge_windows(existing, limits, now)
-        payload = {"captured_at": max(window["captured_at"] for window in rows.values()), "rate_limits": rows}
+        activity, active = observe_api_activity(existing, native)
+        rows = merge_windows(existing, limits, now, active=active)
+        payload: dict[str, object] = {
+            "captured_at": max(window["captured_at"] for window in rows.values()),
+            "rate_limits": rows,
+        }
+        if activity:
+            payload["api_activity"] = activity
         if payload != existing:
             write_quota_cache("claude", payload)
     labels = {"five_hour": "5h", "seven_day": "weekly"}

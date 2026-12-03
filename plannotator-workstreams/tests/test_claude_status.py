@@ -7,6 +7,7 @@ import sys
 from datetime import UTC, datetime
 from selectors import EVENT_READ, DefaultSelector
 from textwrap import dedent
+from uuid import uuid4
 
 import pytest
 
@@ -47,6 +48,51 @@ def test_capture_saves_only_recent_native_quota_and_keeps_first_capture_time(mon
     now += 1
     assert claude_status.capture(encoded)
     assert json.loads(path.read_bytes())["captured_at"] == now - 1
+
+
+def test_api_activity_refreshes_only_matching_windows_from_the_active_session(monkeypatch):
+    now = 1_800_000_000
+    initial = now
+    first, second = str(uuid4()), str(uuid4())
+    short = {"used_percentage": 9, "resets_at": now + 14_400}
+    weekly = {"used_percentage": 53, "resets_at": now + 86_000}
+    limits = {"five_hour": short, "seven_day": weekly}
+    monkeypatch.setattr(claude_status, "time", lambda: now)
+    cache = quota.quota_cache_path("claude")
+
+    def observe(session, api_duration, rate_limits):
+        data = {
+            "session_id": session,
+            "session_name": "private-name",
+            "rate_limits": rate_limits,
+            "cost": {"total_api_duration_ms": api_duration, "total_duration_ms": now - initial, "total_cost_usd": 12},
+        }
+        assert claude_status.capture(json.dumps(data).encode())
+        return json.loads(cache.read_bytes())
+
+    observe(first, 100, limits)
+    now += quota.WEEKLY_MAX_AGE + 1
+    idle = observe(second, 900, limits)  # A different session's first sample only establishes a baseline.
+    assert idle["captured_at"] == initial
+    assert observe(first, 100, limits) == idle
+    assert observe(second, 900, limits) == idle
+
+    active = observe(first, 200, {"five_hour": short})
+    assert active["rate_limits"]["five_hour"]["captured_at"] == now
+    assert active["rate_limits"]["seven_day"]["captured_at"] == initial
+    detail = quota.cached_quota(datetime.fromtimestamp(now, UTC))["claude"]
+    assert detail["windows"][0]["reason"] is None
+    assert detail["windows"][1]["reason"] == "stale sample"
+    assert "api_activity" not in detail
+
+    now += 1
+    assert observe(first, 150, limits) == active
+    advanced = observe(first, 300, {"five_hour": short | {"used_percentage": 8}, "seven_day": weekly})
+    assert advanced["rate_limits"]["five_hour"] == short | {"captured_at": now - 1}
+    assert advanced["rate_limits"]["seven_day"] == weekly | {"captured_at": now}
+    assert sorted(advanced["api_activity"].values()) == [300, 900]
+    for secret in (first, second, "private-name", "total_cost_usd", "total_duration_ms"):
+        assert secret not in cache.read_text()
 
 
 @pytest.mark.parametrize("short_changes", [False, True])
