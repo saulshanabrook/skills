@@ -214,7 +214,7 @@ STORAGE_DIAGRAM = (
 
 BEGIN = "<!-- workstream-model:begin -->"
 END = "<!-- workstream-model:end -->"
-REFERENCE = Path(__file__).resolve().parent / "references" / "collaboration.md"
+REFERENCE = Path(__file__).resolve().parent / "references" / "lifecycle.md"
 
 
 def question_reply_id(question: InboxQuestion) -> str | None:
