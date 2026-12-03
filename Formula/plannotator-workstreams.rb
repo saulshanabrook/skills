@@ -1,9 +1,10 @@
 class PlannotatorWorkstreams < Formula
   desc "Launch and coordinate local Plannotator Inbox workstreams"
   homepage "https://github.com/saulshanabrook/skills/tree/main/plannotator-workstreams"
-  url "https://github.com/saulshanabrook/skills/archive/3235e0ce768afc26b9bf7fe0be2af1763afa20cf.tar.gz"
+  url "https://github.com/saulshanabrook/skills/archive/78f2c362cd3a88275e0d3efe267226049a4d7de5.tar.gz"
   version "1.3.0"
-  sha256 "c4139a293f41ea8efe650418c88bd5fe9423000951cceabf778510fd3b7defc6"
+  sha256 "75431f28b81269bdf2c10e24c6140d980eafb51deca6e7b420c3bbdd8f2809e4"
+  revision 1
 
   depends_on :macos
   depends_on "gh"
@@ -38,7 +39,7 @@ class PlannotatorWorkstreams < Formula
         brew install --cask iterm2
 
       Install Plannotator separately using https://plannotator.ai/.
-      Choose agent casks for the hosts you use: codex, claude-code, antigravity.
+      Choose agent casks for the hosts you use: codex, claude-code, antigravity-cli.
       Then run `workstream setup`. The first run downloads the managed Python
       interpreter and locked Python dependencies if needed.
     EOS
