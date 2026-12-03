@@ -28,6 +28,7 @@ from rich.text import Text
 
 from . import stall_supervisor, team
 from . import workstream_model as model
+from .claude_status import setup as setup_claude_status
 from .handoffs import native_owner, registered_by_session
 from .native_idle import stamp
 from .native_session import launch_directory
@@ -40,7 +41,7 @@ from .workstream_monitor import monitor
 from .workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, QueueSnapshot, with_coordination
 from .workstream_projection import project as project_status
 from .workstream_queue import registrations as queue_registrations
-from .workstream_quota import show_quota
+from .workstream_quota import cached_quota, show_quota
 
 if TYPE_CHECKING:
     from textual.content import Content
@@ -794,6 +795,13 @@ def status_header(
             lines.append(Content.from_rich_text(compact_line))
         else:
             lines.append(compact_line.plain)
+    if quota := observation.get("quota"):
+        badges = [
+            (f"{host} {badge['text']}", f"ansi_bright_{badge['color']}" if badge["color"] != "unknown" else "")
+            for host, detail in quota.items()
+            if (badge := detail["badge"])
+        ]
+        lines.append(line("Quota", *badges))
     return tuple(lines)
 
 
@@ -1535,6 +1543,8 @@ def browse_workstreams(thread: str | None = None, project: Path | None = None, i
             observation = observe(
                 record, bounded_native=True, entries=projection.entries if projection and record == previous else None
             )
+            if (now := stamp(observation["as_of"])) is not None:
+                observation["quota"] = cached_quota(now)
             current_owners = registered_by_session(
                 native_owner(session["host"], session["session"]) for session in observation["sessions"]
             )
@@ -1563,7 +1573,9 @@ def browse_workstreams(thread: str | None = None, project: Path | None = None, i
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("list", "status", "monitor", "quota", "start", "resume", "pause", "config"))
-    parser.add_argument("thread", nargs="?", help="Inbox thread ID or exact name, or config operation get/set")
+    parser.add_argument(
+        "thread", nargs="?", help="Inbox thread ID/name or config operation get, set, or claude-status-line"
+    )
     parser.add_argument("item", nargs="?", help="Decision row/message ID or config key")
     parser.add_argument("value", nargs="?", help="Value for config set")
     parser.add_argument(
@@ -1596,12 +1608,16 @@ def main() -> None:
         help="Disable the memories feature for Codex processes launched by start",
     )
     parser.add_argument("--dry-run", action="store_true", help="Preview thread creation and commands without launching")
+    parser.add_argument(
+        "--write", action="store_true", help="Apply the reviewed Claude status line setup and save a backup"
+    )
+    parser.add_argument("--expect", metavar="REVISION", help="Settings revision from the Claude status line preview")
     parser.add_argument("--all", action="store_true", help="Include archived Inbox threads in list")
     parser.add_argument(
         "--json", action="store_true", help="Print status with native findings or provider quota as JSON"
     )
     parser.add_argument(
-        "--claude-cache", type=Path, metavar="FILE", help="Read an opt-in Claude quota cache with quota"
+        "--claude-cache", type=Path, metavar="FILE", help="Override the default Claude quota cache with quota"
     )
     parser.add_argument("--view", choices=LANE_LABELS, help="List the rows counted in one status lane")
     parser.add_argument("--plain", "--no-tui", action="store_true", help="Print status without opening the TUI")
@@ -1629,6 +1645,11 @@ def main() -> None:
             parser.error("--aim applies to status without an item, --view, or --json")
         if args.no_codex_memory and args.action != "start":
             parser.error("--no-codex-memory applies only to start")
+        if args.write or args.expect is not None:
+            if args.action != "config" or args.thread != "claude-status-line":
+                parser.error("--write and --expect apply only to config claude-status-line")
+            if not args.write or "--write" not in sys.argv[1:] or args.expect is None:
+                parser.error("Use config claude-status-line --write --expect REVISION to apply the preview")
         if args.action == "quota":
             if any(
                 (
@@ -1651,6 +1672,11 @@ def main() -> None:
         if args.action == "config":
             if args.project or args.host or args.session or args.cwd or args.layout or args.dry_run or args.all:
                 parser.error("config accepts no launch or project options")
+            if args.thread == "claude-status-line":
+                if args.item or args.value:
+                    parser.error("Use config claude-status-line [--write --expect REVISION]")
+                setup_claude_status(write=args.write, expect=args.expect)
+                return
             setting_path = team.workstreams_state_dir() / "orchestration.json"
             if args.thread == "get" and args.item == "orchestration" and args.value is None:
                 print(orchestration_setting(setting_path) or "ask")
@@ -1660,7 +1686,9 @@ def main() -> None:
                     team.save(setting_path, args.value)
                 print(args.value)
             else:
-                parser.error("Use config get orchestration or config set orchestration allow|ask")
+                parser.error(
+                    "Use config get orchestration, config set orchestration allow|ask, or config claude-status-line"
+                )
             return
         if args.value is not None:
             parser.error("A value applies only to config set")
@@ -1732,12 +1760,19 @@ def main() -> None:
                 raise ValueError(
                     f"No decision record matches {args.item!r}. Run workstream status THREAD to see the rows."
                 )
+            if args.json and not args.view:
+                assert observation is not None
+                observation = observe(
+                    record, now=stamp(observation["as_of"]), inspect_native=True, entries=projection.entries
+                )
+            if (
+                observation is not None
+                and (args.json or not args.view)
+                and (now := stamp(observation["as_of"])) is not None
+            ):
+                observation = observation | {"quota": cached_quota(now)}
             if args.json:
                 assert observation is not None
-                if not args.view:
-                    observation = observe(
-                        record, now=stamp(observation["as_of"]), inspect_native=True, entries=projection.entries
-                    )
                 print(
                     json.dumps(
                         status_json(

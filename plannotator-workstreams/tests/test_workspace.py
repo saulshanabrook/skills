@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -20,6 +20,7 @@ from rich.cells import cell_len
 from textual.widgets import Static
 
 from plannotator_workstreams import native_session, workspace
+from plannotator_workstreams import workstream_quota as quota
 from plannotator_workstreams.decision_browser import DecisionBrowser
 
 
@@ -1020,6 +1021,8 @@ class WorkspaceTest(unittest.TestCase):
         }
         self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
         self.patch(workspace.team, "read_window_decisions", return_value=record)
+        self.patch(quota, "read_codex", side_effect=AssertionError("Codex provider called by status"))
+        self.patch(quota, "read_agy", side_effect=AssertionError("agy provider called by status"))
         native = self.patch(
             workspace,
             "observe",
@@ -1051,6 +1054,7 @@ class WorkspaceTest(unittest.TestCase):
             [(row["row"], row["id"], row["stage"]) for row in payload["rows"]], [(1, "msg_fix/T1", "Captured")]
         )
         self.assertEqual(payload["observation"]["findings"][0]["source"], "msg_fix")
+        self.assertEqual(payload["observation"]["quota"]["codex"]["reason"], "cache file missing")
 
     def test_each_status_selector_lists_exactly_the_rows_counted_in_the_header(self):
         sid = str(uuid4())
@@ -1338,7 +1342,36 @@ class WorkspaceTest(unittest.TestCase):
         self.patch(workspace.team, "read_window_decisions", return_value=record)
         self.patch(sys, "argv", ["workspace", "status", self.thread])
         observed = datetime(2026, 11, 28, 1, 10, tzinfo=UTC)
+        quota.write_quota_cache(
+            "codex",
+            {
+                "captured_at": observed.isoformat(),
+                "windows": [
+                    {
+                        "id": "codex",
+                        "window_minutes": 300,
+                        "used_percent": 55,
+                        "reset_at": (observed + timedelta(hours=2)).isoformat(),
+                    }
+                ],
+            },
+        )
+        quota.write_quota_cache(
+            "claude",
+            {
+                "captured_at": int(observed.timestamp()),
+                "rate_limits": {
+                    "five_hour": {
+                        "used_percentage": 30,
+                        "resets_at": int((observed + timedelta(hours=4, minutes=30)).timestamp()),
+                    }
+                },
+            },
+        )
+        self.patch(quota, "read_codex", side_effect=AssertionError("Codex provider called by status"))
+        self.patch(quota, "read_agy", side_effect=AssertionError("agy provider called by status"))
         host_line = "codex · live · working · Inbox quiet 10m"
+        quota_line = "Quota · codex on pace · claude ahead · agy unknown"
         count_line = "Needs you 1 · Doing ? · Queued ? (? decide, ? build) · Done 0"
         owed_line = "Owed by agents ?"
 
@@ -1346,7 +1379,17 @@ class WorkspaceTest(unittest.TestCase):
             async with app.run_test(size=(80, 24)) as pilot:
                 await app.workers.wait_for_complete()
                 await pilot.pause()
-                return str(app.screen.query_one("#index-summary", Static).content)
+                content = app.screen.query_one("#index-summary", Static).content
+                plain = str(content)
+                self.assertIn(
+                    ("codex on pace", "ansi_bright_green"),
+                    [(plain[span.start : span.end], span.style) for span in content.spans],
+                )
+                self.assertIn(
+                    ("claude ahead", "ansi_bright_yellow"),
+                    [(plain[span.start : span.end], span.style) for span in content.spans],
+                )
+                return plain
 
         browser_output = []
         with marker.open("wb") as stream:
@@ -1372,7 +1415,7 @@ class WorkspaceTest(unittest.TestCase):
                         ):
                             workspace.main()
                         if interactive:
-                            self.assertEqual(browser_output, [f"{count_line}\n{owed_line}\n{host_line}"])
+                            self.assertEqual(browser_output, [f"{count_line}\n{owed_line}\n{host_line}\n{quota_line}"])
                         else:
                             lines = out.getvalue().splitlines()
                             self.assertTrue(lines[0].startswith("Status for 長い題名"))
@@ -1383,6 +1426,7 @@ class WorkspaceTest(unittest.TestCase):
                             self.assertEqual(lines[2], count_line)
                             self.assertEqual(lines[3], owed_line)
                             self.assertIn("working", lines[4])
+                            self.assertEqual(lines[5], quota_line)
                             self.assertTrue(all(cell_len(line) <= 80 for line in lines))
 
     def test_status_orders_by_historical_activity_and_keeps_two_independent_columns(self):

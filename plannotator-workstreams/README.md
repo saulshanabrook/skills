@@ -117,38 +117,32 @@ workstream quota --host codex --host agy --json
 workstream quota --host claude --claude-cache "$CACHE" --json
 ```
 
-Quota is an on-demand snapshot for the current provider logins. The default covers all three hosts. Repeat `--host` to choose which providers to read. Codex uses the app-server's rate-limit read and keeps the provider's limit names and window lengths. agy uses `agy usage --json` and reports provider buckets in percent remaining. An untouched agy bucket has an unknown percentage and reset time. Each live read has a three-second timeout plus a short subprocess cleanup. Status and monitor have independent data sources.
+Quota is an on-demand snapshot for the current provider logins. Repeat `--host` to choose providers. Codex uses the app-server's rate-limit read and keeps the provider's limit names and window lengths. agy uses `agy usage --json` and labels the Gemini and third-party (`3p`) pools with their native bucket IDs. The text view groups untouched buckets on one row. JSON retains each bucket and its unknown percentage and reset. Each live read has a three-second timeout plus a short subprocess cleanup.
 
-JSON includes the provider source, window details, and sample time and age when known. For live reads, the sample time is when Workstreams received the response. For Claude, it is the cache capture time. Unknown values appear as null with an explanation where available. Usage velocity requires measurements across multiple samples. This command reports a single snapshot.
+The snapshot compares percent used with percent elapsed at capture time when a fresh sample has a known duration and usable reset. Usage more than 10 percentage points above elapsed is ahead of linear pace. Usage more than 10 points below is behind. The band between them is on pace. agy elapsed is unknown until the provider reports a verified duration. Pace describes a single measurement. Estimating future usage requires measurements over time.
+
+The status board and plain overview read the latest local cache without querying providers. Codex and agy refresh on demand when a live read from `workstream quota` succeeds. The optional Claude capture below refreshes the Claude file. The files live in `${XDG_STATE_HOME:-$HOME/.local/state}/plannotator-workstreams/quota/` and use owner-only permissions and atomic replacement.
+
+Status shows the worst actionable reading per host. Green means behind or on pace, yellow means ahead, and red means a fresh, valid window is over 90% used. The labels carry the same information in plain text. Five-hour windows go stale after 15 minutes and weekly windows after one hour. Other windows use the 15-minute limit. A missing, expired or future-dated sample gives no badge reading for that window. A fresh agy window with a future reset can qualify for red even when its pace is unknown.
+
+Run `workstream status THREAD --json` to see sample time, age, and each window's usage, elapsed, reset and assessment under `observation.quota`. The `badge.window` field is the zero-based index of the window that determined the badge. A null index means no actionable reading was available. Quota JSON also retains the provider source and the individual window assessments.
 
 ### Optional Claude status line cache
 
-Claude quota requires a file supplied explicitly with `--claude-cache`. The file is a JSON object with `captured_at` in Unix seconds and a `rate_limits` object containing either or both of the native `five_hour` and `seven_day` objects. Each window uses `used_percentage` and `resets_at` in Unix seconds. A sample older than five minutes or a window past its reset is shown as unknown. [Claude Code status line fields](https://code.claude.com/docs/en/statusline#rate-limit-usage)
-
-To opt in with an existing status line script, keep its settings and output and add this optional `jq` step where the script already has the native input JSON in `input`. Set `CACHE` to a file in a private directory you own. The step saves only the quota fields, replaces the file atomically, and leaves the capture time alone on identical redraws.
+Preview the exact user settings change before opting in.
 
 ```sh
-(
-  umask 077
-  quota_tmp=$(mktemp "${CACHE}.XXXXXX") || exit
-  if printf '%s' "$input" | jq -e '
-    .rate_limits // {}
-    | {five_hour, seven_day}
-    | with_entries(
-        select(.value | type == "object")
-        | .value |= {used_percentage, resets_at}
-        | select((.value.used_percentage | type) == "number" and (.value.resets_at | type) == "number")
-      )
-    | select(length > 0)
-    | {captured_at: (now | floor), rate_limits: .}
-  ' >"$quota_tmp"; then
-    if ! jq -es '.[0].rate_limits == .[1].rate_limits' "$CACHE" "$quota_tmp" >/dev/null 2>&1; then
-      mv -f "$quota_tmp" "$CACHE"
-    fi
-  fi
-  rm -f "$quota_tmp"
-)
+workstream config claude-status-line
+workstream config claude-status-line --write --expect REVISION
 ```
+
+The first command prints the settings path, revision, file mode, and JSON patch for `~/.claude/settings.json`. Use that revision in the second command to apply the patch and save a private backup if the file exists. The revision binds the target and proposed command to the reviewed settings. An empty patch means the command is already configured. Applying the patch preserves the existing permission mode and the bytes outside the edited JSON member. Workstreams serializes its own setup writes and verifies the reviewed bytes and mode just before backup and replacement. Another editor can still save after the final check of an existing file.
+
+On macOS, an extended access control list on the settings file or its directory blocks setup writes. Private quota refresh also skips files that would inherit an extended ACL.
+
+Setup uses the current Workstreams Python installation and wraps an existing user status line command, passing it the original input and keeping its output and options. If there is no command, the capture helper displays one short quota line when native rate-limit data is available. Run setup again if the Workstreams Python installation moves. Claude project or managed settings can override the user status line. [Claude Code status line configuration](https://code.claude.com/docs/en/statusline)
+
+The helper keeps only capture times and the native `rate_limits.five_hour` and `rate_limits.seven_day` windows. Each window stores `used_percentage`, its `resets_at` time, and its own `captured_at` time in Unix seconds. A redraw preserves each unchanged window's age independently. The native input lacks a provider sample timestamp, so capture keeps the higher usage observed for the same reset and ignores an earlier reset after a later one has been observed. Missing windows keep their prior age until their reset. The status board reads the default file. Use `--claude-cache FILE` with `workstream quota` to read another file. A legacy cache with just a top-level `captured_at` uses that time for each window. [Claude Code rate-limit fields](https://code.claude.com/docs/en/statusline#rate-limit-usage)
 
 ---
 

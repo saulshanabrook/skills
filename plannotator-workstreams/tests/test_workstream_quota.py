@@ -13,6 +13,11 @@ from plannotator_workstreams import workstream_quota as quota
 NOW = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def quota_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
 def test_agy_reads_only_native_buckets_and_does_not_invent_an_untouched_reset():
     windows = quota.agy_windows(
         {
@@ -125,11 +130,11 @@ def test_claude_cache_uses_only_fresh_unexpired_window_samples(tmp_path):
         },
         "transcript_path": "private-path",
     }
-    for age in (0, 300, 301, -1):
+    for age in (0, 900, 901, -1):
         captured = NOW - timedelta(seconds=age)
         cache.write_text(json.dumps({**payload, "captured_at": int(captured.timestamp())}))
         result = quota.read_claude(cache, NOW)
-        if 0 <= age <= 300:
+        if 0 <= age <= 900:
             assert result.status == "ok"
             assert result.sample_age_seconds == age
             assert result.captured_at == captured.isoformat()
@@ -139,14 +144,20 @@ def test_claude_cache_uses_only_fresh_unexpired_window_samples(tmp_path):
                     window_minutes=300,
                     used_percent=11.5,
                     reset_at=(NOW + timedelta(seconds=1)).isoformat(),
+                    captured_at=captured.isoformat(),
                 ),
-                quota.Window(id="seven_day", window_minutes=10080, reason="cached window expired"),
+                quota.Window(
+                    id="seven_day", window_minutes=10080, reason="window expired", captured_at=captured.isoformat()
+                ),
             ]
         else:
             assert result.status == "unknown"
-            assert result.windows == []
+            if age < 0:
+                assert result.windows == []
+            else:
+                assert [w.reason for w in result.windows] == ["stale sample", "window expired"]
             assert result.sample_age_seconds == (age if age > 0 else None)
-    assert quota.read_claude(None, NOW).reason == "no cache supplied"
+    assert quota.read_cached_quota("claude", NOW).reason == "cache file missing"
 
 
 def test_claude_cache_rejects_invalid_numbers_without_clamping(tmp_path):
@@ -166,6 +177,208 @@ def test_claude_cache_rejects_invalid_numbers_without_clamping(tmp_path):
     assert sample.status == "unknown"
     assert [w.reason for w in sample.windows] == ["used percentage unavailable", "reset time unavailable"]
     assert all(w.used_percent is None for w in sample.windows)
+
+
+@pytest.mark.parametrize(
+    ("used", "pace", "color"),
+    [
+        (39.9, "behind", "green"),
+        (40, "on pace", "green"),
+        (60, "on pace", "green"),
+        (60.1, "ahead", "yellow"),
+        (90, "ahead", "yellow"),
+        (90.1, "ahead", "red"),
+    ],
+)
+def test_pace_band_and_red_override_use_elapsed_at_the_sample(used, pace, color):
+    reset = NOW + timedelta(hours=2.5)
+    window = quota.Window(window_minutes=300, used_percent=used, reset_at=reset.isoformat())
+    assessment = quota.assess_window(window, NOW, NOW + timedelta(minutes=15), host="claude")
+    assert assessment == quota.Assessment(used, 50, pace, color)
+
+
+def test_stale_short_window_cannot_hide_a_fresh_weekly_window():
+    capture = NOW - timedelta(seconds=901)
+    reset = NOW + timedelta(hours=2)
+    payload = {
+        "captured_at": capture.isoformat(),
+        "windows": [
+            {"id": "short", "window_minutes": 300, "used_percent": 99, "reset_at": reset.isoformat()},
+            {"id": "weekly", "window_minutes": 10080, "used_percent": 90, "reset_at": reset.isoformat()},
+        ],
+    }
+    quota.write_quota_cache("codex", payload)
+    provider = quota.cached_quota(NOW)["codex"]
+    assert provider["badge"] == {"color": "green", "text": "on pace", "window": 1}
+    assert provider["windows"][0]["assessment"]["reason"] == "stale sample"
+    assert provider["captured_at"] == capture.isoformat()
+    assert provider["sample_age_seconds"] == 901
+    assert quota.cached_quota(capture + timedelta(hours=1))["codex"]["status"] == "ok"
+    assert quota.cached_quota(capture + timedelta(hours=1, seconds=1))["codex"]["status"] == "unknown"
+    future = quota.cached_quota(capture - timedelta(seconds=1))["codex"]
+    assert future["status"] == "unknown"
+    assert future["sample_age_seconds"] is None
+    assert future["reason"] == "cache capture time is in the future"
+
+
+def test_bad_cached_row_cannot_hide_a_valid_window_or_supply_an_agy_duration():
+    reset = (NOW + timedelta(hours=2)).isoformat()
+    quota.write_quota_cache(
+        "codex",
+        {
+            "captured_at": NOW.isoformat(),
+            "windows": [None, {"id": "valid", "window_minutes": 300, "used_percent": 99, "reset_at": reset}],
+        },
+    )
+    quota.write_quota_cache(
+        "agy",
+        {
+            "captured_at": NOW.isoformat(),
+            "windows": [
+                {
+                    "id": "gemini-5h",
+                    "window_minutes": 10080,
+                    "used_percent": 99,
+                    "remaining_percent": 95,
+                    "reset_at": reset,
+                },
+            ],
+        },
+    )
+    details = quota.cached_quota(NOW)
+    assert details["codex"]["badge"] == {"color": "red", "text": "near limit", "window": 0}
+    (window,) = details["agy"]["windows"]
+    assert window["window_minutes"] is None and window["assessment"]["elapsed_percent"] is None
+    assert window["used_percent"] is None and window["assessment"]["used_percent"] == 5
+    assert details["agy"]["badge"]["color"] == "unknown"
+
+
+def test_codex_short_window_with_an_agy_weekly_id_still_expires_after_fifteen_minutes():
+    (window,) = quota.codex_windows(
+        {
+            "rateLimits": {
+                "limitId": "3p-weekly",
+                "primary": {
+                    "usedPercent": 99,
+                    "windowDurationMins": 300,
+                    "resetsAt": int((NOW + timedelta(hours=2)).timestamp()),
+                },
+            }
+        }
+    )
+    assert window.id == "3p-weekly"
+    assessment = quota.assess_window(window, NOW, NOW + timedelta(minutes=30), host="codex")
+    assert assessment == quota.Assessment(reason="stale sample")
+
+
+def test_future_claude_window_cannot_hide_a_fresh_independent_window():
+    now = int(NOW.timestamp())
+    quota.write_quota_cache(
+        "claude",
+        {
+            "captured_at": now + 1,
+            "rate_limits": {
+                "five_hour": {"used_percentage": 30, "resets_at": now + 14400, "captured_at": now},
+                "seven_day": {"used_percentage": 99, "resets_at": now + 86400, "captured_at": now + 1},
+            },
+        },
+    )
+    detail = quota.cached_quota(NOW)["claude"]
+    assert detail["badge"] == {"color": "green", "text": "on pace", "window": 0}
+    assert detail["windows"][1]["sample_age_seconds"] is None
+    assert detail["windows"][1]["assessment"]["reason"] == "sample time is in the future"
+
+
+@pytest.mark.parametrize(
+    ("reset_delta", "expected"),
+    [
+        (timedelta(seconds=-1), "window expired"),
+        (timedelta(), "window expired"),
+        (timedelta(hours=5, seconds=1), "reset is outside the sampled window"),
+    ],
+)
+def test_high_usage_with_unusable_window_stays_unknown(reset_delta, expected):
+    window = quota.Window(window_minutes=300, used_percent=99, reset_at=(NOW + reset_delta).isoformat())
+    assert quota.assess_window(window, NOW, NOW, host="codex") == quota.Assessment(reason=expected)
+
+
+def test_quota_text_compares_used_elapsed_and_pace(monkeypatch, capsys):
+    capture = datetime.now(UTC)
+    reset = int((capture + timedelta(hours=2.5)).timestamp())
+    monkeypatch.setattr(
+        quota,
+        "read_codex",
+        lambda: (
+            {"rateLimits": {"primary": {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": reset}}},
+            capture,
+        ),
+    )
+    quota.show_quota(["codex"], None, as_json=False)
+    assert "30% used · 50.0% elapsed · behind pace" in capsys.readouterr().out
+
+
+def test_red_overrides_yellow_and_untimed_agy_has_no_pace():
+    reset = NOW + timedelta(hours=2)
+    quota.write_quota_cache(
+        "codex",
+        {
+            "captured_at": NOW.isoformat(),
+            "windows": [
+                {"window_minutes": 300, "used_percent": 90, "reset_at": reset.isoformat()},
+                {"window_minutes": 10080, "used_percent": 91, "reset_at": reset.isoformat()},
+            ],
+        },
+    )
+    quota.write_quota_cache(
+        "agy",
+        {
+            "captured_at": NOW.isoformat(),
+            "windows": [
+                {"id": "3p-5h", "remaining_percent": 10, "reset_at": reset.isoformat()},
+                {"id": "3p-weekly", "remaining_percent": 8, "reset_at": reset.isoformat()},
+            ],
+        },
+    )
+    details = quota.cached_quota(NOW)
+    assert details["codex"]["badge"] == {"color": "red", "text": "near limit", "window": 1}
+    assert details["codex"]["windows"][0]["assessment"]["color"] == "yellow"
+    assert details["agy"]["badge"] == {"color": "red", "text": "near limit", "window": 1}
+    for i, used in enumerate((90, 92)):
+        assessment = details["agy"]["windows"][i]["assessment"]
+        assert assessment["elapsed_percent"] is None
+        assert assessment["used_percent"] == used
+        assert assessment["pace"] == "unknown"
+    assert details["claude"]["badge"] == {"color": "unknown", "text": "unknown", "window": None}
+    aged = quota.cached_quota(NOW + timedelta(seconds=quota.SHORT_MAX_AGE + 1))["agy"]
+    assert aged["windows"][0]["assessment"]["reason"] == "stale sample"
+    assert aged["badge"] == {"color": "red", "text": "near limit", "window": 1}
+    stale = quota.cached_quota(NOW + timedelta(seconds=quota.WEEKLY_MAX_AGE + 1))["agy"]
+    assert stale["windows"][1]["assessment"]["reason"] == "stale sample"
+    assert stale["badge"]["color"] == "unknown"
+
+
+def test_badge_uses_pace_urgency_when_two_windows_are_ahead():
+    quota.write_quota_cache(
+        "codex",
+        {
+            "captured_at": NOW.isoformat(),
+            "windows": [
+                {
+                    "window_minutes": 300,
+                    "used_percent": 70,
+                    "reset_at": (NOW + timedelta(minutes=150)).isoformat(),
+                },
+                {
+                    "window_minutes": 300,
+                    "used_percent": 45,
+                    "reset_at": (NOW + timedelta(minutes=270)).isoformat(),
+                },
+            ],
+        },
+    )
+    detail = quota.cached_quota(NOW)["codex"]
+    assert [w["assessment"]["pace"] for w in detail["windows"]] == ["ahead", "ahead"]
+    assert detail["badge"] == {"color": "yellow", "text": "ahead", "window": 1}
 
 
 @pytest.fixture
@@ -226,6 +439,10 @@ def test_quota_cli_matches_codex_ids_uses_only_one_rate_limits_read_and_reaps_ch
     assert sample["windows"][0]["window_minutes"] == 10080
     assert 0 <= sample["sample_age_seconds"] < 3
     assert datetime.fromisoformat(sample["captured_at"]) <= datetime.fromisoformat(data["as_of"])
+    cache = quota.quota_cache_path("codex")
+    assert cache.stat().st_mode & 0o777 == 0o600
+    assert "secret" not in cache.read_text()
+    assert cache.parent.stat().st_mode & 0o777 == 0o700
     initialize, notification, request = json.loads(requests_file.read_text())
     assert initialize["method"] == "initialize" and initialize["id"] == 1
     assert initialize["params"]["clientInfo"]["name"]
@@ -268,8 +485,9 @@ def test_quota_cli_multiple_providers_and_text_unknowns(provider_stub, monkeypat
         assert sys.argv[1:] == ["usage", "--json"]
         print("secret-stderr", file=sys.stderr)
         print(json.dumps({"command": {"data": {"groups": [{"buckets": [
-            {"name": "Daily", "remaining_fraction": 0.5, "reset_time": "2026-12-03T16:00:00Z"},
-            {"name": "Weekly", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+            {"id": "gemini-5h", "remaining_fraction": 0.5, "reset_time": "2026-12-03T16:00:00Z"},
+            {"id": "3p-5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+            {"id": "3p-weekly", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
         ]}]}}}, indent=2))
     """,
     )
@@ -277,11 +495,20 @@ def test_quota_cli_multiple_providers_and_text_unknowns(provider_stub, monkeypat
     workspace.main()
     stdout, stderr = capfd.readouterr()
     assert stderr == ""
-    assert "50% remaining" in stdout
-    assert "Weekly · reset unknown · untouched" in stdout
+    assert "gemini · gemini-5h · 50% used · 50% remaining · elapsed unknown" in stdout
+    assert "Untouched pools · 3p (3p-5h, 3p-weekly)" in stdout
+    assert stdout.count("3p-") == 2
     assert "1970" not in stdout and "100% remaining" not in stdout
     assert "provider CLI missing" in stdout
-    assert "no cache supplied" in stdout
+    assert "cache file missing" in stdout
+    quota.show_quota(["agy"], None, as_json=True)
+    rows = json.loads(capfd.readouterr().out)["providers"]["agy"]["windows"]
+    assert [(w["id"], w["pool"], w["reason"]) for w in rows] == [
+        ("gemini-5h", "gemini", None),
+        ("3p-5h", "3p", "untouched"),
+        ("3p-weekly", "3p", "untouched"),
+    ]
+    assert rows[0]["assessment"]["elapsed_percent"] is None
 
 
 @pytest.mark.parametrize(
