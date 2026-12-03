@@ -299,7 +299,7 @@ class PostLintTest(unittest.TestCase):
         ):
             team.main()
         self.assertEqual(raised.exception.code, 2)
-        self.assertIn("Use lint [--body-file FILE]", err.getvalue())
+        self.assertIn("Unknown option: --project", err.getvalue())
 
 
 class ThreadCLIEntrypointTest(unittest.TestCase):
@@ -780,6 +780,9 @@ class SharedThreadTest(unittest.TestCase):
         self.assertEqual([r["cursor"] for r in rows], [3])
         args = ("catch-up", self.thread, "--host", "codex", "--session", self.ids["codex"], "--json", "--limit", "1")
         preview = read(*args)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            read(*args, "--mark-read=true")
+        self.assertEqual(error.exception.code, 2)
         self.assertEqual(read(*args, "--mark-read"), preview)
         self.assertEqual(read(*args, "--mark-read")[0]["message"]["id"], "late")
         self.assertEqual(read(*args), [])
@@ -1251,7 +1254,7 @@ class SharedThreadTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as raised:
                     self.cli(action)
                 self.assertEqual(raised.exception.code, 2)
-                self.assertIn("invalid choice", error.getvalue())
+                self.assertIn(f'Unknown command "{action}"', error.getvalue())
 
     def test_post_lint_is_advisory_and_does_not_echo_source_text(self):
         session = self.ids["agy"]

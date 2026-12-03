@@ -14,12 +14,16 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, make_dataclass, replace
 from http.client import HTTPConnection, HTTPException
 from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, NotRequired, TypedDict, cast
 from uuid import UUID
+
+from cyclopts import App, Parameter
+from rich.console import Console
+from rich.text import Text
 
 from . import workstream_model as model
 from .legacy_compat import (
@@ -1808,129 +1812,160 @@ def deliver(host: str, session: str, batch: WakeBatch) -> str:
     return "queued; inspect resume warning" if result.stderr.strip() else "accepted by host"
 
 
+@dataclass
+class ThreadOptions:
+    action: str
+    thread: str | None = None
+    after: Annotated[str | None, Parameter(help="Exclusive message ID, or numeric cursor for history")] = None
+    until: Annotated[str | None, Parameter(metavar="MSG_ID", help="Inclusive Inbox cutoff")] = None
+    topic: Annotated[str | None, Parameter(metavar="REF", help="Topic reference")] = None
+    round: Annotated[str | None, Parameter(metavar="MSG_ID", help="Driver message for a piece round")] = None
+    frozen: Annotated[Path | None, Parameter(metavar="FILE", help="Frozen raw return for a piece")] = None
+    journal: Annotated[Path | None, Parameter(metavar="FILE", help="Read a saved Inbox journal")] = None
+    ready: Annotated[bool, Parameter(help="Print a one-line usage summary")] = False
+    limit: Annotated[int | None, Parameter(metavar="COUNT", help="Print at most COUNT messages")] = None
+    json: Annotated[bool, Parameter(help="Print structured JSON (newline-delimited for history)")] = False
+    compact: Annotated[bool, Parameter(help="Show one short line per history message")] = False
+    mark_read: Annotated[bool, Parameter(help="Save the last printed catch-up cursor")] = False
+    all: Annotated[bool, Parameter(help="Include all project threads")] = False
+    key: Annotated[str | None, Parameter(help="Stable retry key for one logical post")] = None
+    reply_to: Annotated[str | None, Parameter(metavar="MSG_ID", help="Reply to a message in this thread")] = None
+    body_file: Annotated[Path | None, Parameter(metavar="FILE", help="Read a body from FILE instead of stdin")] = None
+    quiet: Annotated[bool, Parameter(help="Suppress a confirmed post receipt on stdout")] = False
+    item: Annotated[str | None, Parameter(help="Explicit queue item")] = None
+    expect: Annotated[str | None, Parameter(metavar="MSG_ID", help="Expected queue predecessor")] = None
+    host: Literal["codex", "claude", "agy"] | None = None
+    session: Annotated[str | None, Parameter(metavar="UUID", help="Defaults to the current native session")] = None
+    project: Annotated[Path | None, Parameter(help="Inbox project directory")] = None
+    log: Annotated[str | None, Parameter(metavar="PATH", help="Override the native transcript path")] = None
+    peer: Literal["codex", "claude", "agy"] | None = None
+    token: Annotated[str | None, Parameter(help="Token from the delivered batch")] = None
+    child: Annotated[str | None, Parameter(metavar="ID", help="Native child UUID or Claude agent ID")] = None
+    await_join: Annotated[bool, Parameter(help="Wait for the session to register before reading delivery")] = False
+    lock_fd: Annotated[int | None, Parameter(show=False)] = None
+
+
+SESSION_FLAGS = "host session"
+HISTORY_FLAGS = "project after limit all json"
+JOURNAL_FLAGS = "project journal after until topic json"
+QUEUE_FLAGS = f"{SESSION_FLAGS} project item expect key json"
+POST_BODY_HELP = "Read a post body from stdin or --body-file FILE."
+
+
+class HelpConsole(Console):
+    def on_broken_pipe(self) -> None:
+        # Let cli_stdout handle the disconnected reader.
+        raise
+
+
+def cli_error(message: str, code: int = 1) -> NoReturn:
+    print(message, file=sys.stderr)
+    raise SystemExit(code)
+
+
+def usage_error(message: str) -> NoReturn:
+    cli_error(f"workstream-thread: error: {message}", 2)
+
+
+def command_app() -> App:
+    defaults = Parameter(negative=(), show_default=False)
+    app = App(name="workstream-thread", help=__doc__, version_flags=(), default_parameter=defaults)
+    options = {option.name: option for option in fields(ThreadOptions)}
+    position = Parameter(name="", metavar="THREAD", help="Inbox thread ID")
+    # The thread column controls whether a command takes a required, optional, or absent positional argument.
+    for name, thread, flags, help_text in (
+        ("join", "THREAD", f"{SESSION_FLAGS} project log", "Register a native session."),
+        ("subscriptions", "", SESSION_FLAGS, "List subscribed thread IDs as JSON."),
+        ("post", "THREAD", f"{SESSION_FLAGS} key reply_to body_file quiet", POST_BODY_HELP),
+        ("piece", "THREAD", f"{SESSION_FLAGS} project topic round frozen json", "Post a frozen piece."),
+        ("lint", "", "body_file", "Check a draft from stdin or a file."),
+        ("pull", "THREAD", QUEUE_FLAGS, "Claim an offered queue item."),
+        ("release", "THREAD", QUEUE_FLAGS, "Release a claimed queue item."),
+        ("threads", "[THREAD]", "project json", "List project threads as newline-delimited JSON."),
+        ("history", "[THREAD]", f"{HISTORY_FLAGS} compact", "Print thread or project history."),
+        ("decisions", "THREAD", "project", "Render thread decisions as Markdown."),
+        ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
+        ("audit", "THREAD", JOURNAL_FLAGS, "Audit participation and workstream evidence."),
+        ("export", "THREAD", JOURNAL_FLAGS, "Export a review packet from the Inbox journal."),
+        ("catch-up", "[THREAD]", f"{HISTORY_FLAGS} {SESSION_FLAGS} mark_read", "Print unread history."),
+        ("start", "THREAD", SESSION_FLAGS, "Start a detached Codex or Antigravity watcher."),
+        ("serve", "THREAD", f"{SESSION_FLAGS} lock_fd", "Run the detached delivery watcher."),
+        ("wait", "THREAD", f"{SESSION_FLAGS} await_join", "Wait for the next delivery batch as JSON."),
+        ("ack", "THREAD", f"{SESSION_FLAGS} token", "Acknowledge a delivered batch token."),
+        ("stop", "THREAD", SESSION_FLAGS, "Disable delivery for a native session."),
+        ("status", "THREAD", "json", "Print registrations and watcher states as JSON."),
+        ("peer-log", "THREAD", "peer session", "Print the path to a registered peer's transcript."),
+    ):
+        parameters = [(flag, options[flag].type, field(default=options[flag].default)) for flag in flags.split()]
+        if thread == "THREAD":
+            parameters.insert(0, ("thread", Annotated[str, position], field(kw_only=False)))
+        elif thread:
+            parameters.insert(0, ("thread", Annotated[str | None, position], field(kw_only=False, default=None)))
+        schema = make_dataclass("CommandOptions", parameters, kw_only=True)
+        usage = f"workstream-thread {name} [OPTIONS] {thread}".rstrip()
+        error_formatter = (lambda error: Text(f"{error}\n{POST_BODY_HELP}")) if name == "post" else None
+        app.command(schema, name=name, help=help_text, usage=usage, error_formatter=error_formatter)
+    return app
+
+
+app = command_app()
+
+
 def main() -> None:
-    post_usage = "workstream-thread post THREAD --host HOST --key KEY < message.md"
-    post_body_help = f"Read a post body from stdin ({post_usage}) or --body-file FILE."
-    p = argparse.ArgumentParser(description=__doc__, epilog=post_body_help)
-    p.add_argument(
-        "action",
-        choices=[
-            "join",
-            "subscriptions",
-            "post",
-            "piece",
-            "lint",
-            "pull",
-            "release",
-            "threads",
-            "history",
-            "decisions",
-            "usage",
-            "audit",
-            "export",
-            "catch-up",
-            "start",
-            "serve",
-            "wait",
-            "ack",
-            "stop",
-            "status",
-            "peer-log",
-        ],
-    )
-    p.add_argument("thread", nargs="?")
-    p.add_argument("--after", help="Exclusive Inbox message ID, or numeric cursor for history")
-    p.add_argument("--until", metavar="MSG_ID", help="Inclusive Inbox cutoff for usage, audit, or export")
-    p.add_argument("--topic", metavar="REF", help="Piece topic, or filter usage, audit, and export by topic")
-    p.add_argument("--round", metavar="MSG_ID", help="Driver message for a piece round")
-    p.add_argument("--frozen", type=Path, metavar="FILE", help="Frozen raw return for a piece")
-    p.add_argument("--journal", type=Path, help="Read usage, audit, or export evidence from a saved Inbox journal")
-    p.add_argument("--ready", action="store_true", help="Print a one-line usage summary")
-    p.add_argument("--limit", type=int)
-    p.add_argument("--json", action="store_true", help="Structured JSON (JSON Lines for history)")
-    p.add_argument("--compact", action="store_true", help="Show one short line per history message")
-    p.add_argument("--mark-read", action="store_true", help="Save the last printed catch-up cursor")
-    p.add_argument("--all", action="store_true", help="History across all project threads")
-    p.add_argument("--key", help="Stable retry key for one logical post")
-    p.add_argument("--reply-to", metavar="MSG_ID", help="Reply to a message in the registered thread")
-    p.add_argument("--body-file", metavar="FILE", type=Path, help="Read a post or lint body from FILE instead of stdin")
-    p.add_argument("--quiet", action="store_true", help="Suppress a confirmed post receipt on stdout")
-    p.add_argument("--item", help="Explicit queue item for pull or release")
-    p.add_argument("--expect", help="Expected queue predecessor message ID")
-    p.add_argument("--host", choices=HOSTS)
-    p.add_argument("--session")
-    p.add_argument("--project", type=Path)
-    p.add_argument("--log")
-    p.add_argument("--peer", choices=HOSTS)
-    p.add_argument("--token")
-    p.add_argument("--child", metavar="ID", help="Native child ID (Codex or agy UUID, or Claude agent ID)")
-    p.add_argument("--await-join", action="store_true")
-    p.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
-    a, extra = p.parse_known_args()
-    if extra:
-        hint = f". {post_body_help}" if a.action == "post" else ""
-        p.error(f"unrecognized arguments: {' '.join(extra)}{hint}")
+    tokens = sys.argv[1:]
+    if not tokens:
+        usage_error("Supply a command. See workstream-thread --help.")
+    command, bound, _ = app.parse_args(tokens, console=HelpConsole())
+    if command == app.help_print:
+        command(*bound.args, **bound.kwargs)
+        raise SystemExit(0)
+    # Keep bookmark writes behind the same literal opt-in as the previous parser.
+    end_of_options = tokens.index("--") if "--" in tokens else None
+    if "mark_read" in bound.arguments and "--mark-read" not in tokens[:end_of_options]:
+        usage_error("Use --mark-read without a value to save the bookmark")
+    a = argparse.Namespace(**vars(ThreadOptions(tokens[0], **bound.arguments)))
     if a.action == "lint":
-        if any(
-            value is not None and value is not False
-            for key, value in vars(a).items()
-            if key not in {"action", "body_file"}
-        ):
-            p.error("Use lint [--body-file FILE]")
         source = a.body_file.expanduser().open(encoding="utf-8") if a.body_file else contextlib.nullcontext(sys.stdin)
         with source as stream:
             diagnostics = post_lint(stream.read(POST_LINT_BODY_LIMIT + 1))
         if diagnostics:
-            p.exit(1, "".join(f"workstream-thread lint: {diagnostic}\n" for diagnostic in diagnostics))
+            cli_error("\n".join(f"workstream-thread lint: {diagnostic}" for diagnostic in diagnostics))
         return
     if a.action == "export":
         from .workstream_export import export_evidence, export_markdown
 
-        allowed = {"action", "thread", "project", "journal", "after", "until", "topic", "json"}
         if (
             not a.thread
             or not THREAD_ID.fullmatch(a.thread)
             or (a.project is not None and a.journal is not None)
             or (a.topic is not None and (a.after is not None or a.until is not None))
-            or any(value is not None and value is not False for key, value in vars(a).items() if key not in allowed)
         ):
-            p.error("Use export THREAD [--project DIR | --journal FILE] [--topic REF | --after ID --until ID] [--json]")
+            usage_error(
+                "Use export THREAD [--project DIR | --journal FILE] [--topic REF | --after ID --until ID] [--json]"
+            )
         try:
             journal = a.journal or journal_for((a.project or Path.cwd()).expanduser().resolve(strict=True))
             packet = export_evidence(journal.expanduser(), a.thread, after=a.after, until=a.until, topic=a.topic)
         except OSError, subprocess.SubprocessError, ProjectJournalMissing:
-            p.exit(1, "Unable to read the selected Inbox journal\n")
+            cli_error("Unable to read the selected Inbox journal")
         except KeyError, TypeError, AttributeError, UnicodeError, json.JSONDecodeError:
-            p.exit(1, "Invalid Inbox journal record\n")
+            cli_error("Invalid Inbox journal record")
         except ValueError as exc:
-            p.exit(1, f"{exc}\n")
+            cli_error(str(exc))
         print(json.dumps(packet, indent=2, allow_nan=False) if a.json else export_markdown(packet))
         return
     if a.action != "piece" and a.project is None:
         a.project = Path.cwd()
-    if a.action != "post" and (a.reply_to is not None or a.body_file is not None or a.quiet):
-        p.error("--reply-to, --body-file and --quiet apply to post (lint also accepts --body-file)")
-    if a.compact and (a.action != "history" or a.json):
-        p.error("--compact applies only to history without --json")
-    if a.child is not None and a.action != "usage":
-        p.error("--child applies only to usage")
+    if a.compact and a.json:
+        usage_error("--compact applies only to history without --json")
     if a.action in ("usage", "audit"):
         from .question_archive import archived_questions
         from .workstream_audit import report, report_markdown, usage_coverage
 
-        allowed = {"action", "thread", "project", "after", "until", "topic", "journal", "json", "ready", "child"}
-        child_help = " [--child ID]" if a.action == "usage" else ""
-        if (
-            not a.thread
-            or not THREAD_ID.fullmatch(a.thread)
-            or any(value is not None and value is not False for key, value in vars(a).items() if key not in allowed)
-        ):
-            p.error(
-                f"Use {a.action} THREAD_ID [--project DIR] [--journal FILE] "
-                f"[--topic REF | --after ID --until ID]{child_help} [--json]"
-            )
-        if a.ready and (a.action != "usage" or a.json):
-            p.error("--ready applies only to usage without --json")
+        if not a.thread or not THREAD_ID.fullmatch(a.thread):
+            usage_error("Supply a valid Inbox thread ID")
+        if a.ready and a.json:
+            usage_error("--ready applies only to usage without --json")
         try:
             journal = a.journal or journal_for(a.project.resolve(strict=True))
             rows = project_history(journal.expanduser(), a.thread, until=a.until)
@@ -1984,49 +2019,37 @@ def main() -> None:
             else:
                 print(report_markdown(data))
         except KeyError, TypeError, AttributeError:
-            p.exit(1, "Invalid Inbox journal record\n")
+            cli_error("Invalid Inbox journal record")
         except BrokenPipeError:
             raise
         except (OSError, ValueError) as exc:
-            p.exit(1, f"{exc}\n")
+            cli_error(str(exc))
         return
-    if a.until is not None or a.journal is not None or a.ready:
-        p.error("--until, --journal and --ready apply only to usage or audit")
-    if a.action != "piece" and any(value is not None for value in (a.topic, a.round, a.frozen)):
-        p.error("--topic, --round and --frozen apply to piece. Usage and audit also accept --topic.")
     if a.action == "decisions":
-        if not a.thread or any(
-            value is not None and value is not False
-            for key, value in vars(a).items()
-            if key not in {"action", "thread", "project"}
-        ):
-            p.error("Use decisions THREAD_ID [--project DIR]")
+        if not a.thread:
+            usage_error("Use decisions THREAD_ID [--project DIR]")
         try:
             thread = read_decision_thread(a.thread, a.project)
             print(render_decisions(thread, decision_entries(thread)))
         except ValueError as exc:
-            p.exit(1, f"{exc}\n")
+            cli_error(str(exc))
         return
-    if a.mark_read and a.action != "catch-up":
-        p.error("--mark-read applies only to catch-up")
-    if a.action not in ("pull", "release") and (a.item or a.expect):
-        p.error("--item and --expect apply only to pull or release")
     if a.thread and a.all:
-        p.error("Choose one thread or --all")
+        usage_error("Choose one thread or --all")
     if a.action in ("threads", "history", "catch-up"):
         if a.limit is not None and a.limit < 1:
-            p.error("--limit must be positive")
+            usage_error("--limit must be positive")
         history_command(a)
         return
     if a.action == "subscriptions":
         if not a.host:
-            p.error("Supply --host")
+            usage_error("Supply --host")
         session = str(UUID(a.session or os.environ.get(HOSTS[a.host]) or ""))
         enabled = workstreams_state_dir().glob(f"msg_*/{a.host}/{session}/enabled")
         print(json.dumps(sorted(path.parents[2].name for path in enabled)))
         return
     if not a.thread:
-        p.error("Supply an Inbox thread ID")
+        usage_error("Supply an Inbox thread ID")
     task = roster_dir(a.thread)
     if a.action in ("peer-log", "status"):
         rows = []
@@ -2056,44 +2079,35 @@ def main() -> None:
         session = str(UUID(a.session or os.environ.get(HOSTS[host]) or ""))
     except ValueError:
         if a.action in ("piece", "pull", "release"):
-            p.error("Use the native session for the selected host")
+            usage_error("Use the native session for the selected host")
         raise
     member = task / host / session
     if a.action == "piece":
         from .handoffs import Owner
         from .pieces import piece_command
 
-        allowed = {"action", "thread", "host", "session", "topic", "round", "frozen", "json", "project"}
-        if (
-            not a.topic
-            or not a.round
-            or a.frozen is None
-            or any(value is not None and value is not False for key, value in vars(a).items() if key not in allowed)
-        ):
-            p.error("Use piece THREAD_ID --host HOST --topic MSG_ID/Tn --round MSG_ID --frozen FILE < summary.md")
+        if not a.topic or not a.round or a.frozen is None:
+            usage_error("Use piece THREAD_ID --host HOST --topic MSG_ID/Tn --round MSG_ID --frozen FILE < summary.md")
         try:
             code = piece_command(a, member, Owner(host, session))
         except BrokenPipeError:
             raise
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            p.exit(1, f"{exc}\n")
+            cli_error(str(exc))
         if code:
-            p.exit(code)
+            raise SystemExit(code)
     elif a.action in ("pull", "release"):
         from .handoffs import Owner
         from .workstream_queue import transition_command
 
-        allowed = {"action", "thread", "host", "session", "item", "expect", "key", "json", "project"}
-        if any(value is not None and value is not False for key, value in vars(a).items() if key not in allowed):
-            p.error("Use pull or release THREAD_ID --host HOST --item ITEM --expect MSG_ID --key KEY [--json]")
         try:
             code = transition_command(a, member, Owner(host, session))
         except BrokenPipeError:
             raise
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            p.exit(1, f"{exc}\n")
+            cli_error(str(exc))
         if code:
-            p.exit(code)
+            raise SystemExit(code)
     elif a.action == "join":
         project = a.project.resolve(strict=True)
         log = transcript(host, session, a.log)
@@ -2173,10 +2187,9 @@ def main() -> None:
             or not isinstance(receipt.get("message_id"), str)
             or not THREAD_ID.fullmatch(receipt["message_id"])
         ):
-            p.exit(
-                1,
+            cli_error(
                 f"Unconfirmed post to {a.thread} in {reg['project']}. "
-                "Check thread history before retrying with the same --key.\n",
+                "Check thread history before retrying with the same --key."
             )
         if not a.quiet:
             sys.stdout.write(sent.stdout)

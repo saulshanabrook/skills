@@ -1614,12 +1614,6 @@ def usage_error(message: str) -> NoReturn:
     raise SystemExit(2)
 
 
-class HelpConsole(Console):
-    def on_broken_pipe(self) -> None:
-        # Let cli_stdout handle the disconnected reader.
-        raise
-
-
 @app.default
 def browse_or_list() -> None:
     if sys.stdin.isatty() and sys.stdout.isatty():
@@ -1861,7 +1855,7 @@ def resume_command(thread: ThreadArgument, /, *, options: LaunchFlags = LaunchOp
 def main() -> None:
     try:
         tokens = sys.argv[1:]
-        command, bound, _ = app.parse_args(tokens, console=HelpConsole())
+        command, bound, _ = app.parse_args(tokens, console=team.HelpConsole())
         # Cyclopts accepts --flag=value. Settings edits require literal --write.
         if command is config_claude_status_line and "write" in bound.arguments and "--write" not in tokens:
             usage_error(WRITE_USAGE)
