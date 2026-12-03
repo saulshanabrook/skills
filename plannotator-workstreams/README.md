@@ -22,7 +22,7 @@ Install [Plannotator](https://plannotator.ai) first. Then install iTerm2 (option
 
 ```sh
 # Install iTerm2 and any subset of Codex, Claude Code, and Antigravity
-brew install --cask iterm2 codex claude-code antigravity
+brew install --cask iterm2 codex claude-code antigravity-cli
 
 # Tap this repo and install workstream + workstream-thread (also installs uv and gh)
 brew tap saulshanabrook/skills https://github.com/saulshanabrook/skills

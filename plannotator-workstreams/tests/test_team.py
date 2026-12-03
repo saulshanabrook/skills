@@ -439,6 +439,16 @@ class SharedThreadTest(unittest.TestCase):
         with self.journal.open("a") as f:
             f.write(json.dumps({"seq": self.seq, "kind": "message", "record": record}) + "\n")
 
+    def test_journal_lookup_accepts_a_symlinked_project(self):
+        project = self.root / "project"
+        project.mkdir()
+        alias = self.root / "alias"
+        alias.symlink_to(project, target_is_directory=True)
+        record = self.root / "inbox" / "projects" / "fixture" / "project.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"root": str(project.resolve())}))
+        self.assertEqual(team.journal_for(alias, data_dir=self.root), record.with_name("messages.jsonl"))
+
     def test_delivery_and_peer_readback(self):
         self.post("elsewhere", thread="msg_other")
         for h in self.ids:

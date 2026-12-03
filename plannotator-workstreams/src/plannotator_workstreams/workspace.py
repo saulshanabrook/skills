@@ -545,7 +545,9 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
         if TYPE_CHECKING:
             # A nonempty pane list comes from the plan that resolved or created this thread.
             assert thread is not None
-        launch_panes(args, thread, project_path, panes, planned, focus_host=task_host or "agy")
+        preferred = task_host or "agy"
+        focus_host = next((entry[3] for entry in planned if entry[3] == preferred), planned[0][3])
+        launch_panes(args, thread, project_path, panes, planned, focus_host=focus_host)
     if launch and thread is not None and not args.dry_run:
         stall_supervisor.start(thread, project_path)
         if args.action == "start":
@@ -553,14 +555,34 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
     return panes
 
 
-def pane_path() -> str:
-    # Login zsh may reset PATH independently of the shell that ran workstream.
+PANE_ROOT_ENV = ("PLANNOTATOR_DATA_DIR", "XDG_STATE_HOME")
+
+
+def pane_environment() -> str:
+    # iTerm launches panes in its own process. Preserve the caller's PATH and explicit Inbox/state roots.
     paths = os.environ.get("PATH", os.defpath).split(os.pathsep)
-    return os.pathsep.join(dict.fromkeys([*paths, str(Path(sys.executable).parent), "/opt/homebrew/bin"]))
+    runtime_bin = Path(sys.executable).parent
+    if os.getenv("PLANNOTATOR_WORKSTREAMS_SKILL_DIR") and os.getenv("UV_PROJECT_ENVIRONMENT"):
+        # The Homebrew shims are already on PATH. Don't expose their private Python to agent tasks.
+        paths = [entry for entry in paths if Path(entry).absolute() != runtime_bin]
+    else:
+        paths.append(str(runtime_bin))
+    path = os.pathsep.join(dict.fromkeys([*paths, "/opt/homebrew/bin"]))
+    settings = {"PATH": path}
+    settings.update(
+        {
+            key: str(Path(value).absolute()) if value else value
+            for key in PANE_ROOT_ENV
+            if (value := os.getenv(key)) is not None
+        }
+    )
+    return "export " + " ".join(f"{key}={shlex.quote(value)}" for key, value in settings.items())
 
 
 def iterm_command(name: str, command: str) -> str:
-    script = f"export PATH={shlex.quote(pane_path())}\nprintf '\\033]1;%s\\007' {shlex.quote(name)} && {command}"
+    inherited = " ".join(key for key in PANE_ROOT_ENV if key not in os.environ)
+    clear = f"unset {inherited}\n" if inherited else ""
+    script = f"{pane_environment()}\n{clear}printf '\\033]1;%s\\007' {shlex.quote(name)} && {command}"
     encoded = b64encode(script.encode()).decode()
     bootstrap = 'eval "$(printf %s "$1" | /usr/bin/base64 -D)"'
     return shlex.join(["/bin/zsh", "-lc", bootstrap, "workstream", encoded])
@@ -674,7 +696,7 @@ def launch_panes(
             "Use the PATH export in each pane if needed.",
             file=sys.stderr,
         )
-        print(f"  export PATH={shlex.quote(pane_path())}", file=sys.stderr)
+        print(f"  {pane_environment()}", file=sys.stderr)
         for name, command in panes:
             print(f"  {name}\n    {command}", file=sys.stderr)
         print("Add --dry-run to the launch command to preview the panes.", file=sys.stderr)
@@ -2031,7 +2053,7 @@ def launch_from_cli(
     panes = launch_plan(args, launch=True)
     if options.dry_run:
         if panes:
-            print(f"export PATH={shlex.quote(pane_path())}")
+            print(f"{pane_environment()}")
         for name, command in panes:
             print(f"{name}\n  {command}")
 

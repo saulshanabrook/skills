@@ -198,7 +198,7 @@ class WorkspaceTest(unittest.TestCase):
         for cmd, host in zip(launch[5:], ("codex", "agy", "claude"), strict=True):
             script = b64decode(shlex.split(cmd)[-1]).decode()
             self.assertEqual(
-                shlex.split(script.splitlines()[0]),
+                shlex.split(script.splitlines()[0])[:2],
                 ["export", f"PATH=/caller tools/bin:/usr/bin:{Path(sys.executable).parent}:/opt/homebrew/bin"],
             )
             self.assertIn(f"/bin/{host}", script)
@@ -343,10 +343,21 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(expected["resumed_session"], sid)
         self.assertFalse(expected["expects_hello"])
 
+    def test_start_without_task_or_agy_focuses_the_first_launched_host(self):
+        launch = self.patch(workspace.subprocess, "run")
+        with patch.object(
+            sys,
+            "argv",
+            ["workstream", "start", self.thread, "--project", str(self.root), "--host", "codex", "--host", "claude"],
+        ):
+            workspace.main()
+        self.assertEqual(launch.call_args.args[0][3:5], ["split", "1"])
+
     def test_interactive_start_opens_status_and_the_matching_inbox_thread(self):
         run = self.patch(
             workspace.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "http://localhost:4321\n")
         )
+        isolated = str(self.root / "isolated Inbox data")
         settings = workspace.team.workstreams_state_dir() / "orchestration.json"
         settings.parent.mkdir(parents=True)
         settings.write_text('"ask"')
@@ -356,7 +367,7 @@ class WorkspaceTest(unittest.TestCase):
             ),
             patch.object(sys, "platform", "darwin"),
             patch.object(sys.stdin, "isatty", return_value=True),
-            patch.dict(os.environ, CI="", SSH_CONNECTION=""),
+            patch.dict(os.environ, CI="", SSH_CONNECTION="", PLANNOTATOR_DATA_DIR=isolated, GH_TOKEN="never-forward"),
             contextlib.redirect_stdout(io.StringIO()) as output,
             patch.object(output, "isatty", return_value=True),
         ):
@@ -365,6 +376,11 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(agent.args[0][2], workspace.ITERM)
         self.assertEqual(status.args[0][2:4], [workspace.ITERM_STATUS, self.thread])
         script = b64decode(shlex.split(status.args[0][4])[-1]).decode()
+        agent_script = b64decode(shlex.split(agent.args[0][5])[-1]).decode()
+        for pane in (agent_script, script):
+            self.assertIn(f"PLANNOTATOR_DATA_DIR={shlex.quote(isolated)}", pane)
+            self.assertIn(f"XDG_STATE_HOME={shlex.quote(os.environ['XDG_STATE_HOME'])}", pane)
+            self.assertNotIn("never-forward", pane)
         self.assertIn(
             f"plannotator_workstreams.workspace status {self.thread} --project {shlex.quote(str(self.root))}", script
         )
@@ -372,6 +388,26 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(inbox.kwargs["env"]["PLANNOTATOR_INBOX_CONNECT"], "0")
         self.assertIn(f"workstream status {self.thread}", output.getvalue())
         self.assertIn("Inbox: http://localhost:4321", output.getvalue())
+
+    def test_homebrew_launcher_keeps_project_python_ahead_of_workstreams_runtime(self):
+        runtime = Path(sys.executable).parent
+        with patch.dict(
+            os.environ,
+            {
+                "PATH": f"{runtime}:/project/bin:/usr/bin",
+                "PLANNOTATOR_WORKSTREAMS_SKILL_DIR": "/formula/skill",
+                "UV_PROJECT_ENVIRONMENT": str(runtime.parent),
+            },
+            clear=True,
+        ):
+            assignments = shlex.split(workspace.pane_environment())
+        self.assertEqual(assignments, ["export", "PATH=/project/bin:/usr/bin:/opt/homebrew/bin"])
+
+    def test_pane_bootstrap_anchors_relative_roots_and_clears_unselected_roots(self):
+        with patch.dict(os.environ, {"PLANNOTATOR_DATA_DIR": "relative Inbox"}, clear=True):
+            script = b64decode(shlex.split(workspace.iterm_command("status", "true"))[-1]).decode()
+        self.assertIn(f"PLANNOTATOR_DATA_DIR={shlex.quote(str(Path('relative Inbox').absolute()))}", script)
+        self.assertIn("\nunset XDG_STATE_HOME\n", script)
 
     def test_ci_and_remote_starts_only_print_surface_commands(self):
         run = self.patch(workspace.subprocess, "run")

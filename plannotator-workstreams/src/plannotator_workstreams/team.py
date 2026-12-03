@@ -97,11 +97,12 @@ class ProjectJournalMissing(ValueError):
 def journal_for(project: Path, *, data_dir: str | Path | None = None) -> Path:
     if data_dir is None:
         data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
+    project_root = project.resolve()
     projects = Path(data_dir) / "inbox/projects"
     for p in projects.glob("*/project.json"):
         rec = json.loads(p.read_text())
         root = rec.get("record", rec).get("root")
-        if root and Path(root).resolve() == project:
+        if root and Path(root).resolve() == project_root:
             return p.parent / "messages.jsonl"
     raise ProjectJournalMissing(f"No Inbox project journal for {project}. Create the thread or use --project DIR.")
 
