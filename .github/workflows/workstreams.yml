@@ -53,6 +53,40 @@ jobs:
           uv build --wheel --out-dir "$RUNNER_TEMP/workstreams-dist"
           cd "$RUNNER_TEMP"
           uv tool install --python "$python_version" "$RUNNER_TEMP"/workstreams-dist/*.whl
+          "$UV_TOOL_BIN_DIR/workstream" --version
+          "$UV_TOOL_BIN_DIR/workstream" setup --help
           "$UV_TOOL_BIN_DIR/workstream" status --help
           "$UV_TOOL_BIN_DIR/workstream-thread" post --help
           printf 'To: person\n\nSmoke fixture.\n' | "$UV_TOOL_BIN_DIR/workstream-thread" lint
+      - name: Install from the tap and exercise both entry points
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          XDG_CACHE_HOME: ${{ runner.temp }}/workstreams-brew-cache
+          UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/workstreams-brew-python
+        run: |
+          formula=saulshanabrook/skills/plannotator-workstreams
+          brew tap saulshanabrook/skills "$GITHUB_WORKSPACE"
+          brew install "$formula"
+          prefix="$(brew --prefix "$formula")"
+          test -f "$prefix/share/plannotator-workstreams/SKILL.md"
+          test -f "$prefix/share/plannotator-workstreams/docs/evidence.md"
+          test -f "$prefix/share/plannotator-workstreams/.claude-plugin/marketplace.json"
+          bin="$(brew --prefix)/bin"
+          cd "$RUNNER_TEMP"
+          "$bin/workstream" status --help
+          UV_OFFLINE=1 "$bin/workstream" feedback --help
+          UV_OFFLINE=1 "$bin/workstream-thread" post --help
+          printf 'To: person\n\nSmoke fixture.\n' | UV_OFFLINE=1 "$bin/workstream-thread" lint
+
+          fixture="$RUNNER_TEMP/workstreams-onboarding"
+          mkdir -p "$fixture"/{bin,home,project,data,state}
+          printf '#!/bin/sh\nexit 0\n' > "$fixture/bin/codex"
+          printf '#!/bin/sh\n[ "$1" = data-dir ] && printf "%%s\\n" "$PLANNOTATOR_DATA_DIR"\n' > "$fixture/bin/plannotator"
+          chmod +x "$fixture/bin/codex" "$fixture/bin/plannotator"
+          export HOME="$fixture/home" XDG_STATE_HOME="$fixture/state"
+          export PATH="$fixture/bin:$bin:$PATH" PLANNOTATOR_DATA_DIR="$fixture/data" UV_OFFLINE=1
+          "$bin/workstream" setup --host codex
+          test -f "$HOME/.agents/skills/plannotator-workstreams/SKILL.md"
+          "$bin/workstream" start 'Cold start' --project "$fixture/project" --host codex --task 'Report hello' --dry-run |
+            tee "$fixture/launch.txt"
+          grep -F 'Report hello' "$fixture/launch.txt"
