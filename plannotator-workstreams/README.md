@@ -14,43 +14,77 @@
 
 ---
 
-## Install (macOS)
+## Getting Started (macOS Apple Silicon)
 
-Install [Plannotator](https://plannotator.ai), iTerm2, [uv](https://docs.astral.sh/uv/), Node.js with npm, and the agent CLIs you plan to use. These commands work in fish, zsh, and bash.
+Install [Plannotator](https://plannotator.ai) first. Then install iTerm2 (optional—needed only for automatic split panes), whichever agent CLIs you plan to use, and Workstreams via Homebrew. All commands below work in fish, zsh, and bash.
+
+### 1. Install the CLIs
 
 ```sh
-# 1. Install the skill files for Codex and Antigravity (Claude gets the skill + hook via step 3)
-npx skills add saulshanabrook/skills --skill plannotator-workstreams -a codex -a antigravity -g
+# Install iTerm2 and any subset of Codex, Claude Code, and Antigravity
+brew install --cask iterm2 codex claude-code antigravity
 
-# 2. Install workstream and workstream-thread onto PATH (required before enabling Claude's plugin hook)
-uv tool install -e ~/.agents/skills/plannotator-workstreams --managed-python --python 3.15.2
-
-# 3. Register Claude Code's auto-subscribe hook and skill (from the local marketplace `workstreams-local`)
-claude plugin install plannotator-workstreams --marketplace ~/.agents/skills/plannotator-workstreams --scope user
+# Tap this repo and install workstream + workstream-thread (also installs uv and gh)
+brew tap saulshanabrook/skills https://github.com/saulshanabrook/skills
+brew install saulshanabrook/skills/plannotator-workstreams
 ```
 
-- **Permission safety note:** `workstream start` and `workstream resume` launch each host with its permission-bypass flag enabled so multi-agent panes don't stall on prompts. Run `workstream start … --dry-run` first to inspect the exact commands.
-- **Native multi-agent orchestration (optional, off by default):** Hosts stay on lightweight coordinator defaults and default to `ask` before using gated native orchestration (such as `agy` `swarm`, Claude `Workflow`, or other features requiring explicit opt-in). To grant standing authorization once (hosts choose the smallest useful group for the task and log each child's model, effort, and available cost), run `workstream config set orchestration allow` (or accept the one-time prompt on your first interactive `workstream start`). Inspect or revoke it anytime with `workstream config get orchestration` and `workstream config set orchestration ask`. A single stronger child follows the host’s usual delegation rules. Any approval enforced by the host still applies.
-- **Managed Python & updates:** Workstreams uses Python 3.15. The install command uses a uv-managed interpreter and downloads one if needed. To update later, run `npx skills update plannotator-workstreams -g`, rerun step 2 after packaging or dependency changes, and run `claude plugin update plannotator-workstreams@workstreams-local --scope user`.
-- **Checkout validation:** From the skill folder, run `uv run pytest` for the parallel suite, `uv run pytest -n 0` for a serial run, and `uv run ty check` to check the Python package. Run `uv run ruff check` and `uv run ruff format --check` for linting and formatting. Run `uv run python -B -m plannotator_workstreams.workstream_model --check` to verify the generated lifecycle reference. For branch coverage, run `uv run coverage run -m pytest`, `uv run coverage combine` to gather the worker data, then `uv run coverage report`.
-- **Missing from PATH:** If `workstream` isn't on `PATH`, run `uv tool update-shell` and open a new shell.
+Check `workstream --version` once installed. (Developing from a local checkout instead of Homebrew? Run `uv tool install -e ./plannotator-workstreams --managed-python --python 3.15.2`.)
 
----
+### 2. Link skills and turn on Plannotator Inbox
 
-## Quickstart
+```sh
+workstream setup
+plannotator inbox --open
+```
 
-1. **Start a workstream from your project directory:**
+- `workstream setup` symlinks `plannotator-workstreams` into `~/.agents/skills/` for Codex/Antigravity (refusing to overwrite an existing skill) and installs the Claude Code plugin (`plannotator-workstreams@workstreams-local`).
+- `plannotator inbox --open` starts the local Inbox server and wires `plannotator-inbox` MCP for Codex and Antigravity. If you use Claude Code, install Plannotator's Claude plugin once: `claude plugin install plannotator --marketplace backnotprop/plannotator --scope user` (see [plannotator.ai](https://plannotator.ai)).
 
-   ```sh
-   workstream start 'My task thread' --task 'Describe the goal or issue...'
-   ```
+### 3. Verify your setup
 
-   This creates the Inbox thread, opens labeled iTerm2 split panes (`codex`, `claude`, `agy`), focuses **`agy`** first, and sends your initial task `To: agy`. The Antigravity launcher selects `gemini-4-neon-high`. In a brand-new folder, approve each host's one-time folder-trust prompt (Claude's prompt defaults to `"No, exit"`).
+```sh
+workstream doctor
+```
 
-2. **Watch progress and give feedback in the right place:**
-   - **Plannotator Inbox:** Primary place to read summaries, answer `:::question` cards (answer them here, not in a terminal pane), and steer the team.
-   - **Live status board (`workstream status 'My task thread'`):** Open in another terminal tab to watch registered-host presence, observed turn state, and Inbox quiet time above each topic's **Decision** and **Impl** live; press `Enter` on any row to open its full reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Implementation**, and **Sources**).
-   - **iTerm2 agent panes:** Low-level live tool output and optional direct steering—not where decisions or status are recorded (typing an open-ended task into Codex or Claude redirects it `To: agy` before working).
+`workstream doctor` is strictly read-only—it checks `uv`, `workstream`, `workstream-thread`, `plannotator`, your installed agent CLIs, skill/plugin wiring, the local Inbox listener, and iTerm2 without starting servers or requesting macOS permissions.
+
+### 4. Start your first workstream
+
+From your project directory:
+
+```sh
+workstream start 'My task thread' --task 'Describe the goal or issue...'
+```
+
+This creates the Inbox thread, opens labeled iTerm2 split panes for your installed CLIs, opens the live `workstream status` window and Plannotator Inbox thread automatically, focuses **`agy`** (or the first launched host when `agy` isn't installed), and sends `--task` to that host.
+
+- **First-run prompts & permission safety:** `workstream start` and `workstream resume` launch each host with its permission-bypass flag enabled so multi-agent panes do not stall on interactive prompts. Run `workstream start … --dry-run` first to inspect exact commands (or to launch manually in Ghostty, Warp, Terminal.app, or tmux).
+  - On first iTerm2 launch, approve macOS Automation permission (*System Settings → Privacy & Security → Automation*).
+  - In a brand-new folder, approve each host's one-time folder-trust prompt. Claude Code's `--dangerously-skip-permissions` also shows a separate first-run warning defaulting to `"No, exit"`—confirm it once, or opt in globally with `"skipDangerousModePermissionPrompt": true` in `~/.claude/settings.json`.
+  - Antigravity defaults to `gemini-4-neon-high`; pass `--agy-model default` (or another model name) if your account uses a different model.
+- **Notification hygiene (one alert surface):** `workstream start` and `resume` pass session-scoped flags to silence per-pane CLI turn notifications (Codex `--config tui.notifications=false --config notify=[]`, Claude `--settings '{"preferredNotifChannel":"notifications_disabled"}'`, Antigravity `--settings '{"notifications":false}'`) without touching your global CLI settings. Keep **Plannotator Inbox** as your single actionable alert surface for `:::question` cards and handovers; in Inbox settings (or `~/.plannotator/config.json`), set `"inboxSound": {"when": "asks"}` to mute sound on routine peer coordination while keeping questions and new threads loud.
+- **Watch progress in the right place:**
+  - **Plannotator Inbox:** Primary place to read summaries, answer `:::question` cards (answer them here, not in a terminal pane), and steer the team.
+  - **Live status board (`workstream status 'My task thread'`):** Shows registered-host presence, observed turn state, quota pace, and Inbox quiet time above each topic's **Decision** and **Impl** live; press `Enter` on any row to open its full reader (**Driver**, **Thinking**, **Your input**, **Decision**, **Implementation**, and **Sources**).
+  - **iTerm2 agent panes:** Low-level live tool output and optional direct steering—not where decisions or status are recorded.
+- **Closeout feedback (`workstream feedback`):** At stream closeout, the coordinator offers sanitized process feedback via `workstream feedback`. By default (`github`), it posts a redacted preview `:::question` card (recommended: *Do not send*) and only creates a GitHub issue (or prints a pre-filled link if `gh` isn't signed in) after you natively select *Send as shown* in Inbox. Change or disable this anytime with `workstream config set feedback thread:<thread-id>` (quiet plain-text note to an Inbox thread) or `workstream config set feedback off`.
+- **Native multi-agent orchestration (optional, off by default):** Hosts stay on lightweight coordinator defaults and default to `ask` before using gated native orchestration (such as `agy` `swarm` or Claude `Workflow`). Grant standing authorization once with `workstream config set orchestration allow` (or accept the one-time prompt on your first interactive `workstream start`), and inspect or revoke it anytime with `workstream config get orchestration` / `workstream config set orchestration ask`.
+
+### Updating & uninstalling
+
+To upgrade after a Homebrew update, run `brew upgrade plannotator-workstreams` and rerun `workstream setup` if Claude's plugin changed. To remove Workstreams cleanly:
+
+```sh
+brew uninstall plannotator-workstreams
+# Remove the skill symlink only if workstream setup created a symlink there
+test -L ~/.agents/skills/plannotator-workstreams && rm ~/.agents/skills/plannotator-workstreams
+claude plugin uninstall plannotator-workstreams@workstreams-local --scope user
+# Optional, if you do not use any other formula from this tap:
+brew untap saulshanabrook/skills
+```
+
+- **Contributor validation (from a checkout):** Run `uv run pytest`, `uv run pytest -n 0`, `uv run ty check`, `uv run ruff check`, `uv run ruff format --check`, and `uv run python -B -m plannotator_workstreams.workstream_model --check`. For branch coverage, run `uv run coverage run -m pytest`, `uv run coverage combine`, then `uv run coverage report`.
 
 ---
 
@@ -68,7 +102,7 @@ workstream pause 'My task thread' --host claude --project "$PROJECT"
 workstream resume 'My task thread' --project "$PROJECT"
 ```
 
-`list` sorts active streams by latest Inbox post; `--all` includes archived streams. Status, pause and resume resolve names or IDs across projects. Pause stops wakes and preserves the read cursor. A participating host records the [pause handoff](src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) and closes its pane separately. Resume reopens paused sessions in their saved directories. For launch, use `--cwd HOST=DIR` to set a host's directory, `--layout tabs` for separate tabs, and `--dry-run` to preview commands without creating the thread. `--no-codex-memory` passes `--disable memories` only to Codex for isolated runs. The launcher labels panes `Thread (host)`, uses lightweight coordinator defaults and focuses agy first when launched. See the [model and effort guide](src/plannotator_workstreams/references/model-routing.md) for host choices. Omit `--task` to type the request in agy or the Inbox.
+`list` sorts active streams by latest Inbox post; `--all` includes archived streams. Status, pause and resume resolve names or IDs across projects. Pause stops wakes and preserves the read cursor. A participating host records the [pause handoff](src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) and closes its pane separately. Resume reopens paused sessions in their saved directories. For launch, use `--cwd HOST=DIR` to set a host's directory, `--layout tabs` for separate tabs, `--agy-model MODEL` (`default` to use your account default), and `--dry-run` to preview commands without creating the thread. `--no-codex-memory` passes `--disable memories` only to Codex for isolated runs. The launcher labels panes `Thread (host)`, uses lightweight coordinator defaults, silences per-pane CLI notifications, and focuses `agy` (or the first launched host) when started. See the [model and effort guide](src/plannotator_workstreams/references/model-routing.md) for host choices. Omit `--task` to type the request in a pane or the Inbox.
 
 In the Workstreams Hub (`workstream`), highlight a registered stream and press `p` to pause or `u` to review and confirm a resume in iTerm2. Both actions use the CLI defaults. Press Esc to cancel a resume or `r` to refresh the Hub.
 

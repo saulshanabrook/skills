@@ -14,7 +14,7 @@ Each workstream shares one named Inbox thread (`msg_…`) and persisted transcri
 For manual joins, set `PROJECT="$PWD"` (dir path, defaults to cwd—not a short name), `THREAD_ID` (`msg_…`) and `HOST` (`codex`, `claude`, `agy`).
 
 ```sh
-# workstream: list | status [ROW] [--json] | quota [--host HOST] | start | resume | pause | config
+# workstream: setup | doctor | list | status [ROW] [--json] | quota [--host HOST] | start | resume | pause | config | feedback
 # workstream-thread: threads | join | start | status | catch-up | history --json (NDJSON) | post/piece | pull/release | usage | audit/export
 workstream-thread threads --project "$PROJECT"
 workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"
@@ -70,4 +70,4 @@ The builder reads the affected lines’ history (blame and linked PR review) bef
 - Keep the Inbox as the single shared record. Use the [decision records](src/plannotator_workstreams/references/thread.md#decision-records) for topic links, answered questions and delivery, and the [executable lifecycle model](src/plannotator_workstreams/references/lifecycle.md#executable-lifecycle-model) for exact grammar. After compaction, reload the section for your next action.
 - After a consequential fix, the review owner dispatches a [fresh reviewer](src/plannotator_workstreams/references/review.md#candidate-review) on the new pin. A delegated `FIX` ending in a local, unpushed commit takes one builder and one reviewer. Record the process audit skip there. Otherwise follow the [closing sequence](src/plannotator_workstreams/references/review.md#stream-reviews), at shipment, handoff, a new wave or close. Relay reusable findings or record the skip before final closeout. Use [handoff markers](src/plannotator_workstreams/references/thread.md#accepted-handoffs) for accepted results owed.
 
-Only the owning stream maintains this skill under its standing authorization, with independent review and tests. Relay reusable findings at [stream review](src/plannotator_workstreams/references/review.md#stream-reviews).
+Only the owning stream maintains this skill under its standing authorization, with independent review and tests. At closeout, run `workstream feedback` per [stream review](src/plannotator_workstreams/references/review.md#stream-reviews) (or record `Relay skipped:`).
