@@ -432,6 +432,10 @@ class ReaderScreen(Screen):
         await self.show_decision()
 
     def update_status(self) -> None:
+        # A background refresh can reach the reader while its card is being replaced.
+        ordinal = next(self.query("#ordinal").results(Static), None)
+        if ordinal is None:
+            return
         status = self.app.refresh_status
         index = self.index
         self.refresh_pending = False
@@ -441,7 +445,7 @@ class ReaderScreen(Screen):
             self.refresh_pending = True
             status = "Update available · clear selection to refresh"
         self.query_one("#reader-status", Static).update(status)
-        self.query_one("#ordinal", Static).update(f"{index + 1} of {len(self.app.keys)}" if index is not None else "")
+        ordinal.update(f"{index + 1} of {len(self.app.keys)}" if index is not None else "")
         self.query_one("#previous", Button).disabled = index is None or index == 0
         self.query_one("#next", Button).disabled = index is None or index == len(self.app.keys) - 1
 

@@ -657,7 +657,7 @@ def workstream_activity(
     state = "waiting" if blockers else "active"
     blockers.extend(
         {"reason": "person steering without a linked response", "source": mid}
-        for mid in people
+        for mid in sorted(people, key=positions.__getitem__)
         if mid in active and mid not in handled
     )
     blockers.extend(ask for ask in asks if positions[ask["source"]] >= positions[source])

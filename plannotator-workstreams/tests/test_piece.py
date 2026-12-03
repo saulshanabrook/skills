@@ -233,13 +233,14 @@ def test_piece_warns_on_malformed_delegation_and_pins_canonical_records(stream):
     assert len(stream.calls.read_text().splitlines()) == 1
 
 
-def test_piece_retry_preserves_pending_summary_from_before_pin_stamping(stream):
+@pytest.mark.parametrize("stored_pin", ["", " route-table=2026-11-30"])
+def test_piece_retry_preserves_pending_summary_from_earlier_installs(stream, stored_pin):
     stream.append(DRIVER, driver_body())
     summary = "Delegation: leaf=Deep model=gpt-6.2-sol effort=high; reason=Check the proposal."
     folder = stream.member(CODEX) / "pieces"
     assert result(stream.launch(CODEX, summary=summary, mode="early-exit"), expected=2)["status"] == "unknown"
     intent = folder / f"{DRIVER}.json"
-    old_body = json.loads(intent.read_text()).replace(f" route-table={team.TABLE_PIN}", "", 1)
+    old_body = json.loads(intent.read_text()).replace(f" route-table={team.TABLE_PIN}", stored_pin, 1)
     intent.write_text(json.dumps(old_body))
 
     assert result(stream.launch(CODEX, summary=summary))["status"] == "waiting"

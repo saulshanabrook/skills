@@ -38,7 +38,7 @@ from .legacy_compat import (
     LEGACY_DELIVERY,
     legacy_capture_fields,
 )
-from .routing_compliance import EFFORTS, LEAVES, TABLE_PIN, parse_delegation
+from .routing_compliance import CLAUDE_ALIASES, EFFORTS, LEAVES, TABLE_PIN, parse_delegation
 
 if TYPE_CHECKING:
     from .handoffs import Owner
@@ -358,6 +358,12 @@ HISTORICAL_HEADER = re.compile(rf"({'|'.join(HISTORICAL_LINK_MARKERS)}):[ \t]+(.
 ROUND_OWNER = rf"(?:{'|'.join(HOSTS)})/[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}"
 ROUND_HEADER = re.compile(rf"(Piece round|Synthesis):[ \t]+({ROUND_OWNER}(?:,[ \t]*{ROUND_OWNER})*)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
+REVIEW_CLAIM = re.compile(r"\b(?:independent(?:ly)?|same-family|fresh child) review(?:ed)?\b", re.IGNORECASE)
+POST_CHECKPOINT = re.compile(
+    r"(?:- )?(?P<bold>\*\*)?(Pieces|Not included|Review|Delegation skipped|Sources|Relay skipped):"
+    r"(?(bold)\*\*)[ \t]*(.*)",
+    re.IGNORECASE,
+)
 PARTIAL_SUMMARY = re.compile(rf"{model.PARTIAL}:[ \t]+\S", re.IGNORECASE)
 LEGACY_CLOSURE_LINE = re.compile(rf"(?:{'|'.join(LEGACY_CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
 HISTORICAL_OUTCOME_PREFIX = tuple(f"{marker.lower()}:" for marker in HISTORICAL_OUTCOME_MARKERS)
@@ -555,17 +561,18 @@ def unfenced_lines(body: str, *, skip_cards: bool = False) -> Iterator[str | Non
             yield line
 
 
-def stamp_delegation_pins(body: str) -> str:
+def stamp_delegation_pins(body: str, *, table_pin: str | None = None) -> str:
     """Persist the policy revision in canonical post records that omit it."""
     if HOST_LABEL.match(body.lstrip("\r\n")):
         return body
+    pin = TABLE_PIN if table_pin is None else table_pin
     lines = []
     for original, visible in zip(body.splitlines(keepends=True), unfenced_lines(body, skip_cards=True), strict=True):
         record = parse_delegation(visible) if visible else None
         if record and record.canonical and "route-table" not in record.fields:
             prefix, separator, rationale = original.partition(";")
             fields = prefix.rstrip()
-            original = f"{fields} route-table={TABLE_PIN}{prefix[len(fields) :]}{separator}{rationale}"
+            original = f"{fields} route-table={pin}{prefix[len(fields) :]}{separator}{rationale}"
         lines.append(original)
     return "".join(lines)
 
@@ -632,6 +639,16 @@ def lint_capture_shape(line: str, candidate: str, capture_block: bool) -> tuple[
 def delegation_diagnostics(line: str) -> Iterator[str]:
     if len(line) <= POST_LINT_LINE_LIMIT and (record := parse_delegation(line)) and not record.skipped:
         yield from (DELEGATION_DIAGNOSTICS[missing] for missing in record.missing)
+        model_name = record.fields.get("model", "")
+        child = record.fields.get("child")
+        if record.canonical and child and (model_name in CLAUDE_ALIASES or model_name.startswith("claude-")):
+            from .native_usage import CLAUDE_AGENT
+
+            if not CLAUDE_AGENT.fullmatch(child):
+                try:
+                    UUID(child)
+                except ValueError:
+                    yield "Use the native Claude agent ID in Delegation child= instead of a task nickname."
 
 
 def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
@@ -655,7 +672,7 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
     if HOST_LABEL.match(content):
         # Keep the text attributed to a second host opaque to lint.
         return diagnostics
-    headers, _, closure, _, details = record_headers(content, historical=False)
+    headers, outcome, closure, _, details = record_headers(content, historical=False)
     if delegation_only:
         return list(
             dict.fromkeys(
@@ -665,6 +682,9 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
                 for diagnostic in delegation_diagnostics(line.rstrip())
             )
         )
+
+    from .workstream_health import CLOSEOUT
+
     content_lines = unfenced_lines(content, skip_cards=True)
     if content == body:
         next(content_lines, None)  # The first line was checked above.
@@ -698,8 +718,9 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
     if closure and not headers.get("resolves"):
         diagnostics.append("Add a valid leading Resolves header to a closed record.")
     opening = capture_block = delivery_block = True
-    saw_ask = misplaced_ask = False
+    saw_ask = misplaced_ask = all_finished = False
     shipped = partial = ""
+    checkpoints: dict[str, list[str]] = {}
     for index, line in enumerate(unfenced_lines(details, skip_cards=True)):
         if line is None:
             opening = capture_block = delivery_block = False
@@ -713,6 +734,12 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
             continue
 
         bounded = len(line) <= POST_LINT_LINE_LIMIT
+        if bounded:
+            if checkpoint := POST_CHECKPOINT.fullmatch(line):
+                _, name, value = checkpoint.groups()
+                checkpoints.setdefault(name.casefold(), []).append(value)
+            if not all_finished and (closeout := CLOSEOUT.fullmatch(line)):
+                all_finished = closeout[1] in ("", ".", "!")
         capture, capture_like = lint_capture_shape(line, candidate, capture_block)
         if capture_like and not capture:
             diagnostics.append("Use an unindented Tn capture in the form Tn: Title — Need → CLASS.")
@@ -776,6 +803,20 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
 
     if misplaced_ask:
         diagnostics.append("Put Asks after leading structured fields and before prose.")
+    if outcome and "pieces" in checkpoints and "not included" not in checkpoints:
+        diagnostics.append("Add a Not included: cut list to a decision with Pieces.")
+    reviews = checkpoints.get("review", [])
+    if (
+        all_finished
+        and any(re.match(r"(?:process|both)\b", review, re.IGNORECASE) for review in reviews)
+        and not any(checkpoints.get("relay skipped", []))
+        and not any(
+            THREAD_ID.fullmatch(ref.strip().strip("`"))
+            for sources in checkpoints.get("sources", [])
+            for ref in sources.split(",")
+        )
+    ):
+        diagnostics.append("Cite the process relay under Sources: or record Relay skipped: before all finished.")
     summary = shipped or partial
     fields = delivery_fields(details, summary if len(summary) <= POST_LINT_LINE_LIMIT else "")
     if "reach" in fields and fields["reach"].lower() not in model.DELIVERY_REACHES:
@@ -783,6 +824,14 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
     if partial and not headers.get("implements"):
         diagnostics.append("Add a valid leading Implements header to a Partial report.")
     if shipped:
+        candidate_reviews = [review for review in reviews if re.match(r"(?:code|candidate)\b", review, re.IGNORECASE)]
+        claims_independence = len(shipped) <= POST_LINT_LINE_LIMIT and REVIEW_CLAIM.search(shipped)
+        if (
+            (claims_independence or candidate_reviews)
+            and not any(THREAD_ID.search(review) for review in candidate_reviews)
+            and (claims_independence or not any(checkpoints.get("delegation skipped", [])))
+        ):
+            diagnostics.append("Cite the final candidate review in Review: code or qualify the review skip.")
         if not headers.get("implements"):
             diagnostics.append("Add a valid leading Implements header to a Shipped report.")
         if not fields.get("ref"):

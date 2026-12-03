@@ -199,6 +199,42 @@ class PostLintTest(unittest.TestCase):
                 for diagnostic, field in zip(actual, missing, strict=False):
                     self.assertTrue(diagnostic.startswith(warnings[field]), diagnostic)
 
+    def test_proposal_decision_checks_for_a_visible_cut_list(self):
+        proposal = "decision: Adopt the smaller interface.\nPieces: Two options."
+        warning = "Add a Not included: cut list to a decision with Pieces."
+        self.assertEqual(team.post_lint(proposal), [warning])
+        self.assertEqual(team.post_lint(proposal + "\n- **Not included:** Extra mode duplicates the default."), [])
+        self.assertEqual(team.post_lint(proposal + "\n```md\nNot included: Example.\n```"), [warning])
+        self.assertEqual(team.post_lint("Pieces: Two options."), [])
+
+    def test_substantive_closeout_checks_for_a_relay_source_or_skip(self):
+        report = "All finished.\nReview: process — independent audit delivered."
+        warning = "Cite the process relay under Sources: or record Relay skipped: before all finished."
+        self.assertEqual(team.post_lint(report), [warning])
+        self.assertEqual(team.post_lint(report + "\nSources: `msg_relay`"), [])
+        self.assertEqual(team.post_lint(report + "\nRelay skipped: no reusable findings"), [])
+        self.assertEqual(team.post_lint(report.replace("All finished.", "All finished for this package.")), [])
+        self.assertEqual(team.post_lint("All finished."), [])
+
+    def test_reviewed_shipment_checks_for_final_review_evidence_or_qualified_skip(self):
+        fields = "Implements: msg_decision\nShipped: Parser. same-family review\nRef: commit c0ffee1\nReach: main"
+        warning = "Cite the final candidate review in Review: code or qualify the review skip."
+        self.assertEqual(team.post_lint(fields), [warning])
+        self.assertEqual(team.post_lint(fields + "\nReview: code — verified in msg_review"), [])
+        skip = "\nReview: code — runtime unverified\nDelegation skipped: reviewers unavailable."
+        self.assertEqual(team.post_lint(fields + skip), [warning])
+        self.assertEqual(team.post_lint(fields.replace("same-family review", "runtime unverified") + skip), [])
+
+    def test_claude_delegation_nickname_warning_is_scoped(self):
+        dispatch = "Delegation: leaf=Deep model=opus effort=high child=review-helper; reason=Check retries."
+        warning = "Use the native Claude agent ID in Delegation child= instead of a task nickname."
+        self.assertEqual(team.post_lint(dispatch), [warning])
+        self.assertEqual(team.post_lint(dispatch, delegation_only=True), [warning])
+        for native in ("a012345678", str(uuid4())):
+            self.assertEqual(team.post_lint(dispatch.replace("review-helper", native)), [])
+        for settings in ("model=gpt-6.2-sol effort=high", "tier=pro"):
+            self.assertEqual(team.post_lint(dispatch.replace("model=opus effort=high", settings)), [])
+
     def test_invalid_delegation_leaf_names_the_choices_and_where_the_role_belongs(self):
         diagnostics = team.post_lint("Delegation: leaf=PrivateReviewer tier=pro; reason=Test routing.")
         self.assertEqual(len(diagnostics), 1)

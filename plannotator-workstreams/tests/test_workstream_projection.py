@@ -107,6 +107,26 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(done.state, "Shipped")
         self.assertEqual(done.source_ids, ("msg_fix", "msg_shipped"))
 
+    def test_reach_warning_clears_only_for_a_later_same_target_correction_with_sources(self):
+        captures = [
+            post("fix", "T1: Actual fix — Repair → FIX"),
+            post("other", "T1: Another fix — Repair → FIX"),
+        ]
+        original = post("bad", "Implements: msg_fix/T1\nShipped: Delivered\nRef: c0ffee1\nReach: shared")
+        report = "Implements: msg_fix/T1\nShipped: Delivered\nRef: c0ffee1\nReach: local"
+        warning = ("msg_bad", "Unparsed delivery field: reach")
+        for body, expected in (
+            (report, 1),
+            (report.replace("msg_fix", "msg_other") + "\nSources: msg_bad", 1),
+            (report + "\nSources: msg_bad", 0),
+        ):
+            with self.subTest(body=body):
+                messages = [*captures, original, post("repair", body)]
+                result = project(messages, None, None)
+                self.assertEqual(result.warnings.count, expected)
+                self.assertIn(warning, result.entries.record_warnings)
+                self.assertEqual(project(messages, None, 3).warnings.count, 1)
+
     def test_legacy_handoffs_keep_exact_owners_sources_and_dependency(self):
         claude = {"kind": "agent", "host": "claude-code", "session": CLAUDE}
         codex = {"kind": "agent", "host": "codex", "session": CODEX}

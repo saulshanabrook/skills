@@ -308,8 +308,26 @@ def project(
         if handoff.state != "delivered"
     )
     warnings = []
+    invalid_reach = {mid for mid, warning in entries.record_warnings if warning == "Unparsed delivery field: reach"}
+    reports = {report.source["id"]: report for entry in entries for report in entry.deliveries} if invalid_reach else {}
+    corrected_reach = set()
+    for mid, report in reports.items():
+        if not ((report.attested or report.partial) and report.reference and report.reach):
+            continue
+        targets = set(team.record_headers(report.source["body"])[0].get("implements", ()))
+        for line in team.unfenced_lines(report.body, skip_cards=True):
+            if not line or not line.lower().startswith("sources:"):
+                continue
+            refs = [ref.strip().strip("`") for ref in line.partition(":")[2].split(",")]
+            if not all(team.MESSAGE_OR_TOPIC.fullmatch(ref) for ref in refs):
+                continue
+            for ref in invalid_reach.intersection(refs):
+                if order[ref] < order[mid] and targets == set(team.record_headers(by_id[ref]["body"])[0]["implements"]):
+                    corrected_reach.add(ref)
     rejected = [*entries.record_warnings, *((mid, "Unparsed topic capture") for mid in entries.unparsed_captures)]
     for mid, warning in dict.fromkeys(rejected):
+        if warning == "Unparsed delivery field: reach" and mid in corrected_reach:
+            continue
         warnings.append(
             LaneRow(
                 f"{mid}/{warning}",

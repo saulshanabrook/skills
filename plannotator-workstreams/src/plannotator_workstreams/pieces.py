@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import team
 from .handoffs import Owner, native_owner
+from .routing_compliance import POLICIES
 from .workstream_model import COMPLETED_STAGES, TRACKED_CLASSES
 from .workstream_queue import journal_owner, registrations
 
@@ -215,11 +216,12 @@ def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: st
         intent = folder / f"{args.round}.json"
         if intent.exists():
             stored = json.loads(intent.read_text())
-            # Pending pieces created before automatic pinning must retry the same bytes.
-            if stored == heading + summary:
-                body = stored
-            elif stored != body:
+            # Retries must resend the same body, including any pin added by an earlier install.
+            if stored not in (body, heading + summary) and not any(
+                stored == heading + team.stamp_delegation_pins(summary, table_pin=pin) for pin in POLICIES
+            ):
                 raise ValueError("This round already has a different summary for this session")
+            body = stored
 
         def read_back(
             uncertain: str | None = None,

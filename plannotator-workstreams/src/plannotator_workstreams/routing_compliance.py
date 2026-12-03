@@ -8,16 +8,31 @@ from typing import TypedDict
 # normative rows and fallbacks, so a dispatch that cites an older pin keeps its original
 # classification. The host documentation check dates are separate (DOC_CHECK_PIN).
 # The current rows, fallbacks and review dates are checked in test_routing_compliance.
-TABLE_PIN = "2026-12-02"
+TABLE_PIN = "2026-12-03"
 DOC_CHECK_PIN = "2026-11-30"
 LEAVES = ("mechanical", "bounded", "deep", "frontier")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 PRIMARY = {
     "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "high")),
     "claude": (("haiku", "medium"), ("sonnet", "medium"), ("opus", "high"), ("fable", "high")),
-    "agy": ("flash_lite", "flash", "pro", "pro"),
+    "agy": ("flash_lite", "flash", "pro", "inherit"),
 }
 FALLBACK = {
+    "codex": (
+        ("gpt-6.2-sol", "medium"),
+        ("gpt-6.2-astra", "medium"),
+        ("gpt-6.2-astra", "medium"),
+        ("gpt-6.2-sol", "xhigh"),
+    ),
+    "claude": (("sonnet", "medium"), ("opus", "medium"), ("sonnet", "xhigh"), ("opus", "xhigh")),
+    "agy": ("flash", "pro", None, None),
+}
+PRIMARY_2026_12_02 = {
+    "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "high")),
+    "claude": (("haiku", "medium"), ("sonnet", "medium"), ("opus", "high"), ("fable", "high")),
+    "agy": ("flash_lite", "flash", "pro", "pro"),
+}
+FALLBACK_2026_12_02 = {
     "codex": (
         ("gpt-6.2-sol", "medium"),
         ("gpt-6.2-astra", "medium"),
@@ -44,7 +59,11 @@ FALLBACK_2026_11_30 = {
     "claude": (("sonnet", "medium"), ("opus", "medium"), ("sonnet", "high"), ("opus", "high")),
     "agy": ("flash", "pro", None, None),
 }
-POLICIES = {"2026-11-30": (PRIMARY_2026_11_30, FALLBACK_2026_11_30), TABLE_PIN: (PRIMARY, FALLBACK)}
+POLICIES = {
+    "2026-11-30": (PRIMARY_2026_11_30, FALLBACK_2026_11_30),
+    "2026-12-02": (PRIMARY_2026_12_02, FALLBACK_2026_12_02),
+    TABLE_PIN: (PRIMARY, FALLBACK),
+}
 
 # Only recognize the Claude resolutions named by the dated policy.
 CLAUDE_MODEL = re.compile(r"claude-(?:(haiku|sonnet|opus)-5-5|(fable)-5-2)(?:-[0-9]{8})?")
@@ -142,7 +161,9 @@ def parse_delegation(line: str) -> Delegation | None:
     return Delegation(bool(skipped), fields, False, tuple(missing))
 
 
-def classify_route(host: object, leaf: object, node: object, *, table_pin: str | None = None) -> RouteClassification:
+def classify_route(
+    host: object, leaf: object, node: object, *, table_pin: str | None = None, parent_settings: object = None
+) -> RouteClassification:
     """Return advisory metadata only. The caller supplies the stable dispatch/child join."""
     policy = POLICIES.get(table_pin) if isinstance(table_pin, str) else None
     pin = table_pin if policy else None
@@ -172,10 +193,16 @@ def classify_route(host: object, leaf: object, node: object, *, table_pin: str |
         tier = requested.get("tier") or node.get("requested_tier") or requested.get("model")
         if tier not in primary:
             return result("unknown", "unverified_native_tier")
+        if tier == "inherit" and (
+            not isinstance(parent_settings, dict)
+            or parent_settings.get("model") != "gemini-4-neon-high"
+            or observed.get("model") != "gemini-4-neon-high"
+        ):
+            return result("unknown", "unverified_neon_high_inheritance")
         for value in (requested.get("tier"), node.get("requested_tier"), requested.get("model")):
             if value is not None and value != tier:
                 return result("unknown", "conflicting_settings")
-        if expected == tier == "pro":
+        if expected == tier == primary[-1] == "pro":
             return result("indistinguishable", "deep_frontier_share_tier")
         actual = tier
     else:

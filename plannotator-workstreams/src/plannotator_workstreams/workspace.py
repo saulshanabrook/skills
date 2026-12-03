@@ -1154,8 +1154,9 @@ def decision_detail_sections(
         discussion = decision_discussion(thread, entry)
         linked_ids = {source["id"] for source in discussion}
         topic = entry.topic
-        sections.append("## Driver")
         if topic:
+            if topic.need or topic.reopening:
+                sections.append("## Driver")
             if topic.need:
                 sections.append(topic.need)
             if topic.reopening:
@@ -1220,7 +1221,7 @@ def decision_detail_sections(
                 if reply := model.question_reply_id(question.question):
                     sources.append(("Reply", reply))
         else:
-            sections.append("Recorded directly (no captured topic).")
+            sections.extend(("## Driver", "Recorded directly (no captured topic)."))
 
         sections.append("## Previous decision" if topic and topic.reopening else "## Decision")
         if entry.agreement:

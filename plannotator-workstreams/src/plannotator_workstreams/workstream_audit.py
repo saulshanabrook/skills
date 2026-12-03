@@ -201,7 +201,9 @@ def delegation_records(
     """Match explicitly linked children inside the author's registered native tree."""
     children = {}
     roots = set()
+    node_settings = {}
     for node in nodes:
+        node_settings[node["id"]] = node.get("settings")
         if node["parent_id"] is not None:
             children.setdefault((node["root_id"], node["session"]), []).append(node)
         elif "invalid_registration" not in node.get("reasons", ()):
@@ -239,7 +241,13 @@ def delegation_records(
             native = candidates[0] if len(candidates) == 1 else None
             if native:
                 matched.add(native["id"])
-            route = classify_route(owner.host if owner else None, leaf, native, table_pin=explicit.get("route-table"))
+            route = classify_route(
+                owner.host if owner else None,
+                leaf,
+                native,
+                table_pin=explicit.get("route-table"),
+                parent_settings=node_settings.get(native["parent_id"]) if native else None,
+            )
             links[position] = {
                 "source": post["id"],
                 "owner": root,

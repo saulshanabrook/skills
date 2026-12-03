@@ -86,6 +86,8 @@ class RoutingComplianceTest(unittest.TestCase):
             agy = f"`{tier}`"
             if i == 0:
                 agy += f" if offered, otherwise `{FALLBACK['agy'][i]}`"
+            if tier == "inherit":
+                agy += " (verified Neon-high parent only)"
             self.assertIn(f"| {leaf.title()} | `{codex[0]}` {codex[1]} | `{claude[0]}` {claude[1]} | {agy} |", source)
         for host, section, groups in (
             ("codex", "Codex", ("Mechanical", "Bounded or Deep", "Frontier")),
@@ -103,7 +105,7 @@ class RoutingComplianceTest(unittest.TestCase):
         self.assertIn(f"Route table pin {TABLE_PIN}", source)
         mechanical, bounded, *higher = FALLBACK["agy"]
         self.assertIn(f"Mechanical falls back to `{mechanical}` and Bounded to `{bounded}`", body)
-        self.assertIn("Deep and Frontier both request `pro`", body)
+        self.assertIn("Frontier uses `inherit` only with a verified `gemini-4-neon-high` coordinator.", body)
         self.assertEqual(higher, [None, None])
 
     def test_codex_direction_and_overlapping_fallback(self):
@@ -155,7 +157,27 @@ class RoutingComplianceTest(unittest.TestCase):
         ):
             with self.subTest(leaf=leaf, tier=tier):
                 node = {"requested_settings": {"tier": tier}, "settings": {"model": "gemini-4-hydrogen-tiered-xhigh"}}
-                self.assertEqual(classify_route("agy", leaf, node, table_pin=TABLE_PIN)["verdict"], verdict)
+                self.assertEqual(classify_route("agy", leaf, node, table_pin="2026-12-02")["verdict"], verdict)
+
+    def test_agy_frontier_inheritance_requires_native_parent_and_child_model(self):
+        neon = {"model": "gemini-4-neon-high"}
+        node = {"requested_settings": {"tier": "inherit"}, "settings": neon}
+        self.assertEqual(
+            classify_route("agy", "frontier", node, table_pin=TABLE_PIN, parent_settings=neon)["verdict"],
+            "primary",
+        )
+        for parent in (None, {"model": "gemini-4-neon-medium"}):
+            with self.subTest(parent=parent):
+                self.assertEqual(
+                    classify_route("agy", "frontier", node, table_pin=TABLE_PIN, parent_settings=parent)["reason"],
+                    "unverified_neon_high_inheritance",
+                )
+        self.assertEqual(
+            classify_route("agy", "frontier", node | {"settings": {}}, table_pin=TABLE_PIN, parent_settings=neon)[
+                "verdict"
+            ],
+            "unknown",
+        )
 
     def test_policy_gaps_and_allowlisted_output(self):
         secret = "private settings | [link](https://example.invalid)"
@@ -188,7 +210,7 @@ class RoutingComplianceTest(unittest.TestCase):
                 seen[model] = effort
 
     def test_older_pin_keeps_its_own_classification(self):
-        self.assertEqual(set(POLICIES), {"2026-11-30", TABLE_PIN})
+        self.assertEqual(set(POLICIES), {"2026-11-30", "2026-12-02", TABLE_PIN})
         # The historical rows are explicit data, never derived from the current table.
         self.assertEqual(
             PRIMARY_2026_11_30["codex"],
