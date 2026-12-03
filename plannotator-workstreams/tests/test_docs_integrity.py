@@ -4,7 +4,7 @@ from pathlib import Path
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 REFERENCES_DIR = SKILL_ROOT / "src" / "plannotator_workstreams" / "references"
 DOCS_DIR = SKILL_ROOT / "docs"
-SKILL_WORD_CAP = 1491
+SKILL_WORD_CAP = 950
 
 LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$", re.MULTILINE)

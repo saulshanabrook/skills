@@ -5,69 +5,68 @@ description: Start, join, launch, resume, pause, or catch up on a shared Plannot
 
 # Share a workstream thread
 
-**If you are a delegated child, stop here.** This includes native children with full-history forks and non-interactive review sessions commissioned by a host. Work only on the brief from your coordinator, within its write set and access fences. Return evidence and out-of-scope choices directly to that coordinator. Use Inbox evidence only if the brief authorizes a read-only snapshot or cursor-neutral history. Never join, subscribe, post, route intake, ask the person, consent, sign off, change Git remotes, commit, push or open a PR. The remaining instructions are for top-level interactive hosts.
+**If you are a delegated child, stop here.** Work only on your coordinator's brief, write set, and access fences. Return evidence directly to that coordinator. Never join, subscribe, post, route intake, ask the person, consent, sign off, change Git remotes, commit, push, or open a PR.
 
-Each workstream shares one named Inbox thread (`msg_…`) and persisted transcripts across worktrees on the same Mac and OS account. Use a fresh session for a different audience and honor task-specific access fences.
+Each workstream shares one named Inbox thread (`msg_…`) across local worktrees. Use a fresh session for a different audience and honor access fences.
 
 ## Join or resume
 
-For manual joins, set `PROJECT="$PWD"` (dir path, defaults to cwd—not a short name), `THREAD_ID` (`msg_…`) and `HOST` (`codex`, `claude`, `agy`).
+Set `PROJECT="$PWD"`, `THREAD_ID` (`msg_…`), and `HOST` (`codex`, `claude`, `agy`):
 
 ```sh
-# workstream: setup | doctor | list | status [ROW] [--json] | quota [--host HOST] | start | resume | pause | config | feedback
-# workstream-thread: threads | join | start | status | catch-up | history --json (NDJSON) | post/piece | pull/release | usage | audit/export
 workstream-thread threads --project "$PROJECT"
 workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"
 case "$HOST" in codex|agy) workstream-thread start "$THREAD_ID" --host "$HOST" ;; esac
 workstream-thread status "$THREAD_ID"
 ```
 
-Claude’s plugin manages `wait`/`ack`; `session-managed` marks registration. Check for a loaded plugin or existing manual wait first and leave plugin waits alone; otherwise keep one background `workstream-thread wait "$THREAD_ID" --host claude`, run `workstream-thread ack "$THREAD_ID" --host claude --token "$TOKEN"` per batch, and restart. Recover via thread-scoped `stop` + rejoin (never `pkill`).
+Claude’s plugin manages `wait`/`ack` (`session-managed`); leave plugin waits alone. Otherwise run one background `workstream-thread wait`, `ack` per batch, and restart. Recover via thread-scoped `stop` + rejoin (never `pkill`).
 
-On a fresh join, run `workstream-thread catch-up` and post this hello once via stdin with `--key` before any capture (host label counts):
+On a fresh join, run `workstream-thread catch-up` and post once via stdin with `--key` before any capture:
 
 ```sh
 printf '%s\n' 'Hello: registered and subscribed' | workstream-thread post "$THREAD_ID" --host "$HOST" --key "hello-$THREAD_ID"
 ```
 
-For installation, launch and recovery see the [workspace commands](README.md#how-to-guides). When pausing, follow the [pause handoff](src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts).
+See [workspace commands](README.md#how-to-guides) for launch/recovery and [pause handoff](src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) when pausing.
 
 ## Authority
 
-The person holds direction. The hosts are peers. Children contribute only through their own coordinator, who owns the brief, checks the returned evidence and speaks for that host. Include the child limits above in every brief.
+The person holds direction; hosts are peers. Children speak only through their coordinator (include the child limits above in every brief).
 
-- **Antigravity (`agy`), Facilitator and Secretary**, owns intake, synthesis, light research, human-facing docs, the person's questions and `steps`.
-- **Codex, Builder and Sole Publisher**, owns implementation, debugging and verification, and is the only host that may push without separate authorization (other hosts commit only on isolated branches; PRs and [private stream artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) still need the person's authorization).
-- **Claude Code, Proposal Drafter and Independent Reviewer**, shapes the minimum proposal, owns its `Not included:` cuts, and critiques candidates when review routing calls for it.
+- **Antigravity (`agy`), Facilitator & Secretary:** intake, synthesis, light research, human-facing docs, person questions (`:::question`), and `steps`.
+- **Codex, Builder & Sole Publisher:** implementation, debugging, verification, and sole push authority (other hosts commit only on isolated branches; PRs and [private artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) need person approval).
+- **Claude Code, Proposal Drafter & Independent Reviewer:** shapes minimum proposals, owns `Not included:` cuts, and critiques candidates when review routing calls for it.
 
-Test choices against the owning thread's `Aim:`. Agree on disjoint write sets and interfaces. After a broadcast, propose one writer for an unowned artifact.
-
-- **Existing authority.** The owner acts within its domain. For a reversible operation already authorized by policy that affects another domain, send first-line `To: <owner>`, stay out of the other host's write set and revert on reasoned objection. An irreversible cross-domain operation needs the owner's explicit yes (the person's if the owner is paused). If the owner is unreachable, leave the operation open and route the blocker to the person.
-- **New assignment.** Within existing policy, propose cross-domain assignments `To: <owner>`. Treat the assignment as transferred only after the owner explicitly accepts or an agreed handoff applies. Until then, the proposer follows up without acting in the other host's write set.
-- **Shared policy.** A change to shared rules, roles or interfaces requires **explicit consent from every active, non-paused host** on the proposal being adopted. A joined, participating host stays active until it pauses itself or the person explicitly authorizes its pause. An offline watcher, silence or another host running the pause command without the person's authorization cannot remove its consent obligation. Use the [recovery and capacity procedure](src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) if a participant is unreachable. Record who consented and cite the evidence. Silence, a child's return and a review verdict supply no host consent.
-- **Person's decision.** Obtain the person's explicit yes to change their decision. Verify it from the native person reply. Never record an agent-authored message as maintainer consent.
-
-A resumed host catches up and applies the decision going forward. It may propose to reopen on new evidence. Do not seek retroactive consent or count the paused host as having signed. [Aim changes and resolving objections](src/plannotator_workstreams/references/intake.md#domains-consent-and-clear-ownership)
+Agree on disjoint write sets before parallel edits.
+- **In-domain / cross-domain:** Owner acts in domain; reversible cross-domain policy actions need first-line `To: <owner>` and revert on reasoned objection. Irreversible cross-domain actions need explicit owner yes (route unreachable owners to the person). New cross-domain assignments transfer only on explicit acceptance or an agreed handoff.
+- **Shared policy:** Requires **explicit consent from every active, non-paused host** on the adopted proposal (silence, offline watchers, and review verdicts are not consent). Only a host itself or the person authorizes a pause.
+- **Person's decision:** Verify from the native person reply; never record an agent post as person consent.
 
 ## Route the request
 
-Route a clear bug, prescribed edit or factual question to its owner. Acknowledge in Inbox if work will take more than a minute. Capture a bug report as `T1: Title — Need → FIX`. For other requests received in a Codex or Claude pane, post the verbatim request with first-line `To: agy` and a capture before research or edits. Tell the person in the pane. Put captures unindented after leading headers and before prose. Link to the existing topic or open a new `Tn:` for a distinct need.
+Route clear bugs, prescribed edits, and factual questions to their owner. Acknowledge in Inbox if work exceeds a minute. For other requests typed in a Codex or Claude pane, relay verbatim `To: agy` with a capture first. Place unindented `Tn:` captures after leading headers and before prose.
 
-| What can you establish from the request and existing decisions? | Next action |
+| Request type | Action |
 | --- | --- |
-| The owner can answer from facts, or the person is supplying context. | Answer directly (`ANSWER`) or acknowledge as appropriate (`NOTE`). |
-| Owner-domain formatting, non-behavioral lint or doc typo with established acceptance checks or prescribed wording and stable interfaces and policy. | Coordinator runs the applicable tool and checks and reads the diff for the direct `FIX`, without a worktree or child. |
-| Bug or in-domain correction requiring judgment. | Delegate the `FIX` on its own branch, using a worktree only with concurrent writers. The builder owns mechanism, file lifecycle, tests and scope within the request. |
-| A proposal grounded in the request or delivered decisions specifies the change, owner and acceptance condition and needs shared assent. | Route `CONSENT` to active hosts. |
-| The capture line names two viable outcomes a user would see differently and cites the source keeping each open. | Run one [`EXPLORE` round](src/plannotator_workstreams/references/intake.md#idea-intake). Open the Driver if none is visible. Hold edits until the posted `decision:`. |
+| Factual question or context | Reply directly (`ANSWER`) or acknowledge (`NOTE`). |
+| Formatting, non-behavioral lint, doc typo | Owner runs tool + checks and reads diff (no child/worktree). |
+| Bug or in-domain fix needing judgment (`FIX`) | Capture `T1: Title — Need → FIX` and follow the lean `FIX` path below. |
+| Formed shared proposal (`CONSENT`) | Route to active hosts for explicit consent before editing. |
+| Open design naming 2+ user-visible outcomes (`EXPLORE`) | Open `references/intake.md` for one time-boxed Proposal Forming round; hold edits until `decision:`. |
 
-The builder reads the affected lines’ history (blame and linked PR review) before editing. If one in-domain choice for the person remains and the owner can recommend an option, ask at once through the question steward with one `:::question`. Stay a `FIX` without pieces or a consent round, and hold edits until the answer. Run pieces only when no host can name the options or recommend one, or the choice changes a shared interface or policy. Resolve objections and obtain shared consent before taking a shared choice to the person. Honor explicit assignments and route other replies to the owner with their Inbox IDs. [Intake and questions](src/plannotator_workstreams/references/intake.md#idea-intake)
+### Lean `FIX` path (self-contained — skip extra guides unless triggered)
 
-## Coordinate the work
+1. **Before editing:** Builder reads `git blame` and linked PR review on affected lines. If one in-domain user-facing choice remains and the owner can recommend one, send a draft `:::question` `To: agy` (stay `FIX`, no pieces/consent, hold edits until native answer).
+2. **Build & Codex-first review:** Builder commits on a new branch (use a worktree only with concurrent writers) and runs project checks. Commission one fresh Codex reviewer on the pinned commit/patch; emit one canonical `Delegation: leaf=<Mechanical|Bounded|Deep|Frontier> model=<id> effort=<level> child=<exact-native-ID>; reason=<why>` once the native child ID is known (if dispatch only returns a path or nickname, report it in prose first and post the canonical `Delegation:` line once the native ID is available; for `agy`, use `tier=<setting>`). Pass explicit `model` and `effort` on every Claude Code `Agent` call (Deep `opus` high, Frontier `fable` high). Add a second family only for scope expansion, public-default/policy changes, or Frontier/redesign risk.
+3. **Close local `FIX`:** Deliver with `Implements: msg_<capture>/T1`, `Ref:`, `Reach: local`, `Shipped:` (include `same-family review` when Codex-only), `Review: code — msg_…`, `Review skipped: process — FIX delivered as a local, unpushed commit`, and `workstream feedback` (or `Relay skipped: <reason>` if no reusable findings or `feedback` is `off`). Put `all finished` on its own line in the facilitator closeout.
 
-- Catch up on wake and before posting. Freeze blind work first. Deduplicate IDs and leave FYIs quiet. Address actions with first-line `To: <host>`, or `To: all` for shared decisions, blockers and scope changes. Reply to `Asks:` with `--reply-to` for a non-root message or leading `Applies: msg_<ask>` for any ask, including the root. Verified direct replies to addressed asks can wake the asking session. Add `To:` to wake a peer with an `Applies:` acknowledgment. [Wake and reading rules](src/plannotator_workstreams/references/thread.md#high-signal-thread-hygiene)
-- Use fresh, bounded children for design, fixes, reviews and audits. For substantive candidate reviews, default to mechanical checks and a fresh Codex bug hunt. Add a second family under the [routing rules](src/plannotator_workstreams/references/model-routing.md#candidate-review-routing). Use the [brief and evidence protocol](src/plannotator_workstreams/references/delegation.md) and [model guide](src/plannotator_workstreams/references/model-routing.md) to verify callable settings, fallbacks and [orchestration authorization](src/plannotator_workstreams/references/delegation.md#gated-orchestration-authorization). Pass explicit `model` and `effort` on every Claude Code `Agent` call (Deep `opus` high, Frontier `fable` high). Record one canonical `Delegation:` per dispatch, including actual settings, routing reason and native child ID when known.
-- Keep the Inbox as the single shared record. Use the [decision records](src/plannotator_workstreams/references/thread.md#decision-records) for topic links, answered questions and delivery, and the [executable lifecycle model](src/plannotator_workstreams/references/lifecycle.md#executable-lifecycle-model) for exact grammar. After compaction, reload the section for your next action.
-- After a consequential fix, the review owner dispatches a [fresh reviewer](src/plannotator_workstreams/references/review.md#candidate-review) on the new pin. A delegated `FIX` ending in a local, unpushed commit takes one builder and one reviewer. Record the process audit skip there. Otherwise follow the [closing sequence](src/plannotator_workstreams/references/review.md#stream-reviews), at shipment, handoff, a new wave or close. Relay reusable findings or record the skip before final closeout. Use [handoff markers](src/plannotator_workstreams/references/thread.md#accepted-handoffs) for accepted results owed.
+## Coordinate & open references only when needed
 
-Only the owning stream maintains this skill under its standing authorization, with independent review and tests. At closeout, run `workstream feedback` per [stream review](src/plannotator_workstreams/references/review.md#stream-reviews) (or record `Relay skipped:`).
+Catch up on wake and before posting. Leave FYIs quiet; wake peers only with first-line `To: <host|all>`. Reply to `Asks:` with `--reply-to` or leading `Applies: msg_<ask>`. Keep Inbox as the single record.
+
+**Open a reference file ONLY when taking that branch (routine `FIX` is self-contained above—skip all 6 guides unless a trigger below applies):**
+- `EXPLORE` round, blind pieces, or `Aim:` change → [references/intake.md](src/plannotator_workstreams/references/intake.md#idea-intake)
+- Unclear child settings, escalation, disagreement relay, or orchestration opt-in → [references/delegation.md](src/plannotator_workstreams/references/delegation.md) and [references/model-routing.md](src/plannotator_workstreams/references/model-routing.md#candidate-review-routing)
+- Multi-host review, pause handoff, or non-`FIX` substantive closeout / `workstream feedback` → [references/review.md](src/plannotator_workstreams/references/review.md#stream-reviews)
+- `decision:`/`Supersedes:`/`Handoff:`/queue grammar or MCP pitfalls → [references/thread.md](src/plannotator_workstreams/references/thread.md#decision-records) and [references/lifecycle.md](src/plannotator_workstreams/references/lifecycle.md#executable-lifecycle-model)
