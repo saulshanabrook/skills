@@ -498,7 +498,8 @@ def workstream_activity(
 ) -> dict[str, Any]:
     """Find a current work source without treating general agent conversation as steering."""
     positions = {post["id"]: index for index, post in enumerate(messages)}
-    done = stopped = -1
+    done = stopped = open_stop = latest_real = -1
+    has_facilitator = any(owner.host == "agy" for owner in owners.values())
     scoped_closeouts = {}
     people = set()
     handled: dict[str, set[str]] = {}
@@ -511,6 +512,8 @@ def workstream_activity(
         # A supervisor envelope remains machine traffic even if replay metadata gives it person attribution.
         if key.startswith(team.STALL_KEY_PREFIX):
             continue
+        if post["author"]["kind"] in ("person", "agent"):
+            latest_real = index
         if post["author"]["kind"] == "person":
             if post.get("body") or post.get("attachments"):
                 people.add(mid)
@@ -519,6 +522,7 @@ def workstream_activity(
             continue
         headers, _, _, _, body = team.record_headers(post.get("body") or "")
         owner = journal_owner(post, owners)
+        can_stop = owner is not None and (not for_stall or not has_facilitator or owner.host == "agy")
         if owner and not key.startswith("workstream-piece/"):
             replies = set(headers.get("applies", ()))
             if (reply := post.get("reply_to")) and reply != thread_id:
@@ -534,25 +538,28 @@ def workstream_activity(
                         line = line[2:-2]
                     if close := CLOSEOUT.fullmatch(line):
                         if close[1] in ("", ".", "!"):
-                            done = index
+                            if can_stop:
+                                done = index
                         else:
                             scoped_closeouts[mid] = set(headers.get("topic", ())) | set(headers.get("implements", ()))
                         break
         for card in post.get("questions") or ():
-            if (
-                card.get("kind") not in OPERATIONAL_CARDS
-                and not card["key"].startswith("a-")
-                and QUESTION_STATES.get(card["state"], UNKNOWN_QUESTION_STATE)[2]
-            ):
+            if card.get("kind") in OPERATIONAL_CARDS or card["key"].startswith("a-"):
+                continue
+            waiting = QUESTION_STATES.get(card["state"], UNKNOWN_QUESTION_STATE)[2]
+            if waiting:
                 blockers.append({"reason": "waiting for person", "source": mid, "question": card["key"]})
-                if (
-                    for_stall
-                    and owner
-                    and isinstance(reason := card.get("stopped"), str)
-                    and reason.strip()
-                    and not re.match(r"no(?:[.!?:;,]|\s*$)", reason.lstrip(), re.IGNORECASE)
-                ):
-                    stopped = index
+            if (
+                for_stall
+                and can_stop
+                and (waiting or card["state"] in ("sent", "answered_in_reply"))
+                and isinstance(reason := card.get("stopped"), str)
+                and reason.strip()
+                and not re.match(r"no(?:[.!?:;,]|\s*$)", reason.lstrip(), re.IGNORECASE)
+            ):
+                stopped = index
+                if waiting:
+                    open_stop = index
 
     partial_topics = defaultdict(list)
     for mid, warning in entries.record_warnings:
@@ -653,7 +660,13 @@ def workstream_activity(
         if handoff.state == "open" or (for_stall and handoff.state == "waiting"):
             obligations[handoff.obligation_source] = f"handoff {key}"
     if for_stall:
+        if latest_real < 0:
+            return {"state": "unknown"}
+        if latest_real in (done, open_stop):
+            return {"state": "settled"}
         stop = max(done, stopped)
+        if stop == latest_real:
+            stop = -1  # An answered card can lift a stop before the next append is visible.
         active = {mid: reason for mid, reason in active.items() if positions[mid] > stop} or {
             mid: reason for mid, reason in obligations.items() if positions[mid] > stop
         }
@@ -662,10 +675,8 @@ def workstream_activity(
             active = {mid: "tracked work" for mid in settled if positions[mid] > stop}
         if not active and stop < 0:
             active = {row["source"]: row["reason"] for row in blockers}
-        if active:
-            source = max(active, key=positions.__getitem__)
-            return {"state": "active", "source": source, "basis": active[source], "blockers": []}
-        return {"state": "settled" if stop >= 0 else "unknown"}
+        source = max(active, key=positions.__getitem__, default=messages[latest_real]["id"])
+        return {"state": "active", "source": source, "basis": active.get(source, "thread activity"), "blockers": []}
     active = {mid: reason for mid, reason in active.items() if reason == "person steering" or positions[mid] > done}
     if not active:
         active = {mid: reason for mid, reason in obligations.items() if positions[mid] > done}

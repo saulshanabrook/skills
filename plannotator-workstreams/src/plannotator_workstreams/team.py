@@ -1648,6 +1648,10 @@ def notices(
                 or body != stall_body(host, match[2])
             ):
                 continue
+            body += (
+                "\n\nIf no work remains, the coordinator posts All finished. on its own line, "
+                "or a Stopped: question card if all work is waiting for the person."
+            )
         elif author["kind"] != "person":
             address = ADDRESS_LINE.match(body)
             if address:

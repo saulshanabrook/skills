@@ -215,6 +215,8 @@ def test_real_observation_and_registered_watcher_deliver_exactly_one_nudge(runni
     team.main()
     transport.assert_called_once()
     assert "pending" not in json.loads((member / "cursor.json").read_text())
+    notification, _ = team.notices([wake], SID, "agy")
+    assert "the coordinator posts All finished." in notification
     for damaged in (wake | {"reply_to": SOURCE}, wake | {"body": "To: all\nWake everyone"}):
         assert team.notices([damaged], SID, "agy") == ("", None)
 
@@ -531,7 +533,7 @@ def test_explicit_stop_lifts_on_new_work_or_a_completed_answer(running, stop):
     body = "Proceed with the simpler option."
     if stop == "stopped_card":
         done["questions"][0].update(state="sent", sent_reply_id="msg_followup")
-        source, body = SOURCE, ""
+        body = ""
     later = event("msg_followup", "2026-11-30T12:08:00Z", author={"kind": "person"}, body=body)
     replace_fixture_posts(window, journal, (member,), [*window["messages"], later])
     first, _ = worker.tick(None)
@@ -539,6 +541,44 @@ def test_explicit_stop_lifts_on_new_work_or_a_completed_answer(running, stop):
     clock.now.return_value += timedelta(seconds=30)
     worker.tick(first)
     send.assert_called_once()
+
+
+@pytest.mark.parametrize("stop_kind", ["closeout", "card"])
+def test_last_real_message_and_coordinator_control_the_stop(stop_kind):
+    peer = str(UUID(int=3))
+    agy = Owner("agy", SID)
+    codex = Owner("codex", peer)
+    stop = event("msg_stop", body="All finished.")
+    if stop_kind == "card":
+        stop.update(
+            body="Which option?",
+            questions=[
+                {
+                    "key": "q-stop",
+                    "kind": "question",
+                    "prompt": "Which option?",
+                    "state": "open",
+                    "stopped": "All work waits for the answer.",
+                }
+            ],
+        )
+    ack = event("msg_ack", body="Acknowledged.", author={"kind": "agent", "session": peer, "host": "codex"})
+    person = event("msg_reply", body="Proceed.", author={"kind": "person"})
+    envelope = event("msg_nudge", idempotency_key=f"{team.STALL_KEY_PREFIX}test")
+    wrong_owner = stop | {"author": ack["author"]}
+
+    def activity(posts, owners):
+        return workstream_health.workstream_activity(
+            posts, team.decision_entries({"messages": posts}), {}, owners, (), THREAD, for_stall=True
+        )
+
+    both = {SID: agy, peer: codex}
+    assert activity([wrong_owner], both)["source"] == "msg_stop"
+    assert activity([wrong_owner], {peer: codex})["state"] == "settled"
+    assert activity([stop, envelope], both)["state"] == "settled"
+    assert activity([stop, ack], both)["source"] == "msg_ack"
+    assert activity([stop, person], both)["source"] == "msg_reply"
+    assert activity([stop, ack, stop | {"id": "msg_restop"}], both)["state"] == "settled"
 
 
 def test_later_scoped_delivery_supersedes_old_whole_thread_closeout(running):
