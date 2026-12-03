@@ -284,7 +284,7 @@ On planned pause, use `workstream pause` or `workstream-thread stop`, then post 
 
 If the person authorizes the pause, the coordinator handling the consent round runs it and records the authorization in the pause handoff.
 
-Ask the person before reassigning held files. On return, honor the [resumption and consent rule](../../../SKILL.md#authority) and existing blind fences.
+Put `Stopped: <why>` on an open person question only when all work must wait for its answer. Ask the person before reassigning held files. On return, honor the [resumption and consent rule](../../../SKILL.md#authority) and existing blind fences.
 
 ### Stream reviews
 

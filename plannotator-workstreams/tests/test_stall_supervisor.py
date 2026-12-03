@@ -140,7 +140,6 @@ def running(tmp_path, monkeypatch, request):
     monkeypatch.setattr(team, "read_window_decisions", Mock(return_value=window))
     monkeypatch.setattr(team, "journal_for", Mock(return_value=journal))
     monkeypatch.setattr(stalls, "datetime", clock)
-    monkeypatch.setattr(stalls, "observe", lambda thread, **kw: observe(thread, clock.now(), **kw))
     monkeypatch.setattr(stalls, "refresh_quota", Mock())
     send = Mock(return_value={"thread_id": THREAD, "message_id": "msg_wake"})
     monkeypatch.setattr(team, "send_launcher_message", send)
@@ -168,10 +167,10 @@ def test_real_observation_and_registered_watcher_deliver_exactly_one_nudge(runni
     worker, _, member, journal, window, clock, send, guard = running
     sample, _ = worker.tick(None)
     assert sample.candidate.owner == Owner("agy", SID)
-    clock.now.return_value = NOW + timedelta(seconds=59)
+    clock.now.return_value = NOW + timedelta(seconds=29)
     worker.tick(sample)
     send.assert_not_called()
-    clock.now.return_value = NOW + timedelta(seconds=60)
+    clock.now.return_value = NOW + timedelta(seconds=30)
     team.read_window_decisions.side_effect = [window | {"_inbox_cursor": 2}, window | {"_inbox_cursor": 3}]
     worker.tick(sample)
     payload = send.call_args.args[0]
@@ -339,7 +338,7 @@ def test_restart_retries_same_key_after_uncertain_send_and_never_duplicates_conf
     clock.now.return_value += timedelta(minutes=13)
     previous, _ = restarted.tick(None)
     clock.now.return_value += timedelta(minutes=1)
-    restarted.tick(previous)
+    previous, _ = restarted.tick(previous)
     send.assert_called_once()
     clock.now.return_value += timedelta(minutes=1)
     restarted.tick(previous)
@@ -364,7 +363,7 @@ def test_new_unresolved_source_cannot_bypass_thread_cooldown(running):
     changed, _ = worker.tick(None)
     assert changed.candidate.source == "msg_other"
     clock.now.return_value += timedelta(minutes=1)
-    worker.tick(changed)
+    changed, _ = worker.tick(changed)
     send.assert_called_once()
     clock.now.return_value += timedelta(minutes=1)
     worker.tick(changed)
@@ -401,7 +400,13 @@ def test_no_nudge_without_fresh_affirmative_evidence(running, monkeypatch, chang
     elif change == "stale":
         clock.now.return_value += timedelta(minutes=4)
     elif change == "old_observation":
-        monkeypatch.setattr(stalls, "observe", lambda thread, **kw: observe(thread, NOW, **kw))
+        evidence = stalls.stall_evidence
+
+        def delayed_evidence(thread, now):
+            clock.now.return_value += stalls.MAX_SAMPLE_AGE + timedelta(seconds=1)
+            return evidence(thread, now)
+
+        monkeypatch.setattr(stalls, "stall_evidence", delayed_evidence)
     elif change == "closure":
         window["resolved_at"] = NOW.isoformat()
     elif change == "wrong_registration":
@@ -435,11 +440,11 @@ def test_newly_observed_edit_resets_quiet_time_even_if_message_date_stays_old(ru
     worker, _, _, _, window, clock, send, *_ = running
     previous, _ = worker.tick(None)
     window["messages"][0]["body"] = "Handoff: review accept Review the revised candidate"
-    for minute in range(1, 6):
-        clock.now.return_value = NOW + timedelta(minutes=minute)
+    for seconds in (30, 60, 90):
+        clock.now.return_value = NOW + timedelta(seconds=seconds)
         previous, _ = worker.tick(previous)
         send.assert_not_called()
-    clock.now.return_value = NOW + timedelta(minutes=6)
+    clock.now.return_value = NOW + timedelta(seconds=120)
     worker.tick(previous)
     send.assert_called_once()
 
@@ -455,6 +460,124 @@ def test_claude_enabled_only_handoff_has_no_exact_supervisor_route(running):
     assert worker.tick(None) == (None, True)
     clock.now.return_value += timedelta(minutes=1)
     assert worker.tick(None) == (None, True)
+    send.assert_not_called()
+
+
+def replace_fixture_posts(window, journal, members, messages):
+    window["messages"] = messages
+    journal.write_text(
+        "".join(
+            json.dumps({"seq": index, "kind": "message", "record": message}) + "\n"
+            for index, message in enumerate(messages, 1)
+        )
+    )
+    cursor = {"offset": journal.stat().st_size, "inode": journal.stat().st_ino, "seen": [m["id"] for m in messages]}
+    for member in members:
+        team.save(member / "cursor.json", cursor)
+
+
+@pytest.mark.parametrize("blocker", ("question", "holds_up", "negative_stop", "unanswered_steering", "named_wait"))
+def test_display_blockers_do_not_hide_native_supervisor_eligibility(running, blocker):
+    worker, _, member, journal, window, clock, send, _ = running
+    source = SOURCE
+    if blocker == "unanswered_steering":
+        source = "msg_blocker"
+        change = {"author": {"kind": "person"}, "body": "Choose the simpler path."}
+    elif blocker == "named_wait":
+        change = {"body": "Handoff: review wait Need approval for this part"}
+    else:
+        card = {"key": "q-choice", "kind": "question", "prompt": "Which option?", "state": "open"}
+        if blocker == "holds_up":
+            card["holds_up"] = "Presentation copy"
+        elif blocker == "negative_stop":
+            card["stopped"] = "no. Holds up: the next fix list."
+        change = {"body": "Which option?", "questions": [card]}
+    post = event("msg_blocker", "2026-11-30T12:07:00Z", **change)
+    replace_fixture_posts(window, journal, (member,), [*window["messages"], post])
+    display = observe(window, clock.now(), inspect_native=True)
+    assert display["blockers"] and display["idle"] != "all_idle"
+
+    first, _ = worker.tick(None)
+    assert first.candidate.source == source
+    clock.now.return_value += timedelta(seconds=30)
+    worker.tick(first)
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("stop", ("all_finished", "stopped_card", "picked_stop"))
+def test_explicit_stop_lifts_on_new_work_or_a_completed_answer(running, stop):
+    worker, _, member, journal, window, clock, send, _ = running
+    done = event("msg_stop", "2026-11-30T12:06:00Z", body="All finished.")
+    if stop != "all_finished":
+        done.update(
+            body="Which option?",
+            questions=[
+                {
+                    "key": "q-stop",
+                    "kind": "question",
+                    "prompt": "Which option?",
+                    "state": "picked" if stop == "picked_stop" else "open",
+                    "stopped": "No independent work can continue before the answer.",
+                }
+            ],
+        )
+    replace_fixture_posts(window, journal, (member,), [*window["messages"], done])
+    assert worker.tick(None) == (None, True)
+    clock.now.return_value += timedelta(seconds=30)
+    assert worker.tick(None) == (None, True)
+    send.assert_not_called()
+
+    source = "msg_followup"
+    body = "Proceed with the simpler option."
+    if stop == "stopped_card":
+        done["questions"][0].update(state="sent", sent_reply_id="msg_followup")
+        source, body = SOURCE, ""
+    later = event("msg_followup", "2026-11-30T12:08:00Z", author={"kind": "person"}, body=body)
+    replace_fixture_posts(window, journal, (member,), [*window["messages"], later])
+    first, _ = worker.tick(None)
+    assert first.candidate.source == source
+    clock.now.return_value += timedelta(seconds=30)
+    worker.tick(first)
+    send.assert_called_once()
+
+
+def test_later_scoped_delivery_supersedes_old_whole_thread_closeout(running):
+    worker, _, member, journal, window, clock, send, _ = running
+    done = event("msg_closed", "2026-11-30T12:06:00Z", body="All finished.")
+    followup = event("msg_followup", "2026-11-30T12:07:00Z", body="T1: Follow-up — Check the result → FIX")
+    delivered = event(
+        "msg_delivered",
+        "2026-11-30T12:08:00Z",
+        body="Implements: msg_followup/T1\nShipped: Follow-up verified.\nRef: commit c0ffee1\nReach: local",
+    )
+    replace_fixture_posts(window, journal, (member,), [*window["messages"], done])
+    assert worker.tick(None) == (None, True)
+    replace_fixture_posts(window, journal, (member,), [*window["messages"], followup, delivered])
+    first, _ = worker.tick(None)
+    assert first.candidate.source == "msg_delivered"
+    clock.now.return_value += timedelta(seconds=30)
+    worker.tick(first)
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("pending", ("delivery", "journal", "child"))
+def test_native_or_delivery_catchup_still_prevents_a_nudge(running, pending):
+    worker, _, member, _, _, clock, send, _ = running
+    first, _ = worker.tick(None)
+    assert first is not None
+    if pending == "child":
+        (member / "handoffs").mkdir()
+        team.save(member / "handoffs" / "design.json", {"child_id": "designer"})
+    else:
+        path = member / "cursor.json"
+        cursor = json.loads(path.read_text())
+        if pending == "delivery":
+            cursor["pending"] = {"token": SOURCE, "text": "An undelivered wake"}
+        else:
+            cursor["offset"] -= 1
+        team.save(path, cursor)
+    clock.now.return_value += timedelta(seconds=30)
+    assert worker.tick(first) == (None, True)
     send.assert_not_called()
 
 
@@ -478,23 +601,19 @@ def test_unassigned_topic_routes_to_unique_live_facilitator(running):
     send.assert_called_once()
 
 
-@pytest.mark.parametrize("contradiction", ("blockers", "disabled"))
-def test_inconsistent_idle_observation_cannot_produce_a_candidate(running, contradiction):
+def test_inconsistent_idle_observation_cannot_produce_a_candidate(running):
     _, root, _, journal, window, clock, _, _ = running
     registered = stalls.registrations(THREAD, journal, project=root)
-    observation = observe(window, clock.now(), inspect_native=True)
+    observation = workstream_health.stall_evidence(window, clock.now())
     assert stalls.candidate_for(window, observation, registered)
-    if contradiction == "blockers":
-        observation["blockers"] = [{"reason": "waiting for person", "source": SOURCE}]
-    else:
-        observation["sessions"][0]["delivery_enabled"] = False
+    observation["hosts"][0]["state"] = "unknown"
     assert stalls.candidate_for(window, observation, registered) is None
 
 
 def test_two_exact_handoff_owners_for_the_source_scope_prevent_nudging(running):
     _, root, _, journal, window, clock, _, _ = running
     registered = stalls.registrations(THREAD, journal, project=root)
-    observation = observe(window, clock.now(), inspect_native=True)
+    observation = workstream_health.stall_evidence(window, clock.now())
     original = window["messages"][0]
     window["messages"] = [
         original | {"body": "T1: Candidate — Verify the result → FIX"},
@@ -504,7 +623,7 @@ def test_two_exact_handoff_owners_for_the_source_scope_prevent_nudging(running):
     assert stalls.candidate_for(window, observation, registered).owner == Owner("agy", SID)
     second_session = str(UUID(int=2))
     registered[second_session] = Owner("codex", second_session)
-    observation["sessions"].append(observation["sessions"][0] | {"host": "codex", "session": second_session})
+    observation["hosts"].append(observation["hosts"][0] | {"host": "codex", "sessions": [second_session]})
     window["messages"].append(
         event(
             "msg_second",
@@ -515,15 +634,18 @@ def test_two_exact_handoff_owners_for_the_source_scope_prevent_nudging(running):
     assert stalls.candidate_for(window, observation, registered) is None
 
 
-def test_native_completion_must_be_five_minutes_old_before_either_qualifying_sample(running):
+def test_native_completion_must_be_sixty_seconds_old_before_both_qualifying_samples(running):
     worker, _, _, _, _, clock, send, _ = running
-    for minute in (13, 14):
-        clock.now.return_value = NOW.replace(minute=minute)
-        assert worker.tick(None) == (None, True)
-    clock.now.return_value = NOW.replace(minute=15)
+    completion = NOW.replace(minute=10)
+    clock.now.return_value = completion + timedelta(seconds=59)
+    assert worker.tick(None) == (None, True)
+    clock.now.return_value = completion + timedelta(seconds=60)
     first, _ = worker.tick(None)
-    assert first.changed_at is None
-    clock.now.return_value = NOW.replace(minute=16)
+    assert first.observed_at - first.candidate.progress == timedelta(seconds=60)
+    clock.now.return_value = completion + timedelta(seconds=89)
+    worker.tick(first)
+    send.assert_not_called()
+    clock.now.return_value = completion + timedelta(seconds=90)
     worker.tick(first)
     send.assert_called_once()
 
@@ -541,9 +663,8 @@ def test_codex_child_progress_defers_a_nudge_and_keeps_the_parent_input_boundary
     newer_input = window["messages"][0] | {"created_at": NOW.replace(minute=12).isoformat()}
     assert observe(window | {"messages": [newer_input]}, clock.now(), inspect_native=True)["idle"] == "unknown"
 
-    for minute in (20, 21):
-        clock.now.return_value = NOW.replace(minute=minute)
-        assert worker.tick(None) == (None, True)
+    clock.now.return_value = CODEX_CHILD_END + stalls.STALL_AFTER - timedelta(seconds=1)
+    assert worker.tick(None) == (None, True)
     send.assert_not_called()
 
     clock.now.return_value = CODEX_CHILD_END + stalls.STALL_AFTER
@@ -615,16 +736,7 @@ def implementation(running, monkeypatch, request):
 
     def record_work(*posts, include_partial=True):
         messages = [*decision, *posts, *([partial] if include_partial else [])]
-        window["messages"] = messages
-        journal.write_text(
-            "".join(
-                json.dumps({"seq": index, "kind": "message", "record": message}) + "\n"
-                for index, message in enumerate(messages, 1)
-            )
-        )
-        cursor = {"offset": journal.stat().st_size, "inode": journal.stat().st_ino, "seen": [m["id"] for m in messages]}
-        for member in (agy, peer):
-            team.save(member / "cursor.json", cursor)
+        replace_fixture_posts(window, journal, (agy, peer), messages)
         observed = observe(window, clock.now(), inspect_native=True)
         assert (observed["state"], observed["idle"], observed["source"], observed["basis"]) == (
             "active",

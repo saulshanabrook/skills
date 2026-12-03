@@ -493,10 +493,12 @@ def workstream_activity(
     owners: Mapping[str, Owner],
     asks: Sequence[dict[str, str]],
     thread_id: str,
+    *,
+    for_stall: bool = False,
 ) -> dict[str, Any]:
     """Find a current work source without treating general agent conversation as steering."""
     positions = {post["id"]: index for index, post in enumerate(messages)}
-    done = -1
+    done = stopped = -1
     scoped_closeouts = {}
     people = set()
     handled: dict[str, set[str]] = {}
@@ -525,7 +527,7 @@ def workstream_activity(
             for ref in replies & people:
                 handled.setdefault(ref, set()).add(mid)
         if owner:
-            for line in team.unfenced_lines(body):
+            for line in team.unfenced_lines(body, skip_cards=for_stall):
                 if line:
                     line = line.rstrip()
                     if line.startswith("**") and line.endswith("**"):
@@ -543,6 +545,14 @@ def workstream_activity(
                 and QUESTION_STATES.get(card["state"], UNKNOWN_QUESTION_STATE)[2]
             ):
                 blockers.append({"reason": "waiting for person", "source": mid, "question": card["key"]})
+                if (
+                    for_stall
+                    and owner
+                    and isinstance(reason := card.get("stopped"), str)
+                    and reason.strip()
+                    and not re.match(r"no(?:[.!?:;,]|\s*$)", reason.lstrip(), re.IGNORECASE)
+                ):
+                    stopped = index
 
     partial_topics = defaultdict(list)
     for mid, warning in entries.record_warnings:
@@ -640,8 +650,22 @@ def workstream_activity(
             blockers.append(
                 {"reason": "named handoff wait", "source": wait, "handoff": key, "dependency": handoff.dependency}
             )
-        elif handoff.state == "open":
+        if handoff.state == "open" or (for_stall and handoff.state == "waiting"):
             obligations[handoff.obligation_source] = f"handoff {key}"
+    if for_stall:
+        stop = max(done, stopped)
+        active = {mid: reason for mid, reason in active.items() if positions[mid] > stop} or {
+            mid: reason for mid, reason in obligations.items() if positions[mid] > stop
+        }
+        if not active:
+            # A later scoped delivery can witness new work without a whole-thread closeout.
+            active = {mid: "tracked work" for mid in settled if positions[mid] > stop}
+        if not active and stop < 0:
+            active = {row["source"]: row["reason"] for row in blockers}
+        if active:
+            source = max(active, key=positions.__getitem__)
+            return {"state": "active", "source": source, "basis": active[source], "blockers": []}
+        return {"state": "settled" if stop >= 0 else "unknown"}
     active = {mid: reason for mid, reason in active.items() if reason == "person steering" or positions[mid] > done}
     if not active:
         active = {mid: reason for mid, reason in obligations.items() if positions[mid] > done}
@@ -831,6 +855,21 @@ def health_question_records(thread: dict[str, Any]) -> tuple[dict[str, Any], lis
                 valid.append(card)
         posts.append(post | {"questions": valid})
     return thread | {"messages": posts}, list(dict.fromkeys(unknown))
+
+
+def stall_evidence(thread: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Read affirmative idle and delivery evidence using the supervisor's explicit-stop policy."""
+    thread, _ = health_question_records(thread)
+    sessions = runtime_and_usage(thread, now)
+    owners = registered_by_session(native_owner(row["host"], row["session"]) for row in sessions)
+    handoffs = project_handoffs(thread["messages"], registered_sessions=owners)
+    entries = team.decision_entries(thread)
+    activity = workstream_activity(
+        thread["messages"], entries, handoffs, owners, (), thread["thread_id"], for_stall=True
+    )
+    if activity["state"] == "active":
+        activity.update(idle_coverage(thread, activity, sessions, handoffs, now))
+    return activity
 
 
 def health_snapshot(

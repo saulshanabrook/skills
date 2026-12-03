@@ -16,17 +16,16 @@ from uuid import uuid4
 from . import team
 from .handoffs import Owner, project_handoffs
 from .native_idle import stamp
-from .workstream_audit import observe
-from .workstream_health import topic_refs
+from .workstream_health import stall_evidence, topic_refs
 from .workstream_projection import validate_message
 from .workstream_queue import registrations, replay_queue
 from .workstream_quota import refresh_quota
 
-SAMPLE_INTERVAL = 60
+SAMPLE_INTERVAL = 30
 MIN_SAMPLE_GAP = timedelta(seconds=SAMPLE_INTERVAL)
 MAX_SAMPLE_GAP = 3 * MIN_SAMPLE_GAP
 MAX_SAMPLE_AGE = timedelta(seconds=15)
-STALL_AFTER = timedelta(minutes=5)
+STALL_AFTER = timedelta(seconds=60)
 NUDGE_INTERVAL = timedelta(minutes=15)
 
 
@@ -57,34 +56,23 @@ def candidate_for(
     thread: team.InboxThread, observation: dict[str, Any], registered: dict[str, Owner]
 ) -> Candidate | None:
     """Require exact delivery identities and affirmative evidence from every observed participant."""
-    if (
-        thread.get("resolved_at")
-        or observation["state"] != "active"
-        or observation["idle"] != "all_idle"
-        or observation["blockers"]
-    ):
+    if thread.get("resolved_at") or observation["state"] != "active" or observation["idle"] != "all_idle":
         return None
     source = observation["source"]
     posts = {message["id"]: message for message in thread["messages"]}
     if source not in posts or not team.THREAD_ID.fullmatch(source):
         return None
-    participants = tuple(
-        sorted(
-            (Owner(row["host"], row["session"]) for row in observation["sessions"]),
-            key=lambda owner: (owner.host, owner.session),
-        )
-    )
-    if not participants or set(participants) != set(registered.values()):
-        return None
+    participants = []
     progress = [stamp(message.get("updated_at") or message.get("created_at")) for message in thread["messages"]]
-    for row in observation["sessions"]:
-        if row["idle"] != "idle" or row["presence"] != "live" or row["delivery_enabled"] is not True:
+    for row in observation["hosts"]:
+        if row["state"] != "idle" or len(row["sessions"]) != 1:
             return None
-        completion = row["idle_evidence"]["completion"]
+        participants.append(Owner(row["host"], row["sessions"][0]))
+        completion = row["completion"]
         progress.append(stamp(completion["at"]))
         if "progress_at" in completion:
             progress.append(stamp(completion["progress_at"]))
-    if None in progress:
+    if not participants or set(participants) != set(registered.values()) or None in progress:
         return None
     last_progress = max(value for value in progress if value is not None)
     basis = observation["basis"]
@@ -95,7 +83,7 @@ def candidate_for(
     assigned = {
         handoff.owner
         for handoff in handoffs.values()
-        if handoff.state == "open"
+        if handoff.state in ("open", "waiting")
         and (
             handoff.obligation_source == source
             or scope & topic_refs(posts[handoff.obligation_source], include_implements=True)
@@ -114,7 +102,7 @@ def candidate_for(
     (owner,) = assigned
     if owner.host not in team.STALL_WATCH_HOSTS:
         return None
-    return Candidate(source, owner, participants, last_progress)
+    return Candidate(source, owner, tuple(participants), last_progress)
 
 
 def lease_state(path: Path, project: Path) -> dict[str, Any]:
@@ -189,15 +177,11 @@ class Supervisor:
             validate_message(message, index)
             if message.get("thread_id", self.thread) != self.thread:
                 return None
-        observation = observe(thread, inspect_native=True)
+        sampled_at = datetime.now(UTC)
+        observation = stall_evidence(thread, sampled_at)
         registered = registrations(self.thread, journal, project=self.project)
         candidate = candidate_for(thread, observation, registered)
-        sampled_at = stamp(observation["as_of"])
-        if (
-            candidate is None
-            or sampled_at is None
-            or not timedelta(0) <= datetime.now(UTC) - sampled_at <= MAX_SAMPLE_AGE
-        ):
+        if candidate is None or not timedelta(0) <= datetime.now(UTC) - sampled_at <= MAX_SAMPLE_AGE:
             return None
         if sampled_at - candidate.progress < STALL_AFTER:
             return None
@@ -227,7 +211,7 @@ class Supervisor:
             return replace(sample, changed_at=sample.observed_at), True
         sample = replace(sample, changed_at=previous.changed_at)
         if not MIN_SAMPLE_GAP <= sample.observed_at - previous.observed_at <= MAX_SAMPLE_GAP or (
-            sample.changed_at is not None and sample.observed_at - sample.changed_at < STALL_AFTER
+            sample.changed_at is not None and previous.observed_at - sample.changed_at < STALL_AFTER
         ):
             return sample, True
         self.nudge(thread, journal, sample)

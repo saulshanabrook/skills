@@ -370,7 +370,14 @@ def test_quota_text_uses_common_window_labels_and_keeps_json_precision(monkeypat
         "claude",
         {
             "captured_at": int(capture.timestamp()),
-            "rate_limits": {"seven_day": {"used_percentage": 30.625, "resets_at": int(capture.timestamp()) + 302400}},
+            "rate_limits": {
+                "five_hour": {
+                    "used_percentage": 18,
+                    "resets_at": reset,
+                    "captured_at": int(capture.timestamp()) - 37 * 60,
+                },
+                "seven_day": {"used_percentage": 30.625, "resets_at": int(capture.timestamp()) + 302400},
+            },
         },
     )
     quota.show_quota(["codex", "claude"], None, as_json=False)
@@ -378,10 +385,11 @@ def test_quota_text_uses_common_window_labels_and_keeps_json_precision(monkeypat
     assert "codex 5h · 30% used · 50% elapsed · behind pace" in text
     assert "claude weekly · 31% used · 50% elapsed · behind pace" in text
     assert f"resets {datetime.fromtimestamp(reset).astimezone():%a %H:%M %Z}" in text
-    assert " old" in text
+    assert "stale (37m old)" in text
     quota.show_quota(["claude"], None, as_json=True)
-    (window,) = json.loads(capsys.readouterr().out)["providers"]["claude"]["windows"]
-    assert window["used_percent"] == 30.625
+    short, weekly = json.loads(capsys.readouterr().out)["providers"]["claude"]["windows"]
+    assert short["reason"] == "stale sample"
+    assert weekly["used_percent"] == 30.625
 
 
 def test_red_overrides_yellow_for_verified_agy_windows():

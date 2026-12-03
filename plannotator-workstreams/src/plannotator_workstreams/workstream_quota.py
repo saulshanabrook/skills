@@ -641,9 +641,14 @@ def show_quota(hosts: list[str], claude_cache: Path | None, *, as_json: bool) ->
                 details.append(f"resets {reset:%a %H:%M %Z}")
             else:
                 details.append("reset unknown")
+            reason = assessment.reason
             if captured is not None and captured <= as_of:
-                details.append(f"{age(int((as_of - captured).total_seconds()))} old")
-            if reason := assessment.reason:
+                sample_age = age(int((as_of - captured).total_seconds()))
+                if reason == "stale sample":
+                    reason = f"stale ({sample_age} old)"
+                else:
+                    details.append(f"{sample_age} old")
+            if reason:
                 details.append(reason)
             print(f"{name} · {' · '.join(details)}")
         if untouched:
