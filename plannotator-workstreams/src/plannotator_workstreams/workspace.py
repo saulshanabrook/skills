@@ -28,7 +28,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from . import onboarding, stall_supervisor, team
+from . import feedback, onboarding, stall_supervisor, team
 from . import workstream_model as model
 from .claude_status import setup as setup_claude_status
 from .handoffs import native_owner, registered_by_session
@@ -1821,18 +1821,25 @@ def quota_command(
 
 @config.default
 def config_usage() -> None:
-    usage_error("Use config get orchestration, config set orchestration allow|ask, or config claude-status-line")
+    usage_error("Use config get, config set, or config claude-status-line. See workstream config --help.")
 
 
 @config.command(name="get")
-def config_get(key: Literal["orchestration"], /) -> None:
-    """Read the orchestration setting."""
-    print(orchestration_setting(team.workstreams_state_dir() / f"{key}.json") or "ask")
+def config_get(key: Literal["orchestration", "feedback"], /) -> None:
+    """Read a Workstreams setting."""
+    if key == "feedback":
+        print(feedback.setting())
+    else:
+        print(orchestration_setting(team.workstreams_state_dir() / f"{key}.json") or "ask")
 
 
 @config.command(name="set")
-def config_set(key: Literal["orchestration"], value: Literal["allow", "ask"], /) -> None:
-    """Set the standing orchestration authorization."""
+def config_set(key: Literal["orchestration", "feedback"], value: str, /) -> None:
+    """Set orchestration (allow or ask) or feedback (github, thread:<id>, or off)."""
+    if key == "feedback":
+        feedback.validate_setting(value)
+    elif value not in {"allow", "ask"}:
+        usage_error("Orchestration must be allow or ask.")
     setting_path = team.workstreams_state_dir() / f"{key}.json"
     setting_path.parent.mkdir(parents=True, exist_ok=True)
     with team.lock(setting_path.with_suffix(".lock")):
@@ -1858,6 +1865,28 @@ def resolve_status_target(thread: str, project: Path | None) -> tuple[str, Path 
             thread, project.expanduser() if project else Path.cwd(), registered=project is None
         )
     return thread, project
+
+
+@app.command(name="feedback")
+def feedback_command(
+    thread: ThreadArgument,
+    /,
+    *,
+    project: ProjectOption = None,
+    note: Annotated[str, Parameter(help="An optional sanitized process note")] = "",
+    send: Annotated[bool, Parameter(help="Send a GitHub draft after verified native approval")] = False,
+    approval: Annotated[str | None, Parameter(help="Native Inbox question ID (message ID/card key)")] = None,
+) -> None:
+    """Offer or send closeout feedback according to its configured destination."""
+    if send != (approval is not None):
+        usage_error("Use --send and --approval together.")
+    target = feedback.setting()
+    if target == "off":
+        return
+    thread, _, project_root = resolve_thread(
+        thread, project.expanduser() if project else Path.cwd(), registered=project is None
+    )
+    feedback.feedback(thread, project_root, note, approval=approval, target=target)
 
 
 @app.command(name="monitor")

@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
 STALL_KEY_PREFIX = "workstream-stall/"
+FEEDBACK_RELAY_KEY_PREFIX = "workstream-feedback-relay/"
 STALL_WATCH_HOSTS = ("codex", "agy")
 
 type InboxMessage = dict[str, Any]
