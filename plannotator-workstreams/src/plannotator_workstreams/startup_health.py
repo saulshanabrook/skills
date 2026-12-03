@@ -15,9 +15,10 @@ HELLO_LABEL = re.compile(team.HOST_LABEL.pattern, re.IGNORECASE)
 
 
 def _timestamp(value: object) -> datetime | None:
-    if isinstance(value, str):
+    # Accept Z as a UTC suffix while rejecting it as a date-time separator.
+    if isinstance(value, str) and "Z" not in value[:-1]:
         try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(value)
             if parsed.tzinfo is not None:
                 return parsed
         except ValueError:

@@ -718,6 +718,9 @@ class WorkspaceTest(unittest.TestCase):
         self.register("agy", thread="msg_second", project=second_project)
         self.add_thread("msg_unjoined", "Unjoined discussion", created_at="2026-01-09T00:00:00Z")
         self.add_thread("msg_reply", self.title, thread_id=self.thread, created_at="2026-01-07T00:00:00Z")
+        self.add_thread(
+            "msg_malformed", "Another workstream", thread_id="msg_second", created_at="2028-11-30Z12:00:00Z"
+        )
         self.patch(sys, "argv", ["workspace", "list"])
         output = io.StringIO()
         with contextlib.redirect_stdout(output):

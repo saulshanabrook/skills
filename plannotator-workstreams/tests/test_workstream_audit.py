@@ -304,12 +304,12 @@ class WorkstreamAuditTest(unittest.TestCase):
                         "argv",
                         ["workstream-thread", action, THREAD, "--journal", str(journal), "--until", cutoff, "--json"],
                     ),
-                    patch.object(team, "read_decision_thread") as moving_reader,
+                    patch.object(team.subprocess, "check_output") as live_cli,
                     patch.object(audit, "usage_snapshot", return_value=self.usage),
                     redirect_stdout(out),
                 ):
                     team.main()
-                    moving_reader.assert_not_called()
+                    live_cli.assert_not_called()
                     payload = json.loads(out.getvalue())
                     self.assertEqual(payload["delegation"]["records"][0]["native_id"], f"codex:{CHILD}")
                     if action == "audit":

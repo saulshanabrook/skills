@@ -118,7 +118,7 @@ class HealthReplayTest(unittest.TestCase):
         )
         self.assertFalse(health_snapshot(thread, NOW)["follow_through"])
 
-    def test_open_handoffs_replay_exact_owner_and_latest_obligation_without_writes(self):
+    def test_open_handoffs_replay_exact_owner_without_writes(self):
         codex, claude = str(UUID(int=1)), str(UUID(int=2))
         root = self.root / "plannotator-workstreams" / THREAD
         for host, sid in [("codex", codex), ("claude", claude)]:
@@ -199,24 +199,9 @@ class HealthReplayTest(unittest.TestCase):
                     "completion": {"kind": "task_complete", "at": "2026-11-30T14:00:00+00:00"},
                 },
             )
-            thread["messages"].append(post("wait", "13:31", "Handoff: review wait Owner signoff"))
-            self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
-            thread["messages"].append(post("firstreopen", "13:50", "Handoff: review reopen"))
-            (reopened,) = health_snapshot(thread, NOW)["coordination"]
-            self.assertEqual(reopened["source"], "msg_firstreopen")
-            thread["messages"].append(post("nextwait", "14:05", "Handoff: review wait Second signoff"))
-            thread["messages"].append(post("reopen", "14:10", "Handoff: review reopen"))
-            self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
-            thread["messages"].append(post("transfer", "14:11", f"Handoff: review transfer claude/{claude}"))
-            self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
-            thread["messages"].append(post("take", "14:12", "Handoff: review take", claude))
-            (taken,) = health_snapshot(thread, NOW)["coordination"]
-            self.assertEqual((taken["host"], taken["session"], taken["source"]), ("claude", claude, "msg_take"))
             presence.return_value = False
             self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
-            presence.return_value = True
-            (root / "claude" / claude / "enabled").unlink()
-            presence.return_value = False
+            (root / "codex" / codex / "enabled").unlink()
             before = disk_state()
             paused = health_snapshot(thread, NOW)
             self.assertEqual(disk_state(), before)
@@ -225,15 +210,16 @@ class HealthReplayTest(unittest.TestCase):
                 [
                     {
                         "type": "paused_owner",
-                        "handoff": "review",
-                        "host": "claude",
-                        "session": claude,
-                        "source": "msg_take",
+                        "handoff": handoff,
+                        "host": "codex",
+                        "session": codex,
+                        "source": source,
                     }
+                    for handoff, source in (("review", "msg_accept"), ("late", "msg_late"), ("unknown", "msg_unknown"))
                 ],
             )
             self.assertEqual(paused["handoff_coverage"]["observed_stopped_owing"], 0)
-            (root / "claude" / claude / "registration.json").unlink()
+            (root / "codex" / codex / "registration.json").unlink()
             self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
 
     def test_pending_native_question_waits_only_on_the_owner_and_matching_scope(self):
@@ -576,13 +562,7 @@ class ActiveIdleTest(unittest.TestCase):
         self.assertEqual(self.snapshot()["coordination"], [])
         self.messages[-1]["questions"][0]["state"] = "sent"
         self.messages.append(record("accept", "12:12", "Handoff: review accept Test it", author=self.codex))
-        self.messages.append(record("wait", "12:13", "Handoff: review wait OS approval", author=self.codex))
-        snapshot = self.snapshot()
-        self.assertEqual(
-            snapshot["activity"]["blockers"][0],
-            {"reason": "named handoff wait", "source": "msg_wait", "handoff": "review", "dependency": "OS approval"},
-        )
-        self.assertEqual(self.snapshot()["coordination"], [])
+        self.assertEqual(self.snapshot()["activity"]["state"], "active")
 
     def test_documented_closeouts_exclude_examples_and_reopen_on_new_work(self):
         for body in ("> All finished.", "- All finished.", "    All finished.", "```text\nAll finished.\n```"):

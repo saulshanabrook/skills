@@ -2,17 +2,13 @@
 
 import re
 
-LEGACY_CLOSURES = ("dropped",)
 HISTORICAL_LINK_MARKERS = ("Corrects capture",)
 HISTORICAL_AGREEMENT_FIELDS = ("Working if", "Live", "Consent", "Review-after", "In effect", "Delivery")
 HISTORICAL_OUTCOME_MARKERS = ("Measured", "Checked")
 HISTORICAL_OUTCOMES = ("working", "adjust", "reopen")
-HISTORICAL_HANDOFF_ACTIONS = ("wait", "reopen", "transfer", "take")
 LEGACY_NATIVE_HOSTS = {"claude-code": "claude", "antigravity": "agy"}
-LEGACY_ASK_HOSTS = {**LEGACY_NATIVE_HOSTS, "claude code": "claude"}
 
-# Older reports put delivery evidence in the summary or in prose.
-INLINE_DELIVERY = re.compile(r" \((ref|reach):\s*([^()]+)\)\s*$", re.IGNORECASE)
+# Older reports put delivery evidence in prose.
 LEGACY_DELIVERY = re.compile(
     r"(?:^Published (?:in|as) |^(?:Shipped:[ \t]+)?Local commit )"
     r"[\x60]*([a-f0-9]{7,40})\b(.*)",

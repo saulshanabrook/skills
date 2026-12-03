@@ -30,22 +30,14 @@ class HandoffTest(unittest.TestCase):
         posts.append(self.message(self.codex, "Handoff: review deliver\nThe promised result"))
         self.assertEqual(project_handoffs(posts)["review"].state, "delivered")
 
-    def test_historical_wait_and_transfer_need_the_actual_owners(self):
-        claude_target = f"claude-code/{self.claude.session}"
+    def test_retired_verbs_cannot_change_ownership_or_evidence(self):
         posts = [
-            self.message(self.codex, "Handoff: review accept Report the review"),
+            self.message(self.codex, "Handoff: review accept Report the review") | {"id": "msg_accept"},
             self.message(self.codex, "Handoff: review wait Awaiting msg_question"),
-            self.message(self.claude, "Handoff: review reopen"),
+            self.message(self.codex, "Handoff: review reopen"),
+            self.message(self.codex, f"Handoff: review transfer claude-code/{self.claude.session}"),
             self.message(self.claude, "Handoff: review take"),
-            self.message(self.codex, f"Handoff: review transfer {claude_target}"),
+            self.message(self.claude, "Handoff: review deliver\nA peer result"),
         ]
-        waiting = project_handoffs(posts)["review"]
-        self.assertEqual(waiting.owner, self.codex)
-        self.assertEqual(waiting.dependency, "Awaiting msg_question")
-        self.assertEqual(waiting.waited_since, "2026-11-30T00:00:00Z")
-        posts.append(self.message(self.claude, "Handoff: review take"))
-        posts.append(self.message(self.codex, "Handoff: review reopen"))
-        self.assertEqual(project_handoffs(posts)["review"].state, "waiting")
-        posts.append(self.message(self.claude, "Handoff: review reopen"))
-        opened = project_handoffs(posts)["review"]
-        self.assertEqual((opened.owner, opened.state, opened.dependency), (self.claude, "open", ""))
+        handoff = project_handoffs(posts)["review"]
+        self.assertEqual((handoff.owner, handoff.state, handoff.source_ids), (self.codex, "open", ("msg_accept",)))

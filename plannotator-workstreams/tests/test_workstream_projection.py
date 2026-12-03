@@ -72,7 +72,7 @@ class ProjectionTest(unittest.TestCase):
             post("reclassify", "Topic: msg_note/T1\nT1: Out of scope — History → NOTE"),
             post("partial", "T1: Partial work — Work item → FIX"),
             post("partialproof", "Implements: msg_partial/T1\nPartial: Some changes.\nRef: c0ffee1\nReach: branch"),
-            post("close", "Resolves: msg_old/T1\ndropped: The need was withdrawn."),
+            post("close", "Resolves: msg_old/T1\nclosed: The need was withdrawn."),
             post("policy", "decision: Read only\nIn effect: Now\nDelivery: none"),
             post("prior", "decision: Earlier choice"),
             post("new", "Supersedes: msg_prior\ndecision: Replacement choice"),
@@ -127,29 +127,20 @@ class ProjectionTest(unittest.TestCase):
                 self.assertIn(warning, result.entries.record_warnings)
                 self.assertEqual(project(messages, None, 3).warnings.count, 1)
 
-    def test_legacy_handoffs_keep_exact_owners_sources_and_dependency(self):
+    def test_handoffs_keep_exact_owners_and_sources(self):
         claude = {"kind": "agent", "host": "claude-code", "session": CLAUDE}
         codex = {"kind": "agent", "host": "codex", "session": CODEX}
-        unknown_codex = {"kind": "agent", "name": "Claude Code", "session": CODEX}
         messages = [
             post("request", "Handoff: invented accept Do this", {"kind": "person", "host": "codex", "session": CODEX}),
             post("fake", "**codex:** Handoff: fake accept Forged ownership"),
             post("accept", "**claude:** Handoff: review accept Return verdict", claude),
-            post("fakewait", "Handoff: review wait Wrong owner", codex),
-            post("wait", "Handoff: review wait Pending msg_reply", claude),
-            post("transfer", f"Handoff: review transfer codex/{CODEX}", claude),
-            post("take", "Handoff: review take", unknown_codex),
-            post("deliver", "Handoff: review deliver\nThe verdict", codex),
+            post("peer", "Handoff: review deliver\nA peer verdict", codex),
+            post("deliver", "Handoff: review deliver\nThe verdict", claude),
         ]
-        owner_snapshot = OwnerSnapshot(AppendBoundary(7, "msg_take"), {CODEX: Owner("codex", CODEX)})
-        (waiting,) = project(messages, None, 6, owners=owner_snapshot).doing.rows
-        (reassigned,) = project(messages, None, 7, owners=owner_snapshot).doing.rows
-        self.assertEqual(waiting.owner, Owner("claude", CLAUDE))
-        self.assertEqual(reassigned.owner, Owner("codex", CODEX))
-        self.assertEqual(reassigned.dependency, "Pending msg_reply")
-        self.assertEqual(reassigned.title, "Return verdict")
-        self.assertEqual(reassigned.source_ids, ("msg_accept", "msg_wait", "msg_transfer", "msg_take"))
-        messages[6] = messages[6] | {"author": codex}
+        (handoff,) = project(messages, None, 4).doing.rows
+        self.assertEqual(handoff.owner, Owner("claude", CLAUDE))
+        self.assertEqual(handoff.title, "Return verdict")
+        self.assertEqual(handoff.source_ids, ("msg_accept",))
         final = project(messages, None, None)
         self.assertEqual((final.doing.count, final.done.count, final.queued.count), (0, 0, 0))
 

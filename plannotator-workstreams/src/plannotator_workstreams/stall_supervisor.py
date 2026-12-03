@@ -83,7 +83,7 @@ def candidate_for(
     assigned = {
         handoff.owner
         for handoff in handoffs.values()
-        if handoff.state in ("open", "waiting")
+        if handoff.state == "open"
         and (
             handoff.obligation_source == source
             or scope & topic_refs(posts[handoff.obligation_source], include_implements=True)

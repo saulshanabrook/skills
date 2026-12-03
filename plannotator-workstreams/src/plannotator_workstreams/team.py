@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, make_dataclass, replace
 from http.client import HTTPConnection, HTTPException
 from itertools import chain
@@ -32,10 +32,8 @@ from .legacy_compat import (
     HISTORICAL_LINK_MARKERS,
     HISTORICAL_OUTCOME_MARKERS,
     HISTORICAL_OUTCOMES,
-    INLINE_DELIVERY,
-    LEGACY_ASK_HOSTS,
-    LEGACY_CLOSURES,
     LEGACY_DELIVERY,
+    LEGACY_NATIVE_HOSTS,
     legacy_capture_fields,
 )
 from .routing_compliance import CLAUDE_ALIASES, EFFORTS, LEAVES, TABLE_PIN, parse_delegation
@@ -311,7 +309,7 @@ def scan(
 ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
 ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"}, "agy": {"agy", "antigravity"}}
 POST_LINT_RECIPIENTS = {"all", "person"}.union(*ADDRESS_ALIASES.values())
-ASK = re.compile(r"(claude(?: code)?|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
+ASK = re.compile(r"(claude|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
 ADDRESS_CANDIDATE = re.compile(r" {0,3}To[ \t]*:", re.IGNORECASE)
 DECISION_LINE = re.compile(
     rf"^(?:{model.DECISION}:|`{model.DECISION}:`|`{model.DECISION}`:)[ \t]+(.+)$",
@@ -365,7 +363,9 @@ POST_CHECKPOINT = re.compile(
     re.IGNORECASE,
 )
 PARTIAL_SUMMARY = re.compile(rf"{model.PARTIAL}:[ \t]+\S", re.IGNORECASE)
-LEGACY_CLOSURE_LINE = re.compile(rf"(?:{'|'.join(LEGACY_CLOSURES)}):[ \t]+(.+)", re.IGNORECASE)
+DROPPED_LINT = re.compile(r"dropped:[ \t]+(.+)", re.IGNORECASE)
+INLINE_DELIVERY_LINT = re.compile(r" \((ref|reach):\s*([^()]+)\)\s*$", re.IGNORECASE)
+ASK_LINT = re.compile(r"(claude(?: code)?|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
 HISTORICAL_OUTCOME_PREFIX = tuple(f"{marker.lower()}:" for marker in HISTORICAL_OUTCOME_MARKERS)
 RETIRED_RECORD = re.compile(
     rf"({'|'.join((*HISTORICAL_LINK_MARKERS, *HISTORICAL_OUTCOME_MARKERS, 'reopened', 'Withdrawn'))}):[ \t]+\S",
@@ -526,7 +526,7 @@ def record_headers(
             cast("list[str]", headers.setdefault(match[1].lower(), [])).append(match[2])
         elif match := DECISION_LINE.fullmatch(line.rstrip()):
             outcome = match[1]
-        elif match := CLOSE_LINE.fullmatch(line) or (historical and LEGACY_CLOSURE_LINE.fullmatch(line)):
+        elif match := CLOSE_LINE.fullmatch(line):
             closure = match[1]
         elif historical and (match := REOPEN_LINE.fullmatch(line)):
             reopening = match[1].strip()
@@ -604,17 +604,6 @@ def record_metadata(body: str) -> dict[str, str]:
                 fields.setdefault("legacy reach", "main")
         else:
             blank_criterion = False
-    return fields
-
-
-def delivery_fields(body: str, summary: str) -> dict[str, str]:
-    fields = record_metadata(body)
-    if inline := INLINE_DELIVERY.search(summary):
-        for part in (inline[1] + ":" + inline[2]).split(","):
-            name, _, value = part.partition(":")
-            name = name.strip().lower()
-            if name in ("ref", "reach"):
-                fields.setdefault(name, value.strip())
     return fields
 
 
@@ -698,7 +687,7 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
             break
         if retired := RETIRED_RECORD.match(candidate):
             diagnostics.append(f"{retired[1]} is a historical marker. Record the context in prose.")
-        elif LEGACY_CLOSURE_LINE.fullmatch(candidate):
+        elif DROPPED_LINT.fullmatch(candidate):
             diagnostics.append("Use closed instead of the legacy dropped marker.")
         elif metadata := METADATA_LINE.fullmatch(candidate):
             field = metadata[1].casefold()
@@ -771,7 +760,7 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
             current_field = field in ("ref", "reach", "implementation") or (field == "review date" and "aim" in headers)
             if not current_field:
                 metadata = None
-        if bounded and delivery_block and (shipped_marker or partial_marker) and INLINE_DELIVERY.search(line):
+        if bounded and delivery_block and (shipped_marker or partial_marker) and INLINE_DELIVERY_LINT.search(line):
             diagnostics.append("Use separate Ref and Reach fields instead of inline delivery metadata.")
         if headers.get("implements") and LEGACY_DELIVERY.match(line):
             diagnostics.append("Use Shipped with explicit Ref and Reach for delivery evidence.")
@@ -785,9 +774,9 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
             misplaced_ask |= not opening or candidate != line
             saw_ask = True
             value = candidate.removeprefix("Asks: ")
-            if bounded and not ASK.sub("", value).strip(" ,\t"):
-                for alias in dict.fromkeys(match[1].casefold() for match in ASK.finditer(value)):
-                    if canonical := LEGACY_ASK_HOSTS.get(alias):
+            if bounded and not ASK_LINT.sub("", value).strip(" ,\t"):
+                for alias in dict.fromkeys(match[1].casefold() for match in ASK_LINT.finditer(value)):
+                    if canonical := ("claude" if alias == "claude code" else LEGACY_NATIVE_HOSTS.get(alias)):
                         diagnostics.append(f"Use {canonical} instead of {alias} in Asks.")
         elif (
             capture
@@ -818,7 +807,13 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
     ):
         diagnostics.append("Cite the process relay under Sources: or record Relay skipped: before all finished.")
     summary = shipped or partial
-    fields = delivery_fields(details, summary if len(summary) <= POST_LINT_LINE_LIMIT else "")
+    fields = record_metadata(details)
+    if len(summary) <= POST_LINT_LINE_LIMIT and (inline := INLINE_DELIVERY_LINT.search(summary)):
+        for part in (inline[1] + ":" + inline[2]).split(","):
+            name, _, value = part.partition(":")
+            name = name.strip().lower()
+            if name in ("ref", "reach"):
+                fields.setdefault(name, value.strip())
     if "reach" in fields and fields["reach"].lower() not in model.DELIVERY_REACHES:
         diagnostics.append("Reach must be local, branch, main, or released.")
     if partial and not headers.get("implements"):
@@ -1167,7 +1162,7 @@ def decision_entries(thread: InboxThread, *, ordinals: dict[str, int] | None = N
                         if attested and partial:
                             warnings.append((mid, "Conflicting Partial and Shipped markers"))
                             attested = partial = False
-                        fields = delivery_fields(details, summary if attested or partial else "")
+                        fields = record_metadata(details)
                         reach = fields.get("reach", "").lower()
                         if "reach" in fields and reach not in model.DELIVERY_REACHES:
                             warnings.append((mid, "Unparsed delivery field: reach"))
@@ -1426,56 +1421,6 @@ def decision_entries(thread: InboxThread, *, ordinals: dict[str, int] | None = N
     return result
 
 
-def render_decisions(thread: InboxThread, entries: Sequence[DecisionEntry]) -> str:
-    title = thread.get("thread_name") or thread.get("subject") or thread["thread_id"]
-    lines = [
-        f"# Decisions for {' '.join(title.split())}",
-        "",
-        "Includes captured topics, Inbox question cards, and recorded decisions. "
-        "Earlier decisions recorded in free text may be missing.",
-        "",
-    ]
-    if not entries:
-        lines.append("No recorded decisions or question cards.")
-    for entry in entries:
-        status = entry.status
-        if entry.replaced_by and entry.stage == "Superseded":
-            status = f"Superseded by `{entry.replaced_by}`"
-        source = f"`{entry.topic.key if entry.topic else entry.message_id}`"
-        if entry.question_key:
-            source += f" · `{entry.question_key}`"
-        lines.extend((f"## {entry.date} · {entry.title}", "", f"**{status}** · {entry.author} · {source}", ""))
-        if entry.topic:
-            if entry.topic.need:
-                lines.extend((f"**Need**  {entry.topic.need}", ""))
-            if entry.topic.reopening:
-                lines.extend((f"**Why reopened**  {entry.topic.reopening}", ""))
-            for question in entry.topic.questions:
-                summary = f"- {question.status} · {question.title} · `{question.message_id}/{question.question_key}`"
-                # Topic question lists only contain entries with a native question card.
-                if question.question["state"] == "answered_in_reply":  # ty: ignore[not-subscriptable]
-                    if reply := model.question_reply_id(question.question):  # ty: ignore[invalid-argument-type]
-                        summary += f" · Reply `{reply}`"
-                    lines.append(summary)
-                    lines.extend(f"  > {line}" for line in question.outcome.splitlines())
-                else:
-                    lines.append(summary)
-            if entry.topic.questions:
-                lines.append("")
-            if entry.topic.revision:
-                label = "Previous decision" if entry.topic.reopening else "Decision"
-                lines.extend((f"**{label}**  {entry.outcome} · `{entry.topic.revision}`", ""))
-            elif entry.deliveries:
-                lines.extend(("**Implementation**", ""))
-                for report in entry.deliveries:
-                    lines.extend((report.body, ""))
-        if entry.details:
-            lines.extend((entry.details, ""))
-        if entry.question and (reply := model.question_reply_id(entry.question)):
-            lines.extend((f"Reply `{reply}`", ""))
-    return "\n".join(lines).rstrip()
-
-
 def send_launcher_message(payload: dict[str, str | None], *, timeout: float | None = None) -> dict[str, Any]:
     # Preserve the active Inbox installation without inheriting the caller's agent identity.
     env = {
@@ -1506,20 +1451,6 @@ def send_launcher_message(payload: dict[str, str | None], *, timeout: float | No
         return json.loads(result.stdout)
     except ValueError as exc:
         raise ValueError("Inbox returned an invalid response. Check the Inbox before retrying.") from exc
-
-
-def read_decision_thread(thread: str, project: Path | None) -> InboxThread:
-    roster_dir(thread)  # Validate the ID without requiring a registration.
-    request = {"thread_id": thread, "format": "full"}
-    if project is not None:
-        request["project_path"] = str(project.expanduser().absolute())
-    try:
-        response = subprocess.check_output(
-            ["plannotator", "inbox", "call", "read_thread", "-"], input=json.dumps(request), text=True
-        )
-        return json.loads(response)["thread"]
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-        raise ValueError(f"Could not read decisions for {thread}: {exc}") from exc
 
 
 def read_window_decisions(inbox_file: Path, thread: str, project: Path | None) -> InboxThread:
@@ -1559,7 +1490,7 @@ def body_asks(body: str) -> list[tuple[str, str]]:
             value = line.removeprefix("Asks: ")
             if not ASK.sub("", value).strip(" ,\t"):
                 return [
-                    (LEGACY_ASK_HOSTS.get(match[1].lower(), match[1].lower()), match[2].strip())
+                    (LEGACY_NATIVE_HOSTS.get(match[1].lower(), match[1].lower()), match[2].strip())
                     for match in ASK.finditer(value)
                 ]
             break
@@ -1936,7 +1867,6 @@ def command_app() -> App:
         ("release", "THREAD", QUEUE_FLAGS, "Release a claimed queue item."),
         ("threads", "[THREAD]", "project json", "List project threads as newline-delimited JSON."),
         ("history", "[THREAD]", f"{HISTORY_FLAGS} compact", "Print thread or project history."),
-        ("decisions", "THREAD", "project", "Render thread decisions as Markdown."),
         ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
         ("audit", "THREAD", JOURNAL_FLAGS, "Audit participation and workstream evidence."),
         ("export", "THREAD", JOURNAL_FLAGS, "Export a review packet from the Inbox journal."),
@@ -2076,15 +2006,6 @@ def main() -> None:
         except BrokenPipeError:
             raise
         except (OSError, ValueError) as exc:
-            cli_error(str(exc))
-        return
-    if a.action == "decisions":
-        if not a.thread:
-            usage_error("Use decisions THREAD_ID [--project DIR]")
-        try:
-            thread = read_decision_thread(a.thread, a.project)
-            print(render_decisions(thread, decision_entries(thread)))
-        except ValueError as exc:
             cli_error(str(exc))
         return
     if a.thread and a.all:

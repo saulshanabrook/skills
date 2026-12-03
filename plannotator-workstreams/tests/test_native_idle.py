@@ -261,6 +261,7 @@ class NativeIdleTests(unittest.TestCase):
             good.replace('"parent_thread_id": "child"', '"parent_thread_id": "root"'),
             good.replace("task_complete", "task_started"),
             good.replace(AT, "2999-01-01T00:00:00Z"),
+            good.replace(AT, "2026-11-30Z12:00:00Z"),
             good.replace("grandchild-turn", ""),
             good + "{",
             good + json.dumps({"type": "response_item", "timestamp": LATER, "payload": {}}) + "\n",

@@ -15,7 +15,7 @@ For manual joins, set `PROJECT="$PWD"` (dir path, defaults to cwd—not a short 
 
 ```sh
 # workstream: list | status [ROW] [--json] | quota [--host HOST] | start | resume | pause | config
-# workstream-thread: threads | join | start | status | catch-up | history --json (NDJSON) | post/piece | pull/release | decisions | usage | audit/export
+# workstream-thread: threads | join | start | status | catch-up | history --json (NDJSON) | post/piece | pull/release | usage | audit/export
 workstream-thread threads --project "$PROJECT"
 workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"
 case "$HOST" in codex|agy) workstream-thread start "$THREAD_ID" --host "$HOST" ;; esac

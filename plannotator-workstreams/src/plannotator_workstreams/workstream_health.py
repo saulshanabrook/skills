@@ -645,19 +645,7 @@ def workstream_activity(
             active[mid] = "person steering"
     obligations = {}
     for key, handoff in handoffs.items():
-        if handoff.state == "waiting":
-            wait = next(
-                (
-                    post["id"]
-                    for post in reversed(messages)
-                    if post.get("created_at") == handoff.waited_since and message_owner(post, owners) == handoff.owner
-                ),
-                handoff.obligation_source,
-            )
-            blockers.append(
-                {"reason": "named handoff wait", "source": wait, "handoff": key, "dependency": handoff.dependency}
-            )
-        if handoff.state == "open" or (for_stall and handoff.state == "waiting"):
+        if handoff.state == "open":
             obligations[handoff.obligation_source] = f"handoff {key}"
     if for_stall:
         if latest_real < 0:

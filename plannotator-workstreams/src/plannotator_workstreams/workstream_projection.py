@@ -300,9 +300,8 @@ def project(
             handoff.summary,
             handoff.state,
             handoff.source_ids,
-            "Accepted handoff waiting on a named dependency" if handoff.dependency else "Accepted handoff",
+            "Accepted handoff",
             owner=handoff.owner,
-            dependency=handoff.dependency or None,
         )
         for handoff_id, handoff in handoffs.items()
         if handoff.state != "delivered"

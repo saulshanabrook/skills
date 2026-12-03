@@ -376,7 +376,6 @@ def test_new_unresolved_source_cannot_bypass_thread_cooldown(running):
 @pytest.mark.parametrize(
     "change",
     (
-        "wait",
         "person",
         "pause",
         "invalidated",
@@ -391,9 +390,7 @@ def test_no_nudge_without_fresh_affirmative_evidence(running, monkeypatch, chang
     previous, _ = worker.tick(None)
     assert previous is not None
     clock.now.return_value += timedelta(minutes=1)
-    if change == "wait":
-        window["messages"].append(event("msg_wait", body="Handoff: review wait Person must approve"))
-    elif change == "person":
+    if change == "person":
         window["messages"].append(event("msg_person", author={"kind": "person"}, body="Decide later"))
     elif change == "pause":
         (member / "enabled").unlink()
@@ -478,15 +475,13 @@ def replace_fixture_posts(window, journal, members, messages):
         team.save(member / "cursor.json", cursor)
 
 
-@pytest.mark.parametrize("blocker", ("question", "holds_up", "negative_stop", "unanswered_steering", "named_wait"))
+@pytest.mark.parametrize("blocker", ("question", "holds_up", "negative_stop", "unanswered_steering"))
 def test_display_blockers_do_not_hide_native_supervisor_eligibility(running, blocker):
     worker, _, member, journal, window, clock, send, _ = running
     source = SOURCE
     if blocker == "unanswered_steering":
         source = "msg_blocker"
         change = {"author": {"kind": "person"}, "body": "Choose the simpler path."}
-    elif blocker == "named_wait":
-        change = {"body": "Handoff: review wait Need approval for this part"}
     else:
         card = {"key": "q-choice", "kind": "question", "prompt": "Which option?", "state": "open"}
         if blocker == "holds_up":

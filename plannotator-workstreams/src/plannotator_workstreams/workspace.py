@@ -561,11 +561,14 @@ def registered_workstreams(
                 histories[journal] = {}
             last_posts = updates[journal] = {}
             for _, message in histories[journal].values():
+                value = message.get("created_at")
+                if not isinstance(value, str) or "Z" in value[:-1]:
+                    continue
                 try:
-                    timestamp = datetime.fromisoformat(message["created_at"].replace("Z", "+00:00"))
+                    timestamp = datetime.fromisoformat(value)
                     if timestamp.tzinfo is None:
                         continue
-                except AttributeError, KeyError, ValueError:
+                except ValueError:
                     continue
                 thread_id = message["thread_id"]
                 last_posts[thread_id] = max(timestamp, last_posts.get(thread_id, timestamp))
@@ -666,9 +669,7 @@ def decision_rows(entries: team.DecisionEntries) -> team.DecisionEntries:
     # Stable tie-breaker: later captures first when two updates share a timestamp.
     rows = copy(entries)
     rows.reverse()
-    rows.sort(
-        key=lambda entry: datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")), reverse=True
-    )
+    rows.sort(key=lambda entry: datetime.fromisoformat(entry.activity or entry.date), reverse=True)
     return rows
 
 
@@ -965,7 +966,7 @@ def render_decision_overview(
         table.add_column(label, width=width, no_wrap=True)
     table.add_column("Topic / Decision", ratio=1, no_wrap=True, overflow="ellipsis")
     for entry in entries:
-        timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
+        timestamp = datetime.fromisoformat(entry.activity or entry.date).astimezone()
         cells = [Text(label, style=style) for label, style in status_cells(entry)]
         table.add_row(str(entry.ordinal), f"{timestamp:%Y-%m-%d %H:%M}", *cells, Text(index_summary(entry.title)))
     with console.capture() as output:
@@ -1298,7 +1299,7 @@ def decision_detail_sections(
             author = source["author"].get("name") or source["author"]["kind"].capitalize()
             body = discussion_markdown(source, human=human)
             if human:
-                time = datetime.fromisoformat(source["created_at"].replace("Z", "+00:00")).astimezone()
+                time = datetime.fromisoformat(source["created_at"]).astimezone()
                 preview = next(
                     (
                         line.strip(" #*->`\t")
@@ -1325,7 +1326,7 @@ def print_decision_detail(
         decision_detail_sections(thread, entries, selected, human=False)
     ):
         title = index_summary(entry.title)
-        timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
+        timestamp = datetime.fromisoformat(entry.date).astimezone()
         metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
         if index:
             print()
@@ -1416,7 +1417,7 @@ def decision_snapshot(thread: dict[str, Any], projection: Projection) -> Decisio
             )
         entry = records[key]
         ((entry, body, discussion, sources),) = decision_detail_sections(thread, entries, [entry], human=True)
-        timestamp = datetime.fromisoformat(entry.date.replace("Z", "+00:00")).astimezone()
+        timestamp = datetime.fromisoformat(entry.date).astimezone()
         metadata = f"{entry.author} · {timestamp:%Y-%m-%d %H:%M}"
         if entry.deliveries:
             count = len(entry.deliveries)
@@ -1443,7 +1444,7 @@ def decision_snapshot(thread: dict[str, Any], projection: Projection) -> Decisio
     rows = {}
     row_width = len(str(max((entry.ordinal for entry in entries), default=0)))
     for entry in entries:
-        timestamp = datetime.fromisoformat((entry.activity or entry.date).replace("Z", "+00:00")).astimezone()
+        timestamp = datetime.fromisoformat(entry.activity or entry.date).astimezone()
         key = entry.topic.key if entry.topic else entry.message_id
         updated[key] = stamp(entry.activity or entry.date)
         cells = [

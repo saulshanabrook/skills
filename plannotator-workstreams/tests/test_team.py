@@ -868,7 +868,7 @@ class SharedThreadTest(unittest.TestCase):
                 self.cli(action, *flags)
             self.assertEqual(raised.exception.code, 2)
 
-    def test_decisions_uses_native_question_states_and_keeps_rationale_in_thread_order(self):
+    def test_decision_projection_keeps_rationale_in_thread_order(self):
         author = {"kind": "agent", "name": "Antigravity"}
         messages = [
             {
@@ -925,25 +925,10 @@ class SharedThreadTest(unittest.TestCase):
             },
         ]
         thread = {"thread_id": self.thread, "subject": "Decision audit", "messages": messages}
-        with patch.object(subprocess, "check_output", return_value=json.dumps({"thread": thread})) as read:
-            output = self.cli("decisions", "--project", str(self.root))
-        self.assertEqual(read.call_args.args[0], ["plannotator", "inbox", "call", "read_thread", "-"])
-        self.assertEqual(
-            json.loads(read.call_args.kwargs["input"]),
-            {"thread_id": self.thread, "project_path": str(self.root), "format": "full"},
-        )
-        for text in (
-            "# Decisions for Decision audit",
-            "Superseded by `msg_new`",
-            "Need: Preserve decisions.",
-            "Pieces: Two options.",
-            "Why: One source.",
-            "free text may be missing",
-        ):
-            self.assertIn(text, output)
-        for text in ("Option A", "Use one option?", "Private unsent pick", "Stale unsent pick", "Quoted example"):
-            self.assertNotIn(text, output)
-        self.assertLess(output.index("Use a ledger"), output.index("Use the Inbox"))
+        first, replacement = team.decision_entries(thread)
+        self.assertEqual((first.title, first.stage, first.replaced_by), ("Use a ledger", "Superseded", "msg_new"))
+        self.assertEqual(first.details, "Need: Preserve decisions.\n\nPieces: Two options.")
+        self.assertEqual((replacement.title, replacement.details), ("Use the Inbox", "Why: One source."))
 
     def test_window_decisions_reads_saved_payload_from_loopback(self):
         fixture = Path(__file__).parent / "fixtures" / "inbox-window-thread.json"
@@ -1138,9 +1123,7 @@ class SharedThreadTest(unittest.TestCase):
                 },
             ],
         }
-        self.assertIn(
-            "No recorded decisions or question cards.", team.render_decisions(thread, team.decision_entries(thread))
-        )
+        self.assertEqual(team.decision_entries(thread), [])
 
     def test_cli_fallback_self_post(self):
         session = self.ids["agy"]
@@ -1284,8 +1267,8 @@ class SharedThreadTest(unittest.TestCase):
                 self.cli("post", *flags, "--reply-to", self.thread)
             send.assert_not_called()
 
-    def test_removed_handoff_commands_are_rejected(self):
-        for action in ("handoff-dispatch", "handoff-complete"):
+    def test_removed_commands_are_rejected(self):
+        for action in ("handoff-dispatch", "handoff-complete", "decisions"):
             with self.subTest(action=action), contextlib.redirect_stderr(io.StringIO()) as error:
                 with self.assertRaises(SystemExit) as raised:
                     self.cli(action)

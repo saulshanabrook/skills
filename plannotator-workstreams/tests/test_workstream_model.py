@@ -15,7 +15,7 @@ class WorkstreamModelTest(unittest.TestCase):
             ("msg_fixed", "T1: Fix stale entries — prevent an old result → FIX"),
             ("msg_wrong_slot", "Topic: msg_fixed/T1\nCorrects capture: msg_missing"),
             ("msg_correction", "Topic: msg_fixed/T1\nCorrects capture: msg_bad"),
-            ("msg_slice", "Implements: msg_fixed/T1\nPartial: First slice (ref: c0ffee1, reach: main)"),
+            ("msg_slice", "Implements: msg_fixed/T1\nPartial: First slice\nRef: c0ffee1\nReach: main"),
             ("msg_ship", "Implements: msg_fixed/T1\nShipped: All slices complete.\nRef: c0ffee2\nReach: main"),
             ("msg_fixedsecond", "T2: Explore retries — agree on safe defaults → EXPLORE"),
             ("msg_correction_second", "Topic: msg_fixedsecond/T2\nCorrects capture: msg_bad"),
@@ -160,7 +160,7 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertIn("After the next release.", revised.details)
         self.assertEqual(revised.checks, ())
         self.assertEqual((revised.deliveries[0].reference, revised.deliveries[0].reach), ("", ""))
-        self.assertEqual((revised.deliveries[1].reference, revised.deliveries[1].reach), ("c0ffee2", "branch"))
+        self.assertEqual((revised.deliveries[1].reference, revised.deliveries[1].reach), ("", ""))
         self.assertTrue(revised.deliveries[2].attested)
         self.assertFalse(revised.deliveries[2].reference)
         self.assertTrue(revised.deliveries[3].reference_from_prose)
@@ -607,7 +607,7 @@ class WorkstreamModelTest(unittest.TestCase):
         self.assertEqual(entry.stage, "Shipped")
         self.assertFalse(entry.topic.revision)
         self.assertEqual([report.source["id"] for report in entry.deliveries], ["msg_partial", "msg_delivery"])
-        self.assertIn("Committed the serialization fix", team.render_decisions(thread, [entry]))
+        self.assertIn("Committed the serialization fix", entry.deliveries[-1].body)
         direct = team.decision_entries({**thread, "messages": [*messages[:3], messages[-1]]})
         self.assertEqual(direct[0].stage, "Shipped")
         reclassified = {

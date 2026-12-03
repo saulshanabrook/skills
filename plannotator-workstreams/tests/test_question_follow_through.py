@@ -78,8 +78,6 @@ class QuestionFollowThroughTest(unittest.TestCase):
         self.assertNotIn("More context here", body)
         self.assertIn("msg_person", [message_id for _, _, message_id in discussion])
         self.assertEqual([mid for label, mid in sources if label == "Reply"], ["msg_sent", "msg_person", "msg_person"])
-        report = team.render_decisions(thread, entries)
-        self.assertIn("Reply `msg_person`\n  > Keep retries local.", report)
 
         messages.extend(
             (
