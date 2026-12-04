@@ -22,6 +22,7 @@ Delegation: leaf=Deep model=<alias-or-id> effort=high child=<exact-native-ID>; r
 - For Antigravity, use `tier=<setting>` instead of `model`/`effort`.
 - `leaf=` must be `Mechanical`, `Bounded`, `Deep`, or `Frontier`.
 - **`child=` MUST be the exact native child ID** (no slashes or nicknames) so `workstream-thread audit` joins it. If dispatch returns only a symbolic path or nickname, report the dispatch in prose first and emit one canonical `Delegation:` line once the native ID is known.
+- When Claude Code withholds a child ID, use `child=host-redacted` with explicit `leaf=`, `model=`, `effort=` and `reason=`. Audit reports the declaration without a native join and lists observed child settings separately. Leave missing native settings unverified and keep withheld IDs out of Inbox posts.
 - `workstream-thread post`/`piece` auto-stamp a missing `route-table` pin. `post` rejects malformed lines unless `--force` is set. `piece` warns.
 - Use `Delegation skipped: <assignment, prior independent evidence or limit, work outstanding>` only for equivalent prior evidence on the same candidate or a real capacity/permission limit. A coordinator's own probe cannot fill a required independent role.
 - Stay open to collect running children; avoid unrelated peer wakes while waiting on a child.

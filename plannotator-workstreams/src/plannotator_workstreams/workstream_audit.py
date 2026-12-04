@@ -11,7 +11,7 @@ from . import team
 from .handoffs import HANDOFF_ID, Owner, message_owner, native_owner, project_handoffs, registered_by_session
 from .native_idle import stamp
 from .native_usage import select_child_usage, usage_snapshot
-from .routing_compliance import LEAVES, RouteClassification, classify_route, parse_delegation
+from .routing_compliance import HOST_REDACTED_CHILD, LEAVES, RouteClassification, classify_route, parse_delegation
 from .workstream_health import health_question_records, health_snapshot, runtime_and_usage
 from .workstream_model import QUESTION_STATES
 
@@ -223,8 +223,11 @@ def delegation_records(
                 continue
             explicit = record.fields
             child = explicit.get("child") if not record.skipped else None
+            redacted = (
+                child == HOST_REDACTED_CHILD and record.canonical and owner is not None and owner.host == "claude"
+            )
             position = ordinal, line_number
-            key = (root, child) if root in roots and child is not None else None
+            key = (root, child) if root in roots and child not in (None, HOST_REDACTED_CHILD) else None
             if key is not None:
                 # Prefer canonical evidence and use the latest record of the same kind.
                 previous = preferred.get(key)
@@ -248,12 +251,15 @@ def delegation_records(
                 table_pin=explicit.get("route-table"),
                 parent_settings=node_settings.get(native["parent_id"]) if native else None,
             )
+            if redacted:
+                route["verdict"] = "unknown"
+                route["reason"] = "host_redacted"
             links[position] = {
                 "source": post["id"],
                 "owner": root,
                 "skipped": record.skipped,
-                "evidence": "canonical" if record.canonical else "legacy",
-                "explicit_child": child is not None,
+                "evidence": HOST_REDACTED_CHILD if redacted else "canonical" if record.canonical else "legacy",
+                "explicit_child": child not in (None, HOST_REDACTED_CHILD),
                 "child": native["session"] if native else None,
                 "native_id": native["id"] if native else None,
                 "leaf": leaf,
@@ -497,6 +503,11 @@ def report_markdown(report: dict[str, Any]) -> str:
                 f"Evidence digest `{report['evidence_digest']}`. Use `--json` for citations and coverage.",
             )
         )
+        redacted = sum(item["evidence"] == HOST_REDACTED_CHILD for item in links["records"])
+        if redacted:
+            lines.append(
+                f"{redacted} Claude dispatch records declared with host-redacted IDs; no native join inferred."
+            )
     delegation = usage.get("totals", {}).get("output_delegation", {})
     if delegation:
         lines.extend(

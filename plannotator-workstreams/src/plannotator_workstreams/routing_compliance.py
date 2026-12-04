@@ -73,6 +73,7 @@ NATIVE_MODEL = {
 }
 DISPATCH_LINE = re.compile(r" {0,3}(?P<bold>\*\*)?Delegation( skipped)?:(?(bold)\*\*)[ \t]*(.*)", re.IGNORECASE)
 CHILD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+HOST_REDACTED_CHILD = "host-redacted"
 LEGACY_DISPATCH_FIELD = re.compile(
     rf"(?:^|[ (\t])(?P<key>child|tokens|leaf|route-table)=[ \t]*"
     rf"`?(?P<value>{CHILD_ID.pattern})`?(?=$|[ \t,;.)])",
@@ -136,9 +137,10 @@ def parse_delegation(line: str) -> Delegation | None:
         usable = fields["tier"] in AGY_TIERS and "model" not in fields and "effort" not in fields
     else:
         usable = native_model
-    if not usable:
+    redacted = fields.get("child") == HOST_REDACTED_CHILD
+    if not usable or (redacted and not (model in CLAUDE_ALIASES or NATIVE_MODEL["claude"].fullmatch(model))):
         missing.append("settings")
-    if "effort" in fields and fields["effort"] not in EFFORTS:
+    if (redacted or "effort" in fields) and fields.get("effort") not in EFFORTS:
         missing.append("effort")
     first_word, field_assignment, _ = reason.strip().partition("=")
     explicit_reason = bool(separator and reason_key.casefold() == "reason" and assignment)

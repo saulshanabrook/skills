@@ -582,6 +582,7 @@ def test_last_real_message_and_coordinator_control_the_stop(stop_kind):
         "author": {"kind": "agent", "name": "An agent"},
     }
     assert activity([stop, new_relay], both)["state"] == "settled"
+    assert activity([stop, new_relay | {"body": "To: agy\n" + new_relay["body"]}], both)["state"] == "settled"
     assert activity([stop, new_relay | {"idempotency_key": "ordinary"}], both)["source"] == "msg_feedback"
     assert activity([stop, relay | {"body": "Please take a look."}], both)["source"] == "msg_feedback"
     assert activity([stop, ack], both)["source"] == "msg_ack"

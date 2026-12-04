@@ -701,12 +701,17 @@ class SharedThreadTest(unittest.TestCase):
             ),
             patch.object(team.subprocess, "Popen") as spawn,
         ):
+            spawn.return_value.pid = 4242
             self.cli("start", "--host", "agy", "--session", self.ids["agy"])
 
         spawn.assert_called_once()
         command = spawn.call_args.args[0]
         self.assertEqual(command[:6], [sys.executable, "-I", "-B", "-m", team.__name__, "serve"])
         self.assertEqual(spawn.call_args.kwargs["pass_fds"], (int(command[-1]),))
+        member = team.roster_dir(self.thread) / "agy" / self.ids["agy"]
+        self.assertEqual(
+            json.loads((member / "watcher.json").read_text()), {"pid": 4242, "ls_address": "localhost:1234"}
+        )
 
     def test_agy_start_without_native_environment_fails_before_detaching(self):
         with (
@@ -716,6 +721,53 @@ class SharedThreadTest(unittest.TestCase):
         ):
             self.cli("start", "--host", "agy", "--session", self.ids["agy"])
         spawn.assert_not_called()
+
+    def test_agy_watcher_status_marks_rotated_or_unreachable_address_stale(self):
+        session = self.ids["agy"]
+        member = team.roster_dir(self.thread) / "agy" / session
+        old = "127.0.0.1:1234"
+        team.save(member / "watcher.json", {"pid": os.getpid(), "ls_address": old})
+        with (
+            team.lock(member / "watch.lock"),
+            patch.dict(os.environ, {"ANTIGRAVITY_LS_ADDRESS": old, "ANTIGRAVITY_CONVERSATION_ID": session}),
+            patch.object(team.socket, "create_connection") as connect,
+        ):
+            self.assertEqual(team.watcher_status(member), "running")
+            connect.assert_called_once_with(("127.0.0.1", 1234), timeout=0.2)
+            (member / "enabled").unlink()
+            status = next(row for row in json.loads(self.cli("status")) if row["host"] == "agy")
+            self.assertFalse(status["registered_for_delivery"])
+            self.assertEqual(status["watcher"], "running")
+            connect.side_effect = ConnectionRefusedError
+            self.assertEqual(team.watcher_status(member), "stale")
+            with patch.dict(os.environ, ANTIGRAVITY_LS_ADDRESS="127.0.0.1:4321"):
+                connect.reset_mock()
+                self.assertEqual(team.watcher_status(member), "stale")
+                connect.assert_not_called()
+        self.assertEqual(team.watcher_status(member), "stopped")
+
+    def test_stale_agy_replacement_does_not_signal_another_serve_process(self):
+        session = self.ids["agy"]
+        member = team.roster_dir(self.thread) / "agy" / session
+        team.save(member / "watcher.json", {"pid": 4242, "ls_address": "127.0.0.1:1234"})
+        lock_file = member / "watch.lock"
+        lock_file.touch()
+        observed = lock_file.stat()
+        prefix = f"python -I -B -m {team.__name__} serve {self.thread} --host agy"
+        exact = Mock(returncode=0, stdout=f"{prefix} --session {session} --lock-fd 5\n")
+        with patch.object(team.subprocess, "run") as process, patch.object(team.os, "kill") as kill:
+            process.return_value = Mock(returncode=0, stdout=f"{prefix} --session {self.ids['codex']} --lock-fd 5\n")
+            with self.assertRaisesRegex(ValueError, "Could not verify the stale Antigravity watcher PID"):
+                team.stop_stale_agy_watcher(member, self.thread, session)
+            kill.assert_not_called()
+            devices = f"p4242\nf5\nD{observed.st_dev:#x}\n"
+            process.side_effect = [exact, Mock(returncode=0, stdout=devices + f"i{observed.st_ino + 1}\n")]
+            with self.assertRaisesRegex(ValueError, "Could not verify the stale Antigravity watcher lock"):
+                team.stop_stale_agy_watcher(member, self.thread, session)
+            kill.assert_not_called()
+            process.side_effect = [exact, Mock(returncode=0, stdout=devices + f"i{observed.st_ino}\n")]
+            team.stop_stale_agy_watcher(member, self.thread, session)
+            kill.assert_called_once_with(4242, team.signal.SIGTERM)
 
     def test_idle_watcher_saves_cursor_for_unaddressed_posts(self):
         member = team.roster_dir(self.thread) / "codex" / self.ids["codex"]

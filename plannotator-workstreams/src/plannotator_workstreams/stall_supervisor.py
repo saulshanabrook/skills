@@ -246,9 +246,13 @@ class Supervisor:
                 fresh.candidate.participants
             ):
                 return
-            if any(
-                not (self.roster / row.host / row.session / "enabled").is_file() for row in fresh.candidate.participants
-            ) or not team.watcher_running(self.roster / owner.host / owner.session):
+            if (
+                any(
+                    not (self.roster / row.host / row.session / "enabled").is_file()
+                    for row in fresh.candidate.participants
+                )
+                or team.watcher_status(self.roster / owner.host / owner.session) != "running"
+            ):
                 return
             # Pin the recipient and stable transport key before a crash or uncertain reply can occur.
             state["last_attempt"] = now.isoformat()

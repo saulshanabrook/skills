@@ -171,7 +171,7 @@ def feedback(thread: str, project: Path, note: str, *, approval: str | None, tar
             and not any(part in title.casefold() for part in PRIVATE_NOTE_PARTS)
         ):
             heading += f" — {title}"
-        body = heading + "\n\n" + indent(text, "    ")
+        body = "To: agy\n" + heading + "\n\n" + indent(text, "    ")
         post(destination, Path(destination_thread["project"]["root"]), body, relay_key, sessionless=True)
         return
     body = github_card(text, digest)

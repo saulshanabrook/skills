@@ -127,6 +127,6 @@ def doctor(hosts: tuple[str, ...]) -> bool:
     for member in sorted(team.workstreams_state_dir().glob("msg_*/*/*/enabled")):
         session = member.parent
         host = session.parent.name
-        if host in team.STALL_WATCH_HOSTS and not team.watcher_running(session):
-            print(f"Stopped  {host} watcher for {session.parent.parent.name}. Restart from that agent session.")
+        if host in team.STALL_WATCH_HOSTS and (state := team.watcher_status(session)) != "running":
+            print(f"{state.title()}  {host} watcher for {session.parent.parent.name}. Restart from that agent session.")
     return not failed

@@ -13,6 +13,7 @@ from unittest.mock import patch
 from plannotator_workstreams import team, workspace
 from plannotator_workstreams import workstream_audit as audit
 from plannotator_workstreams import workstream_health as health
+from plannotator_workstreams.handoffs import Owner
 from plannotator_workstreams.question_archive import archived_questions
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -70,6 +71,23 @@ class WorkstreamAuditTest(unittest.TestCase):
             ],
         }
         self.usage = {"nodes": [node(ROOT), node(CHILD, child=True), node(CHILD, child=True, host="agy")], "totals": {}}
+
+    def test_claude_redacted_declarations_remain_distinct_without_guessing_native_children(self):
+        line = "Delegation: child=host-redacted leaf=Deep model=opus effort=high route-table=2026-12-03; reason=Review."
+        self.assertEqual(team.post_lint(f"**claude:** {line}"), [])
+        self.assertIn("Only a Claude Code dispatch", team.post_lint(line, host="codex")[0])
+        self.assertIn("Set the Delegation effort=", team.post_lint(line.replace(" effort=high", ""))[0])
+        posts = [post("msg_one", 2, line), post("msg_two", 3, line)]
+        native = [node(ROOT, host="claude"), node("a123456", child=True, host="claude")]
+        native[-1]["settings"] = {"model": "claude-opus-5-5", "effort": "high"}
+        result = audit.delegation_records(posts, {ROOT: Owner("claude", ROOT)}, native)
+        self.assertEqual([row["source"] for row in result["records"]], ["msg_one", "msg_two"])
+        for row in result["records"]:
+            self.assertEqual(row["evidence"], "host-redacted")
+            self.assertIsNone(row["native_id"])
+            self.assertFalse(row["explicit_child"])
+            self.assertEqual(row["routing"]["reason"], "host_redacted")
+        self.assertEqual(result["unmatched_native_children"], ["claude:a123456"])
 
     def test_audit_rejects_child_selection_before_collecting_usage(self):
         with (

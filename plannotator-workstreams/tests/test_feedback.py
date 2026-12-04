@@ -109,7 +109,7 @@ def test_feedback_routes_by_setting(tmp_path, monkeypatch, capsys):
     feedback.feedback(THREAD, tmp_path, "Keep the closeout short.", approval=None)
     (_, _, body, key), options = posts[1]
     assert posts[1][0][0] == "msg_receiver"
-    assert body.startswith("### Workstreams feedback — Reusable Stream\n\n    Workstreams ")
+    assert body.startswith("To: agy\n### Workstreams feedback — Reusable Stream\n\n    Workstreams ")
     assert ":::question" not in body
     assert options == {"sessionless": True}
     thread["messages"] = [{"id": "msg_previous", "idempotency_key": key}]
@@ -118,7 +118,7 @@ def test_feedback_routes_by_setting(tmp_path, monkeypatch, capsys):
     for private_title in ("Source /Users/someone/private", "Source 11111111-1111-4111-8111-111111111111"):
         thread.update(thread_name=private_title, messages=[])
         feedback.feedback(THREAD, tmp_path, "Keep the closeout short.", approval=None)
-        assert posts[-1][0][2].startswith("### Workstreams feedback\n\n    Workstreams ")
+        assert posts[-1][0][2].startswith("To: agy\n### Workstreams feedback\n\n    Workstreams ")
     config.write_text(json.dumps("off"))
     feedback.feedback(THREAD, tmp_path, "", approval=None)
     assert len(posts) == 4

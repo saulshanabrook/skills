@@ -519,12 +519,13 @@ def workstream_activity(
                 rf"{team.FEEDBACK_RELAY_KEY_PREFIX}{team.THREAD_ID.pattern}/{re.escape(thread_id)}/[0-9a-f]{{64}}", key
             )
         ):
-            heading, _, note = (post.get("body") or "").partition("\n\n")
+            body = (post.get("body") or "").removeprefix("To: agy\n")
+            heading, _, note = body.partition("\n\n")
             if note.startswith("    Workstreams ") and (
                 heading in ("Workstreams feedback", team.FEEDBACK_RELAY_HEADING)
                 or heading.startswith(team.FEEDBACK_RELAY_HEADING + " — ")
             ):
-                # Cross-thread feedback is a quiet relay, not work for the destination.
+                # The facilitator wake is handled by delivery, independently of stall supervision.
                 continue
         if post["author"]["kind"] in ("person", "agent"):
             latest_real = index

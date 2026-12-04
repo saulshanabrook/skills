@@ -8,6 +8,8 @@ import json
 import os
 import re
 import select
+import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -38,7 +40,7 @@ from .legacy_compat import (
     LEGACY_NATIVE_HOSTS,
     legacy_capture_fields,
 )
-from .routing_compliance import CLAUDE_ALIASES, EFFORTS, LEAVES, TABLE_PIN, parse_delegation
+from .routing_compliance import CLAUDE_ALIASES, EFFORTS, HOST_REDACTED_CHILD, LEAVES, TABLE_PIN, parse_delegation
 
 if TYPE_CHECKING:
     from .handoffs import Owner
@@ -49,6 +51,7 @@ STALL_KEY_PREFIX = "workstream-stall/"
 FEEDBACK_RELAY_KEY_PREFIX = "workstream-feedback-relay/"
 FEEDBACK_RELAY_HEADING = "### Workstreams feedback"
 STALL_WATCH_HOSTS = ("codex", "agy")
+AGY_LS_ADDRESS = re.compile(r"(localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})")
 
 type InboxMessage = dict[str, Any]
 type InboxThread = dict[str, Any]
@@ -392,7 +395,7 @@ CLOSE_LINE = re.compile(r"closed:[ \t]+(.+)", re.IGNORECASE)
 REOPEN_LINE = re.compile(r"reopened:[ \t]+(\S.*)", re.IGNORECASE)
 AIM_LINE = re.compile(r"Aim:[ \t]+(\S.*)", re.IGNORECASE)
 CRITERION_BULLET = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
-HOST_LABEL = re.compile(r"^\*\*(?:codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
+HOST_LABEL = re.compile(r"^\*\*(codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
 
 
 @dataclass
@@ -631,11 +634,15 @@ def lint_capture_shape(line: str, candidate: str, capture_block: bool) -> tuple[
     return capture, bool(capture_like or (separator and CAPTURE_ARROW_SYMBOL.search(candidate, separator.end() + 1)))
 
 
-def delegation_diagnostics(line: str) -> Iterator[str]:
+def delegation_diagnostics(line: str, host: str | None = None) -> Iterator[str]:
     if len(line) <= POST_LINT_LINE_LIMIT and (record := parse_delegation(line)) and not record.skipped:
         yield from (DELEGATION_DIAGNOSTICS[missing] for missing in record.missing)
         model_name = record.fields.get("model", "")
         child = record.fields.get("child")
+        if child == HOST_REDACTED_CHILD:
+            if host not in (None, "claude"):
+                yield "Only a Claude Code dispatch may use Delegation child=host-redacted."
+            return
         if record.canonical and child and (model_name in CLAUDE_ALIASES or model_name.startswith("claude-")):
             from .native_usage import CLAUDE_AGENT
 
@@ -646,7 +653,7 @@ def delegation_diagnostics(line: str) -> Iterator[str]:
                     yield "Use the native Claude agent ID in Delegation child= instead of a task nickname."
 
 
-def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
+def post_lint(body: str, *, delegation_only: bool = False, host: str | None = None) -> list[str]:
     """Advise on explicit record syntax in a post after its host label is applied."""
     from .handoffs import ACTIONS as HANDOFF_ACTIONS
     from .handoffs import MARKER as HANDOFF_MARKER
@@ -663,6 +670,9 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
         ):
             diagnostics.append("To must name comma-separated Workstreams hosts, person, or all on the first line.")
 
+    attributed = body.partition("\n")[2] if ADDRESS_LINE.match(body) else body
+    if host is None and (label := HOST_LABEL.match(attributed.lstrip("\r\n"))):
+        host = label[1]
     content = message_content(body)
     if HOST_LABEL.match(content):
         # Keep the text attributed to a second host opaque to lint.
@@ -674,7 +684,7 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
                 diagnostic
                 for line in unfenced_lines(details, skip_cards=True)
                 if line is not None
-                for diagnostic in delegation_diagnostics(line.rstrip())
+                for diagnostic in delegation_diagnostics(line.rstrip(), host)
             )
         )
 
@@ -757,7 +767,7 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
                 diagnostics.append(f"Put {name.title()} in the leading header block before the body.")
         if header := ROUND_HEADER.fullmatch(candidate):
             diagnostics.append(f"Put {header[1]} in the leading header block before the body.")
-        diagnostics.extend(delegation_diagnostics(line))
+        diagnostics.extend(delegation_diagnostics(line, host))
         shipped_marker = SHIPPED_SUMMARY.match(line)
         partial_marker = PARTIAL_SUMMARY.match(line)
         metadata = METADATA_LINE.fullmatch(line)
@@ -1740,15 +1750,100 @@ def acknowledge(member: Path, token: str | None) -> None:
             save(member / "cursor.json", state)
 
 
-def watcher_running(member: Path) -> bool:
+class AgyWatcher(TypedDict):
+    ls_address: str
+    pid: int
+
+
+def agy_watcher_metadata(member: Path) -> AgyWatcher | None:
+    try:
+        data = json.loads((member / "watcher.json").read_text())
+    except OSError, ValueError:
+        return None
+    if (
+        isinstance(data, dict)
+        and type(data.get("pid")) is int
+        and 1 < data["pid"] < 2**31
+        and isinstance(data.get("ls_address"), str)
+        and (endpoint := AGY_LS_ADDRESS.fullmatch(data["ls_address"]))
+        and 0 < int(endpoint[2]) <= 65535
+    ):
+        return {"pid": data["pid"], "ls_address": data["ls_address"]}
+    return None
+
+
+def watcher_status(member: Path) -> Literal["running", "stale", "stopped"]:
     try:
         with (member / "watch.lock").open("rb") as guard:
             fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
-        return True
+        if member.parent.name != "agy" or (metadata := agy_watcher_metadata(member)) is None:
+            # Pre-upgrade watchers still hold the lock but have no recorded server identity.
+            return "running"
+        address = metadata["ls_address"]
+        current = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
+        current_session = os.environ.get(HOSTS["agy"])
+        if current and current_session in (None, member.name) and current != address:
+            return "stale"
+        host, _, port = address.rpartition(":")
+        try:
+            os.kill(metadata["pid"], 0)
+            with socket.create_connection((host.strip("[]"), int(port)), timeout=0.2):
+                return "running"
+        except OSError:
+            return "stale"
     except FileNotFoundError:
         pass
-    return False
+    return "stopped"
+
+
+def stop_stale_agy_watcher(member: Path, thread: str, session: str) -> None:
+    """Signal only the recorded serve process for this exact thread and session."""
+    metadata = agy_watcher_metadata(member)
+    if metadata is None:
+        raise ValueError("Could not verify the stale Antigravity watcher. Stop and rejoin from its agent session.")
+    pid = metadata["pid"]
+    result = subprocess.run(
+        ["/bin/ps", "-ww", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=2
+    )
+    if not result.stdout.strip() and watcher_status(member) == "stopped":
+        return  # The original holder exited while being inspected.
+    args = result.stdout.split()
+    expected = [
+        "-I",
+        "-B",
+        "-m",
+        "plannotator_workstreams.team",
+        "serve",
+        thread,
+        "--host",
+        "agy",
+        "--session",
+        session,
+        "--lock-fd",
+    ]
+    interpreter = Path(" ".join(args[:-12])).name
+    if (
+        result.returncode
+        or args[-12:-1] != expected
+        or not args[-1].isdigit()
+        or not re.fullmatch(r"python(?:3(?:\.[0-9]+)?)?", interpreter)
+    ):
+        raise ValueError("Could not verify the stale Antigravity watcher PID. Stop and rejoin from its agent session.")
+    fd = args[-1]
+    lock_stat = (member / "watch.lock").stat()
+    files = subprocess.run(
+        ["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-d", fd, "-FfDi"],
+        capture_output=True,
+        text=True,
+        timeout=2,
+    )
+    if files.returncode or not {f"p{pid}", f"f{fd}", f"D{lock_stat.st_dev:#x}", f"i{lock_stat.st_ino}"} <= set(
+        files.stdout.splitlines()
+    ):
+        raise ValueError("Could not verify the stale Antigravity watcher lock. Stop and rejoin from its agent session.")
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGTERM)
 
 
 def codex_queue_available(session: str) -> bool:
@@ -2052,7 +2147,7 @@ def main() -> None:
             enabled = (file.parent / "enabled").exists()
             watcher = "session-managed" if enabled else "stopped"
             if reg["host"] != "claude":
-                watcher = "running" if watcher_running(file.parent) else "stopped"
+                watcher = watcher_status(file.parent)
             rows.append(reg | {"registered_for_delivery": enabled, "watcher": watcher})
         if a.action == "peer-log":
             active = [r for r in rows if r["registered_for_delivery"]] or rows
@@ -2154,7 +2249,7 @@ def main() -> None:
         if not a.key or (not body.strip() and not ADDRESS_LINE.fullmatch(source)):
             raise ValueError("Provide a message on stdin or --body-file and a stable --key")
         body = prefix + stamp_delegation_pins(body)
-        if not a.force and (diagnostics := post_lint(body)):
+        if not a.force and (diagnostics := post_lint(body, host=host)):
             cli_error(
                 "\n".join(
                     f"workstream-thread post: {line}"
@@ -2212,19 +2307,35 @@ def main() -> None:
         if not (member / "enabled").is_file():
             raise ValueError("Join this thread first")
         if a.action == "start":
-            with (member / "watch.lock").open("a+") as guard, (member / "delivery.log").open("a") as out:
+            address = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
+            if host == "agy" and not (address and os.environ.get("ANTIGRAVITY_CSRF_TOKEN")):
+                raise ValueError(
+                    "Start the watcher from the current Antigravity session. "
+                    "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are required."
+                )
+            start_gate = lock(member / "watch-start.lock") if host == "agy" else contextlib.nullcontext()
+            with start_gate, (member / "watch.lock").open("a+") as guard, (member / "delivery.log").open("a") as out:
                 try:
                     fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    print("A watcher is already running for this session and thread.")
-                    return
-                if host == "agy" and not all(
-                    os.environ.get(key) for key in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN")
-                ):
-                    raise ValueError(
-                        "Start the watcher from the current Antigravity session. "
-                        "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are required."
-                    )
+                    if host != "agy" or watcher_status(member) != "stale":
+                        print("A watcher is already running for this session and thread.")
+                        return
+                    with lock(member / "watch-delivery.lock"):
+                        stop_stale_agy_watcher(member, a.thread, session)
+                        deadline = time.monotonic() + 2
+                        while True:
+                            try:
+                                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                break
+                            except BlockingIOError:
+                                if time.monotonic() >= deadline:
+                                    raise ValueError(
+                                        "Stale Antigravity watcher did not release its lock. Retry start."
+                                    ) from None
+                                time.sleep(0.05)
+                if host == "agy":
+                    (member / "watcher.json").unlink(missing_ok=True)
                 proc = subprocess.Popen(
                     [
                         sys.executable,
@@ -2247,6 +2358,8 @@ def main() -> None:
                     stdout=out,
                     stderr=out,
                 )
+                if host == "agy" and address and AGY_LS_ADDRESS.fullmatch(address):
+                    save(member / "watcher.json", {"ls_address": address, "pid": proc.pid})
             print(f"Watcher PID {proc.pid}. Delivery log: {member / 'delivery.log'}")
             return
         try:
@@ -2256,7 +2369,11 @@ def main() -> None:
                 while (member / "enabled").exists():
                     batch = wait_batch(member, ready)
                     if batch:
-                        gate = lock(task.parent / f"codex-{session}.lock") if ready else contextlib.nullcontext()
+                        gate = (
+                            lock(task.parent / f"codex-{session}.lock")
+                            if ready
+                            else lock(member / "watch-delivery.lock")
+                        )
                         with gate:
                             if not (member / "enabled").exists():
                                 break
