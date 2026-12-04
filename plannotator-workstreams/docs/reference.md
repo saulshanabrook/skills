@@ -235,3 +235,13 @@ uv run coverage run -m pytest
 uv run coverage combine
 uv run coverage report
 ```
+
+### Publish a Workstreams release
+
+The sole publisher releases once per finished wave when the CLI, skill text, or plugin behavior changed since the last `workstreams-v*` tag. A documentation-only or test-only wave needs no release.
+
+1. Bump the package and Claude plugin to the same SemVer in `pyproject.toml` and `.claude-plugin/plugin.json`. Run `uv lock`, review the version commit with a fresh reviewer, and push it to `origin/main`.
+2. Annotate that commit with `workstreams-vX.Y.Z` and push the tag to `origin`. Use the tag message for the user-visible changes since the prior tag. Read it with `git show workstreams-vX.Y.Z`.
+3. Download the pushed tag archive at `https://github.com/saulshanabrook/skills/archive/refs/tags/workstreams-vX.Y.Z.tar.gz` and compute its SHA-256. Set the Formula URL, version, and checksum to match and remove the Homebrew revision. Commit and push the Formula, then check the macOS CI Homebrew install before closing.
+
+On retry, keep any published tag fixed. Reuse it only if it points to the reviewed version commit and its archive matches the Formula checksum, if already recorded. If the Formula update is pending, download the verified tag archive and continue from step 3.

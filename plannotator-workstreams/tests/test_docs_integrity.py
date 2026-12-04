@@ -1,4 +1,6 @@
+import json
 import re
+import tomllib
 from pathlib import Path
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -90,3 +92,10 @@ def test_glossary_does_not_teach_retired_markers() -> None:
     glossary = (DOCS_DIR / "glossary.md").read_text(encoding="utf-8")
     for marker in ("Consent:", "Live:", "Measured:", "Working if:", "Review-after:", "Withdrawn:", "reopened:"):
         assert f"`{marker}`" not in glossary
+
+
+def test_claude_plugin_version_matches_package() -> None:
+    plugin = json.loads((SKILL_ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+    with (SKILL_ROOT / "pyproject.toml").open("rb") as file:
+        package = tomllib.load(file)
+    assert plugin["version"] == package["project"]["version"]
