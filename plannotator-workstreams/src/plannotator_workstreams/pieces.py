@@ -21,7 +21,7 @@ from .routing_compliance import POLICIES
 from .workstream_model import COMPLETED_STAGES, TRACKED_CLASSES
 from .workstream_queue import journal_owner, registrations
 
-TOPIC = re.compile(rf"({team.THREAD_ID.pattern})/(T[1-9][0-9]*)")
+TOPIC = re.compile(rf"{team.THREAD_ID.pattern}/{team.LOCAL_TOPIC.pattern}")
 FROZEN = re.compile(r"Frozen return: `(/[^`\r\n]+)` \(SHA-256 ([0-9a-f]{64})\)")
 
 
@@ -98,6 +98,17 @@ def first_messages(journal: Path, thread: str) -> team.JournalRows:
     if not first or next(iter(first)) != thread:
         raise ValueError("Thread root missing from the registered journal")
     return first
+
+
+def require_capture_witness(first: team.JournalRows, topic: str, driver_id: str) -> tuple[int, team.InboxMessage]:
+    """Find the Driver only when its exact topic was captured in an earlier first append."""
+    capture = first.get(topic.partition("/")[0])
+    driver = first.get(driver_id)
+    if capture is None or driver is None or capture[0] >= driver[0]:
+        raise ValueError("Topic capture and Driver must appear in order in the registered thread")
+    if topic not in team.capture_ordinals([capture[1]]):
+        raise ValueError("Topic has no matching first-append capture")
+    return driver
 
 
 def active_piece_topics(entries: team.DecisionEntries) -> set[str]:
@@ -188,10 +199,8 @@ def pending_piece_rounds(
         if len(topics) != 1 or topics[0] not in active:
             continue
         topic = topics[0]
-        capture = first.get(topic.partition("/")[0])
-        if capture is None or capture[0] >= index or topic not in team.capture_ordinals([capture[1]]):
-            continue
         try:
+            require_capture_witness(first, topic, mid)
             contributors, synthesis = round_roster(message, topic, registered)
         except ValueError:
             continue
@@ -250,17 +259,19 @@ def send(project: Path, thread: str, sender: Owner, key: str, body: str) -> str:
     raise UnconfirmedAppend("Inbox did not confirm the append. Retry with the same frozen return and summary.")
 
 
-def validate_piece_input(args: argparse.Namespace, owner: Owner) -> re.Match[str]:
-    match = TOPIC.fullmatch(args.topic or "")
-    if match is None or not team.THREAD_ID.fullmatch(args.round or "") or args.frozen is None:
+def validate_piece_input(args: argparse.Namespace, owner: Owner) -> None:
+    if (
+        TOPIC.fullmatch(args.topic or "") is None
+        or not team.THREAD_ID.fullmatch(args.round or "")
+        or args.frozen is None
+    ):
         raise ValueError(PIECE_USAGE)
     if native_owner(owner.host, os.environ.get(team.HOSTS[owner.host])) != owner:
         raise ValueError("Use the native session for the selected host")
-    return match
 
 
 def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: str) -> dict[str, str | list[str]]:
-    match = validate_piece_input(args, owner)
+    validate_piece_input(args, owner)
     if not summary:
         raise ValueError(PIECE_USAGE)
 
@@ -287,13 +298,7 @@ def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: st
     with team.lock(roster / f"{args.round}.pieces.lock"):
         digest = freeze(saved, raw)
         first = first_messages(journal, args.thread)
-        capture_id, slot = match.groups()
-        if capture_id not in first or args.round not in first or first[capture_id][0] >= first[args.round][0]:
-            raise ValueError("Topic capture and Driver must appear in order in the registered thread")
-        capture = first[capture_id][1]
-        if f"{capture_id}/{slot}" not in team.capture_ordinals([capture]):
-            raise ValueError("Topic has no matching first-append capture")
-        driver_seq, driver = first[args.round]
+        driver_seq, driver = require_capture_witness(first, args.topic, args.round)
         contributors, synthesis = round_roster(driver, args.topic, registered)
         if owner not in contributors:
             raise ValueError("This native session is outside the Driver's contributor roster")

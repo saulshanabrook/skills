@@ -326,17 +326,17 @@ DECISION_LINE = re.compile(
     rf"^(?:{model.DECISION}:|`{model.DECISION}:`|`{model.DECISION}`:)[ \t]+(.+)$",
     re.IGNORECASE,
 )
-MESSAGE_OR_TOPIC = re.compile(r"msg_[A-Za-z0-9]+(?:/T[1-9][0-9]*)?")
+LOCAL_TOPIC = re.compile(r"T[1-9][0-9]*", re.IGNORECASE)
+MESSAGE_OR_TOPIC = re.compile(rf"{THREAD_ID.pattern}(?:/{LOCAL_TOPIC.pattern})?")
 ANSWER_REFERENCE = re.compile(r"msg_[A-Za-z0-9]+(?:/q-[A-Za-z0-9_-]+)?")
 CAPTURE_END = rf"[ \t]+(?:→|⇒|->|=>)[ \t]+({'|'.join(model.CAPTURE_CLASSES)})[ \t]*"
 CAPTURE_LINE = re.compile(
-    r"(T[1-9][0-9]*):[ \t]+(.+?)[ \t]+[—–-][ \t]+(.+?)" + CAPTURE_END,
+    rf"({LOCAL_TOPIC.pattern}):[ \t]+(.+?)[ \t]+[—–-][ \t]+(.+?)" + CAPTURE_END,
     re.IGNORECASE,
 )
 # Up to three leading spaces are ordinary Markdown. Four begin an indented code example.
-CAPTURE_CANDIDATE = re.compile(r" {0,3}T[1-9][0-9]*:[ \t]+\S.*?" + CAPTURE_END, re.IGNORECASE)
-LOCAL_TOPIC = re.compile(r"T[1-9][0-9]*", re.IGNORECASE)
-CAPTURE_SLOT = re.compile(r"T[1-9][0-9]*:", re.IGNORECASE)
+CAPTURE_CANDIDATE = re.compile(rf" {{0,3}}{LOCAL_TOPIC.pattern}:[ \t]+\S.*?" + CAPTURE_END, re.IGNORECASE)
+CAPTURE_SLOT = re.compile(rf"{LOCAL_TOPIC.pattern}:", re.IGNORECASE)
 CAPTURE_ARROW = re.compile(r"(?<=[ \t])(?:→|⇒|->|=>)(?=[ \t])")
 CAPTURE_LINT_SLOT = re.compile(r"T[0-9]+[: \t]", re.IGNORECASE)
 CAPTURE_CLASS_TAIL = re.compile(

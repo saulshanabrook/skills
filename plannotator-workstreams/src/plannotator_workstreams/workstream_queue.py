@@ -13,14 +13,12 @@ from typing import Literal
 
 from . import team
 from .handoffs import Owner, message_owner, native_owner, registered_by_session
-from .workstream_model import COMPLETED_STAGES, QUEUE_WIP_CAP
-
-type Lane = Literal["decide", "build"]
+from .workstream_model import COMPLETED_STAGES, DIRECT_TOPIC_LANES, QUEUE_WIP_CAP, Lane
 
 ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 SOURCE = team.THREAD_ID.pattern
-OFFER = re.compile(rf"Offers: ({ITEM.pattern}) ({SOURCE}(?:/T[1-9][0-9]*)?) — (\S.*)")
+OFFER = re.compile(rf"Offers: ({ITEM.pattern}) ({SOURCE}(?:/{team.LOCAL_TOPIC.pattern})?) — (\S.*)")
 REQUEST = re.compile(rf"(Claims|Releases): ({ITEM.pattern}) ({SOURCE}) ({KEY.pattern})")
 CANCEL = re.compile(rf"Cancels: ({ITEM.pattern}) ({SOURCE}) — (\S.*)")
 MARKERS = ("Offers:", "Claims:", "Releases:", "Cancels:")
@@ -72,11 +70,14 @@ def scope_lane(entries: team.DecisionEntries, scope: str) -> Lane | None:
     if "/" in scope:
         for entry in entries:
             topic = entry.topic
-            if topic and topic.key == scope and not topic.revision and entry.stage not in COMPLETED_STAGES:
-                if topic.process == "FIX":
-                    return "build"
-                if topic.process in ("EXPLORE", "CONSENT"):
-                    return "decide"
+            if (
+                topic
+                and topic.key == scope
+                and not topic.revision
+                and entry.stage not in COMPLETED_STAGES
+                and (lane := DIRECT_TOPIC_LANES.get(topic.process))
+            ):
+                return lane
         return None
     decision = entries.revisions.get(scope)
     if (

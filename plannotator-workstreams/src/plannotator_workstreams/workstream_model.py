@@ -3,15 +3,17 @@
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 type InboxQuestion = dict[str, Any]
+type Lane = Literal["decide", "build"]
 
 AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
 TRACKED_CLASSES = frozenset(("EXPLORE", "CONSENT", "FIX"))
 OPERATIONAL_CARDS = frozenset(("action", "run", "secret"))
 QUEUE_WIP_CAP = 2
+DIRECT_TOPIC_LANES: dict[str, Lane] = {"EXPLORE": "decide", "CONSENT": "decide", "FIX": "build"}
 DECISION = "decision"
 SHIPPED = "Shipped"
 PARTIAL = "Partial"
@@ -261,6 +263,8 @@ def render_process_diagram() -> str:
 
 
 def render_reference() -> str:
+    decide_processes = " or ".join(process for process, lane in DIRECT_TOPIC_LANES.items() if lane == "decide")
+    build_processes = " or ".join(process for process, lane in DIRECT_TOPIC_LANES.items() if lane == "build")
     lines = [
         "### Executable lifecycle model",
         "",
@@ -355,7 +359,8 @@ def render_reference() -> str:
             "| `Cancels: ITEM PREDECESSOR — Reason` | The exact offer author retires the item at that predecessor. |",
             "",
             "Post the offer from the registered native session that authored the original topic capture or",
-            "applicable decision. A direct EXPLORE or CONSENT topic queues under decide. A direct FIX or an",
+            f"applicable decision. A direct {decide_processes} topic queues under decide. "
+            f"A direct {build_processes} or an",
             "active decision revision requiring delivery queues under build. An explicit offer applies only to",
             "its named scope. Queue admission requires an offer. Standing domain authority still applies.",
             "",
