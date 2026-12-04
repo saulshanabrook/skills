@@ -1,0 +1,241 @@
+# User & CLI Reference
+
+Complete operational reference for `workstream` (human launcher, Hub, and live status board) and `workstream-thread` (agent registration, subscriptions, posting, usage, and audit). For installation and the quickstart workflow, see [README.md](../README.md).
+
+Run `workstream --help` or `workstream-thread --help` (and `<subcommand> --help`) for live option lists.
+
+---
+
+## Workspace commands and flags
+
+`workstream` controls the human workspace. `workstream-thread` handles agent registration, subscriptions, posts, and hooks.
+
+### Implicit current-directory thread resolution
+
+Omit `THREAD` from `workstream status`, `start`, `resume`, `pause`, `monitor`, or `feedback` when the current directory (or `--project DIR`) has exactly one open workstream. If several match, pass the thread name or ID explicitly. To create a new workstream, pass a name to `workstream start`.
+
+### Launch, pause, and resume
+
+```sh
+workstream list --all --project "$PROJECT"
+workstream start 'My task thread' --host claude --host agy --project "$PROJECT"
+workstream start 'My task thread' --session claude=UUID --host agy --project "$PROJECT"
+workstream pause 'My task thread' --host claude --project "$PROJECT"
+workstream resume 'My task thread' --project "$PROJECT"
+```
+
+- Running `workstream start` without `--host` or `--session` flags launches installed hosts missing from the thread. It creates a missing named thread in the resolved project (the main checkout by default when launched from a linked worktree). An agent launching teammates selects only the other hosts.
+- `workstream list` sorts active streams by latest Inbox post; `--all` includes archived streams.
+- `workstream status`, `pause`, and `resume` resolve names or IDs across projects.
+- `workstream pause` stops wakes and disables stall supervision (even when pausing one host) while preserving read cursors. A participating host records the [pause handoff](../src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) and closes its pane separately.
+- `workstream resume` reopens paused sessions using the native session's launch directory when available, then the saved join directory or project; pass `--cwd HOST=DIR` to override.
+
+| Flag | Applies to | Behavior |
+| --- | --- | --- |
+| `--host HOST` | `start`, `pause`, `resume` | Repeat to select specific hosts (`codex`, `claude`, `agy`). |
+| `--session HOST=UUID` | `start`, `resume` | Reattach or launch a specific native session UUID. |
+| `--cwd HOST=DIR` | `start`, `resume` | Set a host's working directory explicitly. |
+| `--layout tabs` | `start`, `resume` | Open separate iTerm2 tabs instead of split panes. |
+| `--agy-model MODEL` | `start`, `resume` | Override Antigravity's model (`default` uses your account default; otherwise `gemini-4-neon-high`). |
+| `--task TEXT` | `start` | Send an initial Inbox task to `agy` (or the first launched host). Omit `--task` to type in Inbox or a pane. |
+| `--dry-run` | `start`, `resume` | Preview exact launch commands without creating the thread or opening panes. |
+| `--no-codex-memory` | `start` | Pass `--disable memories` only to Codex for isolated runs. |
+| `--project DIR` | All commands | Target a specific project directory instead of the current working directory. |
+
+The launcher labels panes `Thread (host)`, uses lightweight coordinator defaults (see the [model and effort guide](../src/plannotator_workstreams/references/model-routing.md)), silences per-pane CLI notifications, and focuses `agy` (or the first launched host) when started.
+
+### Workstreams Hub (`workstream`)
+
+Running bare `workstream` opens the interactive Workstreams Hub when stdin and stdout are interactive (otherwise it prints the stream list).
+
+- Highlight a registered stream and press `p` to pause or `u` to review and confirm a resume in iTerm2 (both use CLI defaults).
+- Press `Esc` to cancel a resume or `r` to refresh the Hub.
+
+### First-run prompts and permission settings
+
+`workstream start` and `resume` pass session-scoped flags to bypass interactive permission prompts and silence per-pane turn notifications without editing your global CLI config:
+
+- **Codex:** `--config tui.notifications=false --config notify=[]`
+- **Claude Code:** `--settings '{"preferredNotifChannel":"notifications_disabled"}'` (plus `--dangerously-skip-permissions`; confirm Claude's one-time first-run warning once, or opt in globally with `"skipDangerousModePermissionPrompt": true` in `~/.claude/settings.json`)
+- **Antigravity:** `--settings '{"notifications":false}'`
+- **macOS iTerm2 Automation:** Approve once under *System Settings → Privacy & Security → Automation*.
+- **Brand-new project folders:** Approve each host's one-time folder-trust prompt.
+
+### Optional iTerm2 polish
+
+In iTerm2 Settings:
+- Enable *Show per-pane title bar with split panes* (*Appearance → Panes*)
+- Enable *Terminal may set tab/window title* (*Profiles → Default → Terminal*)
+- Disable *Dim inactive split panes* (*Appearance → Dimming*)
+- Raise *Scrollback Lines* to 10,000+
+
+### Optional direct host tagging in Plannotator Inbox
+
+By default, direct messages to **Antigravity (`agy`)** in Plannotator Inbox and let it triage and wake peers with `To:`. If you prefer to tag hosts directly:
+
+- Replying to an agent or tagging specific hosts wakes only those recipients.
+- An unaddressed post from you wakes every registered host.
+- Agents wake each other only with a first-line `To:`.
+
+| Direct shortcut | Tag | When useful |
+| --- | --- | --- |
+| Default intake & steering | **Antigravity (`agy`)** | Captures, triages, and wakes only the needed peers |
+| Specific bug fix or CLI edit | **Codex** | Routes straight to the builder |
+| Architecture framing or critique | **Claude** | Directs high-leverage review or proposal shaping |
+| Diverse parallel takes | **All three** | Say *"independent takes first"* for unbiased views |
+
+---
+
+## Status board, lanes, and JSON output
+
+### Interactive TUI (`workstream status`)
+
+Run `workstream` to choose a stream, or `workstream status` (optionally with `THREAD`) to open its live index:
+
+- **Index shortcuts:** starts grouped by lane; `g` toggles recent-first order, `h` toggles Done in grouped view, `w` toggles Warnings, `↑`/`↓` or `k`/`j` moves selection, `Enter` opens the focused topic reader, `a` shows the full Aim.
+- **Reader shortcuts:** `PgUp`/`PgDn` scrolls, `[` or `p` / `]` or `n` moves to previous/next topic, `d` opens discussion, `Enter` or click expands a source, drag-select + `Ctrl+C` copies (or `c` copies the selection or current Markdown).
+- **Live refresh:** refreshes automatically while preserving selection and scroll; `r` reloads, `Esc` returns to the index, `q` quits.
+
+The table's `#` follows capture order and stays fixed as rows move with activity. When the cursor-bounded project journal matches the window, numbering also survives edits to earlier captures.
+
+### Plain text, scripts, and `--view` lanes
+
+- Pipe `workstream status 'My task thread' | cat` for the plain-text table, or `workstream status 'My task thread' <ROW_OR_ID> | cat` for Markdown with full message IDs.
+- Use `workstream status --plain` (or `--no-tui`) for text from an interactive terminal, and `workstream status --aim` for just the current aim.
+- Run `workstream status THREAD --view <lane>` to list the exact counted rows for one lane (add `--json` for the same lane in the v2 `rows` array):
+  - `you`: open native questions and picks awaiting submission.
+  - `doing`: current claims and accepted, undelivered handoffs.
+  - `queued`: explicit offers available to pull, with counts for decide and build work.
+  - `done`: topics and decisions with explicit terminal evidence.
+  - `owed`: unapplied native replies, claims needing release, and available coordination findings.
+  - `warnings`: every observed rejected record, showing its source, any known owner, and the next action.
+
+Each text row starts with its exact ID. In the interactive index, lane-only records use their kind and ID together, such as `question:msg_card/q-choice`.
+
+### Status JSON and native observation budget
+
+Run `workstream status THREAD --json` for the complete topic board, lane counts and rows under `projection`, and fuller observations under `observation`:
+
+- A `null` count marks incomplete evidence (such as missing native cards or unverified queue history).
+- A `null` `projection.journal_cursor` means numbering used the current window because journal history was unavailable.
+- Status lanes use a shared 25 ms native-read budget. The screen shows observed working/idle state, presence, delivery pause, and Inbox quiet time, omitting turn state when evidence is missing or the budget expires.
+
+---
+
+## Stall detection and automatic supervision
+
+### Background stall supervisor
+
+`workstream start` and `resume` launch or reuse one background supervisor per Inbox thread:
+
+- Samples every 30 seconds and can send one nudge per source after two samples, at least 30 seconds apart, both following 60 seconds without progress (normally ~90–120 seconds total).
+- Every expected session must be verifiably idle with delivery caught up and no pending child.
+- An exact handoff routes to its owner; unassigned work (or an eligible all-idle pending blind piece round) routes to the uniquely registered, live, and enabled `agy` session (or the verified Driver's owner). Only Codex and `agy` have a supported watcher for nudges; Claude-owned work stays quiet.
+- A whole-thread `All finished.` or an open `Stopped:` card holds supervision while it is the last real message from the registered `agy` coordinator (or any registered host if no `agy` is registered). A later person or agent message lifts it; the supervisor's own nudge leaves it in effect. Ordinary questions, `Holds up:` cards, and unanswered steering can coexist with a nudge. A scoped shipment can still receive one nudge if the thread ends without a whole-thread closeout or explicit stop.
+- Attempts stay at least 15 minutes apart. A source keeps its first attempted recipient, and an unconfirmed send retries with the same key while it still qualifies.
+- `workstream pause` disables supervision even when pausing one host; resolving the Inbox thread ends its supervisor. Check the thread's `stall.log` in Workstreams state for sampling or delivery errors.
+
+### On-demand monitoring (`workstream monitor`)
+
+Run `workstream monitor` (or `workstream monitor THREAD`) to sample Health every 60 seconds. Each JSON line on stdout reports unresolved work with affirmative idle evidence for every expected host, including the source message, relevant input IDs, and observed native completions. Repeated evidence stays quiet, missing evidence stays `unknown`, and read failures go to stderr.
+
+- `--interval SECONDS` (5–3600) changes the delay; `--samples 1` takes one sample; `Ctrl+C` stops a foreground run.
+- For background observation: `nohup workstream monitor THREAD >monitor.jsonl 2>monitor.err &` (keep the PID to stop it later). The monitor reads local Inbox and host evidence and emits advisories only to its own output.
+
+### How idleness is verified
+
+Status JSON cites a native person message or unresolved tracked work. Before the first tracked topic or accepted handoff, a thread with only agent posts has `unknown` activity. A prose-only finding from a delivered audit needs a tracked follow-up to reactivate work.
+
+The displayed `all_idle` finding requires a known launch roster and a later native idle boundary for every expected session, with delivery caught up and no recorded pending child or open person question (`observation.sessions` lists each host's idle evidence and latest post):
+
+- **Claude Code:** root turn boundary can report pending agents and workflows; every reported pending count must be zero. Background shell commands and Monitor tasks can outlive that boundary without a counter.
+- **Codex:** checks the registered rollout and each spawned descendant for a terminal turn, plus native prompt queues. An open spawn edge can point to a child whose turn has finished; late child completion on a completed parent turn preserves the parent's terminal boundary when verified as a direct descendant. Background terminals can outlive the turn without appearing in this check.
+- **Antigravity (`agy`):** checks the registered conversation and linked descendants for a fully idle, non-killed native summary. Missing or conflicting evidence (including a killed descendant or a concurrent SQLite commit) leaves idleness `unknown`. The SQLite connection is read-only and may initialize WAL side files.
+- **Bounds:** Each host's own boundary must follow its latest relevant Inbox input. Bounded status observations cap the native tree at 64 sessions; full Codex and `agy` observations check every linked descendant. Verified descendant progress can defer a stall nudge while the root boundary still determines which Inbox input was observed.
+
+---
+
+## Provider quota and Claude status line
+
+```sh
+workstream quota
+workstream quota --host codex --host agy --json
+workstream quota --host claude --claude-cache "$CACHE" --json
+```
+
+`workstream quota` takes an on-demand snapshot for the current provider logins (repeat `--host` to filter):
+
+- **Sources:** Codex reads rate limits from its app-server (keeping native limit names and window lengths); `agy` runs `agy usage --json`. Each live read has a 3-second timeout plus brief subprocess cleanup. Text shows host, window, rounded usage and elapsed percentages, local reset time, and sample age (untouched pools share one row); JSON retains native bucket fields and precision.
+- **Pace assessment:** Compares percent used with percent elapsed when a fresh sample has a known duration and usable reset (recognized `agy` weekly/5-hour buckets use 7-day/5-hour durations). Usage >10 percentage points above elapsed is `ahead`, >10 points below is `behind`, and between is `on pace`. Pace describes a single measurement; estimating future usage requires measurements over time.
+- **Local cache & badges:** Status reads cached snapshots in `${XDG_STATE_HOME:-$HOME/.local/state}/plannotator-workstreams/quota/` (owner-only permissions, atomic replacement). Active workspace supervisors share one Codex and `agy` refresh about every 5 minutes per state directory, preserving the previous cache on failure. Status shows the worst actionable reading per host: green (behind/on pace), yellow (ahead), red (fresh, valid window >90% used; a fresh `agy` window with a future reset can qualify for red even when pace is unknown). Five-hour and other windows expire after 15 minutes; weekly windows expire after 1 hour. Missing, expired, or future-dated samples produce no badge.
+- **Status JSON:** `workstream status THREAD --json` exposes sample time, age, per-window assessments, provider source, and `badge.window` (zero-based index of the deciding window, or `null` if none) under `observation.quota`.
+
+### Optional Claude status line cache
+
+Preview the exact user settings change before opting in:
+
+```sh
+workstream config claude-status-line
+workstream config claude-status-line --write --expect REVISION
+```
+
+1. The first command prints the settings path, revision, file mode, and JSON patch for `~/.claude/settings.json`.
+2. Pass that revision to `--write --expect REVISION` to apply the patch and save a private backup if the file exists (an empty patch means it is already configured). Writes preserve permissions and bytes outside the edited JSON member, serialize setup writes, and re-verify bytes and mode before replacement.
+3. On macOS, an extended ACL on `~/.claude/settings.json` or its directory blocks setup writes, and private quota refresh skips files that would inherit an extended ACL.
+4. Setup uses the current Workstreams Python installation and wraps any existing user status-line command (or prints one short quota line when none exists). Rerun setup if the Workstreams Python installation moves. Project or managed Claude settings can override the user status line ([Claude Code status line docs](https://code.claude.com/docs/en/statusline)).
+5. Capture stores native `rate_limits.five_hour` and `rate_limits.seven_day` windows, per-window `used_percentage` / `resets_at` / `captured_at` (Unix seconds), and up to 32 hashed session IDs with cumulative API duration. Unchanged windows refresh only when cumulative API duration increases; idle redraws and missing windows preserve age, and the higher usage observed for the same reset is retained. Use `--claude-cache FILE` with `workstream quota` to read a non-default file (legacy top-level `captured_at` caches remain supported; see [Claude Code rate-limit fields](https://code.claude.com/docs/en/statusline#rate-limit-usage)).
+
+---
+
+## Manual join and watcher recovery
+
+Only a top-level host joins. Start a new session for a different audience because registration shares persisted transcripts. From another host, invite a peer with: *"Use plannotator-workstreams to join Inbox thread THREAD in PROJECT. Register your session, subscribe and post a hello."*
+
+1. Resolve the thread's `msg_…` ID with `read_thread` (`asked_by: "anyone"`) or `workstream-thread threads --project "$PROJECT"`. To create a missing thread, call `send_message` with `thread`, `project_path`, and a stable `idempotency_key` (use the workspace symlink if the canonical project path is rejected; CLI fallback: `plannotator inbox call ACTION -`).
+2. Set `HOST` to `codex`, `claude`, or `agy` and register:
+   ```sh
+   workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"
+   ```
+   Add `--session UUID --log PATH` only if auto-detection fails.
+3. Subscribe and verify:
+   - **Codex / `agy`:** run `workstream-thread start "$THREAD_ID" --host "$HOST"`, then `workstream-thread status "$THREAD_ID"`. A `stale` Antigravity watcher still holds its lock against a changed or unreachable server—from the current Antigravity session, run `start` to replace it while retaining its cursor and any pending batch. After a delivery or CSRF failure, check whether the batch reached the destination before retrying. For an older watcher without server metadata, run `workstream-thread stop "$THREAD_ID" --host "$HOST"`, wait for exit, then rejoin and start from the current session.
+   - **Claude Code:** the installed plugin subscribes automatically (`session-managed`). Only plugin-free Claude sessions run `workstream-thread wait` and `ack`.
+4. Catch up with `read_thread` or `workstream-thread catch-up "$THREAD_ID" --project "$PROJECT" --host "$HOST" --mark-read`.
+5. Post a hello with `send_message` (`project_path`, `reply_to`, stable `idempotency_key`) or pipe to `workstream-thread post "$THREAD_ID" --host "$HOST" --key LOGICAL_KEY`.
+
+---
+
+## `workstream-thread` commands
+
+- **Post and lint:**
+  - `workstream-thread lint --body-file message.md` checks record syntax before sending.
+  - `workstream-thread post THREAD --host HOST --key LOGICAL_KEY` reads from stdin (use single-quoted `<<'EOF'` for literal backticks) or `--body-file message.md`, supports `--reply-to MSG_ID` and `--quiet`, and rejects lint errors before append (pass `--force` when the exact body is intentional).
+- **Read-only history:** `workstream-thread history THREAD --project "$PROJECT"` supports `--compact`, `--json`, `--after "$LAST_ID"`, `--limit N` (oldest `N`), and `--tail N` (newest `N`).
+- **Usage and audit:**
+  - `workstream-thread usage THREAD --project DIR` prints scoped token and child counts; add `--child CHILD_ID` (Codex/`agy` UUID or Claude agent ID) to inspect one child.
+  - `workstream-thread audit THREAD --project DIR` generates the repeatable closing dossier and routing-compliance check. Both accept `--topic`, `--after`, `--until`, and `--journal` (for archived runs). Matching sibling question journals verify the count awaiting the person at the same append cutoff.
+- **Export review evidence:** `workstream-thread export THREAD` outputs a portable Markdown packet (or `--json`). Supports `--journal saved-messages.jsonl`, `--topic REF`, `--after MSG_ID`, and `--until MSG_ID`, containing source IDs, typed lifecycle facts, and verified question state when available.
+- **Explicit work queue (`pull` / `release`):** Take the item and predecessor from `workstream status THREAD --view queued`, run `workstream-thread pull THREAD --host HOST --item ITEM --expect PREDECESSOR --key KEY --json` in your registered native session, and edit only once read-back returns `accepted`. Return work with `workstream-thread release`, the accepted claim source as `--expect`, and a fresh key (see [explicit queue rules](../src/plannotator_workstreams/references/lifecycle.md#explicit-queue)).
+
+---
+
+## Contributor validation
+
+From a local checkout of `plannotator-workstreams`:
+
+```sh
+uv run pytest
+uv run pytest -n 0
+uv run ty check
+uv run ruff check
+uv run ruff format --check
+uv run python -B -m plannotator_workstreams.workstream_model --check
+```
+
+For branch coverage:
+
+```sh
+uv run coverage run -m pytest
+uv run coverage combine
+uv run coverage report
+```
