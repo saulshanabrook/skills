@@ -953,6 +953,12 @@ def status_header(
     if secondary:
         lines.append(line(*secondary))
     now = stamp(observation["as_of"])
+    for pending in observation.get("pending_pieces", ()):
+        missing = ", ".join(pending["missing"])
+        timing = age(pending["age_seconds"])
+        if now is not None and (progress := stamp(pending["progress_at"])) is not None:
+            timing += f" open, last progress {age((now - progress).total_seconds())} ago"
+        lines.append(line((f"Blind pieces pending · {missing} · {timing} · {pending['topic']}", "yellow")))
     groups = {}
     for session in observation["sessions"]:
         groups.setdefault(session["host"], []).append(session)

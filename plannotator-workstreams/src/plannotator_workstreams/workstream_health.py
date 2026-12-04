@@ -21,6 +21,7 @@ from .handoffs import (
     registered_by_session,
 )
 from .native_idle import agy_idle, codex_idle, codex_terminal, codex_top_level, file_version, log_records, stamp
+from .pieces import PendingPieceRound, pending_piece_rounds
 from .session_live import is_session_live
 from .startup_health import startup_findings
 from .workstream_model import (
@@ -495,6 +496,7 @@ def workstream_activity(
     thread_id: str,
     *,
     for_stall: bool = False,
+    pending: Sequence[PendingPieceRound] = (),
 ) -> dict[str, Any]:
     """Find a current work source without treating general agent conversation as steering."""
     positions = {post["id"]: index for index, post in enumerate(messages)}
@@ -679,7 +681,20 @@ def workstream_activity(
         if not active and stop < 0:
             active = {row["source"]: row["reason"] for row in blockers}
         source = max(active, key=positions.__getitem__, default=messages[latest_real]["id"])
-        return {"state": "active", "source": source, "basis": active.get(source, "thread activity"), "blockers": []}
+        basis = active.get(source, "thread activity")
+        # Prefer a pending Driver within the same work, without replacing newer unrelated obligations.
+        for round_ in reversed(pending):
+            driver = round_["source"]
+            if positions[driver] > stop and (
+                not active
+                or positions[driver] >= positions[source]
+                or basis == round_["topic"]
+                or (basis == "person steering" and messages[positions[source]].get("reply_to") == driver)
+            ):
+                source, basis = driver, round_["topic"]
+                break
+        return {"state": "active", "source": source, "basis": basis, "blockers": []}
+
     active = {mid: reason for mid, reason in active.items() if reason == "person steering" or positions[mid] > done}
     if not active:
         active = {mid: reason for mid, reason in obligations.items() if positions[mid] > done}
@@ -879,7 +894,14 @@ def stall_evidence(thread: dict[str, Any], now: datetime) -> dict[str, Any]:
     handoffs = project_handoffs(thread["messages"], registered_sessions=owners)
     entries = team.decision_entries(thread)
     activity = workstream_activity(
-        thread["messages"], entries, handoffs, owners, (), thread["thread_id"], for_stall=True
+        thread["messages"],
+        entries,
+        handoffs,
+        owners,
+        (),
+        thread["thread_id"],
+        for_stall=True,
+        pending=pending_piece_rounds(thread["messages"], entries, owners, now),
     )
     if activity["state"] == "active":
         activity.update(idle_coverage(thread, activity, sessions, handoffs, now))
@@ -925,6 +947,9 @@ def health_snapshot(
         "follow_through": governance,
         "sessions": sessions,
         "coordination": findings,
+        "pending_pieces": []
+        if thread.get("resolved_at")
+        else pending_piece_rounds(thread["messages"], entries, owners, now),
         "activity": activity,
         "handoff_coverage": coverage,
     }

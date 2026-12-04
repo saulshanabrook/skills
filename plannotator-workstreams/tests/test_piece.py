@@ -1,10 +1,11 @@
-import io
 import json
 import os
+import pty
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -180,6 +181,108 @@ def test_raw_return_is_persisted_before_any_journal_decode(stream, monkeypatch):
     with pytest.raises(ValueError, match="different frozen return"):
         pieces.post_piece(args, member, CODEX, "Own")
     assert checked == [True, True]
+
+
+def test_piece_cli_rejects_missing_input_and_accepts_a_summary_file(stream):
+    stream.append(DRIVER, driver_body())
+    command = [
+        sys.executable,
+        "-m",
+        "plannotator_workstreams.team",
+        "piece",
+        THREAD,
+        "--host",
+        "codex",
+        "--topic",
+        TOPIC,
+        "--round",
+        DRIVER,
+        "--frozen",
+        str(stream.path / "codex.raw"),
+        "--json",
+    ]
+    env = os.environ | {team.HOSTS["codex"]: CODEX.session}
+    for unclosed in (b"", b" \n", b"A complete line without EOF.\n"):
+        with subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=stream.path
+        ) as unused_pipe:
+            # A tool shell may leave the write end open even after supplying partial input.
+            unused_pipe.stdin.write(unclosed)
+            unused_pipe.stdin.flush()
+            assert unused_pipe.wait(timeout=4) == 2
+            assert b"--body-file" in unused_pipe.stderr.read()
+    master, terminal = pty.openpty()
+    try:
+        tty = subprocess.run(command, stdin=terminal, capture_output=True, env=env, cwd=stream.path, timeout=3)
+        assert tty.returncode == 2 and b"--body-file" in tty.stderr
+    finally:
+        os.close(master)
+        os.close(terminal)
+    empty = subprocess.run(command, input=b"", capture_output=True, env=env, cwd=stream.path, timeout=3)
+    assert empty.returncode == 2 and b"--body-file" in empty.stderr
+    with subprocess.Popen(
+        [*command, "--session", CLAUDE.session],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        cwd=stream.path,
+    ) as wrong_owner:
+        assert wrong_owner.wait(timeout=3) == 1
+        assert b"native session" in wrong_owner.stderr.read()
+    assert not stream.calls.read_text()
+
+    summary = stream.path / "summary.md"
+    summary.write_bytes(b"Summary passed by file.\r\nSecond line.")
+    posted = subprocess.run(
+        [*command, "--body-file", str(summary)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        env=env,
+        cwd=stream.path,
+        timeout=5,
+    )
+    assert posted.returncode == 0, posted.stderr
+    assert json.loads(posted.stdout)["missing"] == ["claude"]
+    assert "Summary passed by file." in stream.journal.read_text()
+    retried = subprocess.run(
+        command, input=summary.read_bytes(), capture_output=True, env=env, cwd=stream.path, timeout=5
+    )
+    assert retried.returncode == 0, retried.stderr
+    assert json.loads(retried.stdout) == json.loads(posted.stdout)
+    assert len(stream.calls.read_text().splitlines()) == 1
+
+
+def test_pending_piece_round_discloses_only_missing_hosts_and_verified_timing(stream):
+    stream.append(DRIVER, driver_body(contributors=(CODEX, CLAUDE, AGY)))
+    result(stream.launch(CODEX))
+    result(stream.launch(AGY))
+    posts = [record for _, record in team.journal_messages(stream.journal, THREAD)]
+    posts[2]["created_at"] = "2026-12-04T16:09:22Z"
+    posts[3]["created_at"] = "2026-12-04T16:17:33Z"
+    posts[4]["created_at"] = "2026-12-04T16:19:27Z"
+    now = datetime(2026, 12, 4, 18, 19, 22, tzinfo=UTC)
+    owners = {owner.session: owner for owner in (CODEX, CLAUDE, AGY)}
+
+    def pending(messages):
+        return pieces.pending_piece_rounds(messages, team.decision_entries({"messages": messages}), owners, now)
+
+    assert pending(posts) == [
+        {
+            "source": DRIVER,
+            "topic": TOPIC,
+            "missing": ["claude"],
+            "age_seconds": 7800,
+            "progress_at": "2026-12-04T16:19:27+00:00",
+        }
+    ]
+    assert pending([*posts, posts[2] | {"id": "msg_redo", "created_at": "2026-12-04T18:00:00Z"}])[0]["missing"] == [
+        "agy",
+        "claude",
+        "codex",
+    ]
+    assert pending([*posts, posts[2] | {"id": "msg_close", "body": f"Resolves: {TOPIC}\nclosed: Done."}]) == []
+    assert pending([*posts[:4], posts[4] | {"author": posts[3]["author"]}]) == []
 
 
 def test_quiet_piece_then_exact_addressed_wake_and_idempotent_retries(stream):
@@ -572,9 +675,10 @@ def test_readback_errors_after_send_are_unknown_and_retryable(stream, monkeypatc
     args = SimpleNamespace(
         topic=TOPIC, round=DRIVER, frozen=stream.path / f"{owner.host}.raw", project=None, thread=THREAD, json=True
     )
+    args.body_file = stream.path / "summary.md"
+    args.body_file.write_text(summary)
     with monkeypatch.context() as patched:
         patched.setenv(team.HOSTS[owner.host], owner.session)
-        patched.setattr(sys, "stdin", io.StringIO(summary))
         if fault == "journal":
             patched.setattr(pieces, "first_messages", journal_failure)
         else:

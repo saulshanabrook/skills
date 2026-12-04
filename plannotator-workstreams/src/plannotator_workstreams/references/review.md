@@ -18,7 +18,7 @@ Give a fresh reviewer the pin, agreed need, and `Not included:` list. Peer-owned
 
 On planned pause, run `workstream pause` or `workstream-thread stop`, then post `To: all` with person framing/ID, frozen work/write sets, transferred duties, evidence, and what lifts holds. Mark outgoing unverified work; leave paused files untouched until transferred by that host or the person.
 
-On unexpected silence, check `workstream-thread status` and `workstream-thread peer-log --peer "$PEER"`, ping once, and continue unblocked work. If shared consent needs that host, ask the person whether to authorize a pause or wait. Put `Stopped: <why>` on a person question only when all work must wait. On return, honor [authority](../../../SKILL.md#authority) and blind fences.
+On unexpected silence, check `workstream status` for pending pieces, `workstream-thread status` for watchers, and `workstream-thread peer-log --peer "$PEER"`, ping once, and continue unblocked work. If shared consent needs that host, ask the person whether to authorize a pause or wait. Put `Stopped: <why>` on a person question only when all work must wait. On return, honor [authority](../../../SKILL.md#authority) and blind fences. After recovery, the facilitator runs `workstream feedback` once per unexpected watcher or blind-piece stall.
 
 ## Stream reviews
 

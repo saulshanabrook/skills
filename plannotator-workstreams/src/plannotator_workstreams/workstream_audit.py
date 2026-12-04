@@ -147,6 +147,7 @@ def observe(
         "idle": activity.get("idle"),
         "sessions": hosts,
         "findings": findings,
+        "pending_pieces": snapshot["pending_pieces"],
         "native_checked": inspect_native or bounded_native,
     }
     if inspect_native:

@@ -152,6 +152,33 @@ def running(tmp_path, monkeypatch, request):
         yield worker, root, member, journal, window, clock, send, guard
 
 
+def test_verified_pending_round_uses_existing_nudge_and_respects_explicit_stop(running):
+    worker, _, _, _, window, clock, send, _ = running
+    topic = f"{THREAD}/T1"
+    window["messages"][:] = [
+        event(THREAD, at="2026-11-30T12:03:00Z", body="T1: Choose — Consider alternatives → EXPLORE"),
+        event("msg_driver", body=f"To: agy\nTopic: {topic}\nPiece round: agy/{SID}\nSynthesis: agy/{SID}\n\nDriver."),
+    ]
+    steering = event("msg_steering", at="2026-11-30T12:06:00Z", author={"kind": "person"}, body="Please keep going.")
+    window["messages"].append(steering)
+    sample, _ = worker.tick(None)
+    assert sample.candidate.source == "msg_steering"
+    steering["reply_to"] = "msg_driver"
+    before = observe(window, now=NOW, inspect_native=True)
+    assert before["pending_pieces"][0]["missing"] == ["agy"]
+    first, _ = worker.tick(None)
+    assert first.candidate.source == "msg_driver"
+    clock.now.return_value = NOW + stalls.MIN_SAMPLE_GAP
+    second, _ = worker.tick(first)
+    send.assert_called_once()
+    assert send.call_args.args[0]["body"] == team.stall_body("agy", "msg_driver")
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    worker.tick(second)
+    send.assert_called_once()
+    window["messages"].append(event("msg_stop", at="2026-11-30T12:21:00Z", body="All finished."))
+    assert worker.tick(second) == (None, True)
+
+
 def test_only_open_supervisor_ticks_request_quota_refresh(running):
     worker, _, _, _, window, _, _, _ = running
     worker.tick(None)

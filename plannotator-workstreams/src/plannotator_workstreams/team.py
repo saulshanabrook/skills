@@ -1974,7 +1974,12 @@ def command_app() -> App:
         ("join", "THREAD", f"{SESSION_FLAGS} project log", "Register a native session."),
         ("subscriptions", "", SESSION_FLAGS, "List subscribed thread IDs as JSON."),
         ("post", "THREAD", f"{SESSION_FLAGS} key reply_to body_file quiet force", POST_BODY_HELP),
-        ("piece", "THREAD", f"{SESSION_FLAGS} project topic round frozen json", "Post a frozen piece."),
+        (
+            "piece",
+            "THREAD",
+            f"{SESSION_FLAGS} project topic round frozen body_file json",
+            "Post a frozen piece with a summary from stdin or --body-file.",
+        ),
         ("lint", "", "body_file", "Check a draft from stdin or a file."),
         ("pull", "THREAD", QUEUE_FLAGS, "Claim an offered queue item."),
         ("release", "THREAD", QUEUE_FLAGS, "Release a claimed queue item."),
@@ -2173,10 +2178,10 @@ def main() -> None:
     member = task / host / session
     if a.action == "piece":
         from .handoffs import Owner
-        from .pieces import piece_command
+        from .pieces import PIECE_USAGE, piece_command
 
         if not a.topic or not a.round or a.frozen is None:
-            usage_error("Use piece THREAD_ID --host HOST --topic MSG_ID/Tn --round MSG_ID --frozen FILE < summary.md")
+            usage_error(PIECE_USAGE)
         try:
             code = piece_command(a, member, Owner(host, session))
         except BrokenPipeError:

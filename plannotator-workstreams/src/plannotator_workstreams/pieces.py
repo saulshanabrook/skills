@@ -5,20 +5,35 @@ import hashlib
 import json
 import os
 import re
+import select
 import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
+from typing import TypedDict
 
 from . import team
 from .handoffs import Owner, native_owner
+from .native_idle import stamp
 from .routing_compliance import POLICIES
 from .workstream_model import COMPLETED_STAGES, TRACKED_CLASSES
 from .workstream_queue import journal_owner, registrations
 
 TOPIC = re.compile(rf"({team.THREAD_ID.pattern})/(T[1-9][0-9]*)")
 FROZEN = re.compile(r"Frozen return: `(/[^`\r\n]+)` \(SHA-256 ([0-9a-f]{64})\)")
+
+
+PIECE_USAGE = "Supply --topic MSG_ID/Tn, --round MSG_ID, --frozen FILE and a summary via --body-file FILE or stdin"
+
+
+class PendingPieceRound(TypedDict):
+    source: str
+    topic: str
+    missing: list[str]
+    age_seconds: float
+    progress_at: str
 
 
 class UnconfirmedAppend(RuntimeError):
@@ -85,17 +100,20 @@ def first_messages(journal: Path, thread: str) -> team.JournalRows:
     return first
 
 
-def require_active_topic(first: team.JournalRows, scope: str) -> None:
-    """Check whether a new contribution can proceed in the current topic lifecycle."""
-    lifecycle = team.decision_entries({"messages": [record | {"questions": None} for _, record in first.values()]})
-    if not any(
-        entry.topic
-        and entry.topic.key == scope
+def active_piece_topics(entries: team.DecisionEntries) -> set[str]:
+    return {
+        entry.topic.key
+        for entry in entries
+        if entry.topic
         and entry.topic.process in TRACKED_CLASSES
         and entry.stage not in COMPLETED_STAGES
         and (not entry.topic.revision or entry.topic.reopening)
-        for entry in lifecycle
-    ):
+    }
+
+
+def require_active_topic(first: team.JournalRows, scope: str) -> None:
+    lifecycle = team.decision_entries({"messages": [record | {"questions": None} for _, record in first.values()]})
+    if scope not in active_piece_topics(lifecycle):
         raise ValueError(f"Topic {scope} is not active tracked work")
 
 
@@ -147,6 +165,64 @@ def receipts(
     return pieces, wake
 
 
+def pending_piece_rounds(
+    messages: Sequence[team.InboxMessage],
+    entries: team.DecisionEntries,
+    registered: Mapping[str, Owner],
+    now: datetime,
+) -> list[PendingPieceRound]:
+    """Project only verified round and receipt metadata, never piece content."""
+    active = active_piece_topics(entries)
+    if not active:
+        return []
+    first: team.JournalRows = {}
+    for index, message in enumerate(messages):
+        first.setdefault(message["id"], (index, message))
+    latest = {}
+    for mid, (index, message) in first.items():
+        body = message.get("body") or ""
+        if "piece round:" not in body.casefold():
+            continue
+        headers, *_ = team.record_headers(body)
+        topics = headers.get("topic", ())
+        if len(topics) != 1 or topics[0] not in active:
+            continue
+        topic = topics[0]
+        capture = first.get(topic.partition("/")[0])
+        if capture is None or capture[0] >= index or topic not in team.capture_ordinals([capture[1]]):
+            continue
+        try:
+            contributors, synthesis = round_roster(message, topic, registered)
+        except ValueError:
+            continue
+        latest[topic] = (index, mid, message, contributors, synthesis)
+
+    pending = []
+    for topic, (index, mid, message, contributors, synthesis) in sorted(latest.items(), key=lambda row: row[1][0]):
+        started = stamp(message.get("created_at"))
+        if started is None or started > now:
+            continue
+        try:
+            submitted, _ = receipts(first, index, topic, mid, contributors, synthesis, registered)
+        except ValueError:
+            continue
+        missing = sorted(owner.host for owner in contributors if owner not in submitted)
+        if missing:
+            progress = max(
+                [started, *(at for post in submitted.values() if (at := stamp(post.get("created_at"))) and at <= now)]
+            )
+            pending.append(
+                PendingPieceRound(
+                    source=mid,
+                    topic=topic,
+                    missing=missing,
+                    age_seconds=(now - started).total_seconds(),
+                    progress_at=progress.isoformat(),
+                )
+            )
+    return pending
+
+
 def send(project: Path, thread: str, sender: Owner, key: str, body: str) -> str:
     """Submit a native reply and require a receipt addressed to the exact thread."""
     try:
@@ -175,12 +251,19 @@ def send(project: Path, thread: str, sender: Owner, key: str, body: str) -> str:
     raise UnconfirmedAppend("Inbox did not confirm the append. Retry with the same frozen return and summary.")
 
 
-def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: str) -> dict[str, str | list[str]]:
+def validate_piece_input(args: argparse.Namespace, owner: Owner) -> re.Match[str]:
     match = TOPIC.fullmatch(args.topic or "")
-    if match is None or not team.THREAD_ID.fullmatch(args.round or "") or args.frozen is None or not summary:
-        raise ValueError("Supply --topic MSG_ID/Tn, --round DRIVER_MSG_ID, --frozen FILE and a summary on stdin")
+    if match is None or not team.THREAD_ID.fullmatch(args.round or "") or args.frozen is None:
+        raise ValueError(PIECE_USAGE)
     if native_owner(owner.host, os.environ.get(team.HOSTS[owner.host])) != owner:
         raise ValueError("Use the native session for the selected host")
+    return match
+
+
+def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: str) -> dict[str, str | list[str]]:
+    match = validate_piece_input(args, owner)
+    if not summary:
+        raise ValueError(PIECE_USAGE)
 
     registration = json.loads((member / "registration.json").read_text())
     project = Path(registration["project"]).resolve(strict=True)
@@ -193,7 +276,7 @@ def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: st
     if registered.get(owner.session) != owner:
         raise ValueError("Register the exact native session in this thread before posting a piece")
 
-    raw = args.frozen.read_bytes()
+    raw = args.frozen.expanduser().read_bytes()
     if not raw.strip():
         raise ValueError("Frozen return is empty")
     folder = member / "pieces"
@@ -300,9 +383,32 @@ def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: st
         return result | {"status": "woken", "wake": wake["id"]}
 
 
+def read_summary_stdin() -> str:
+    """Drain normal redirected input, but refuse a terminal or a pipe that stops sending."""
+    if sys.stdin.isatty():
+        team.usage_error(PIECE_USAGE)
+    data = bytearray()
+    fd = sys.stdin.fileno()
+    while select.select([fd], [], [], 1)[0]:
+        chunk = os.read(fd, 64 * 1024)
+        if not chunk:
+            return data.decode(sys.stdin.encoding or "utf-8", errors=sys.stdin.errors or "strict").strip()
+        data.extend(chunk)
+    team.usage_error(PIECE_USAGE)
+
+
 def piece_command(args: argparse.Namespace, member: Path, owner: Owner) -> int:
+    validate_piece_input(args, owner)
+    if not args.frozen.expanduser().is_file():
+        team.usage_error("--frozen must name a readable file")
+    if args.body_file is not None:
+        summary = args.body_file.expanduser().read_text(encoding="utf-8", newline="").strip()
+    else:
+        summary = read_summary_stdin()
+    if not summary:
+        team.usage_error(PIECE_USAGE)
     try:
-        result = post_piece(args, member, owner, sys.stdin.read().strip())
+        result = post_piece(args, member, owner, summary)
     except UnconfirmedAppend as exc:
         result = {"status": "unknown", "reason": str(exc)}
     if args.json:
