@@ -865,8 +865,15 @@ class WorkspaceTest(unittest.TestCase):
         cli_args = ["msg_new", "--project", str(self.root), "--host", "agy", "--session", agy_session]
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.plan("start", thread="New plan", host=["agy"], task="Investigate the failure")
-            with patch.object(sys, "argv", ["workstream-thread", "join", *cli_args]):
+            worktree = self.root / "worktree"
+            worktree.mkdir()
+            with (
+                patch.object(sys, "argv", ["workstream-thread", "join", *cli_args]),
+                patch.object(Path, "cwd", return_value=worktree),
+            ):
                 workspace.team.main()
+            reg = workspace.team.roster_dir("msg_new") / "agy" / agy_session / "registration.json"
+            self.assertEqual(json.loads(reg.read_text())["cwd"], str(worktree))
             with patch.object(sys, "argv", ["workstream-thread", "catch-up", *cli_args]):
                 workspace.team.main()
         self.assertIn("Registered agy", output.getvalue())
@@ -907,11 +914,104 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn(f"{codex_id} is already active", messages.getvalue())
         self.assertEqual(len(self.plan("resume", dry_run=True)), 2)
 
-    def test_missing_native_directory_requires_explicit_override(self):
-        self.register("agy")
+    def test_resume_uses_the_first_existing_directory_after_explicit_override(self):
+        native = self.root / "native"
+        recorded = self.root / "recorded-worktree"
+        native.mkdir()
+        recorded.mkdir()
+        sid = self.register("agy", recorded)
+        member = workspace.team.roster_dir(self.thread) / "agy" / sid
+        workspace.launch_directory.side_effect = None
+        workspace.launch_directory.return_value = native
+
+        for expected in (native, recorded, self.root, self.root):
+            with self.subTest(expected=expected, native_exists=native.exists(), recorded_exists=recorded.exists()):
+                ((_, command),) = self.plan("resume")
+                self.assertEqual(shlex.split(command)[2], str(expected))
+                if native.exists():
+                    native.rmdir()
+                elif recorded.exists():
+                    recorded.rmdir()
+                else:
+                    reg_path = member / "registration.json"
+                    reg_path.write_text(
+                        json.dumps(json.loads(reg_path.read_text()) | {"project": str(self.root / "missing")})
+                    )
+        ((_, command),) = self.plan("resume", cwd=[f"agy={member}"])
+        self.assertEqual(shlex.split(command)[2], str(member))
         with self.assertRaisesRegex(ValueError, "Supply --cwd agy=DIR"):
-            self.plan("resume")
-        self.assertEqual(len(self.plan("resume", cwd=[f"agy={self.root}"])), 1)
+            self.plan("resume", cwd=[f"agy={native}"])
+
+    def test_all_thread_commands_accept_an_omitted_thread_on_the_cli(self):
+        sid = self.register("codex")
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        data_dir = self.root / "inbox/inbox.json"
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        record = {"thread_id": self.thread, "subject": self.title, "messages": []}
+        read = self.patch(workspace.team, "read_window_decisions", return_value=record)
+        monitor = self.patch(workspace, "monitor")
+        self.patch(workspace.feedback, "setting", return_value="github")
+        feedback = self.patch(workspace.feedback, "feedback")
+        self.patch(Path, "cwd", return_value=self.root)
+
+        for command, flags in (
+            ("status", ["--plain"]),
+            ("resume", ["--dry-run"]),
+            ("pause", ["--dry-run"]),
+            ("monitor", ["--samples", "1", "--project", str(alias)]),
+            ("feedback", []),
+            ("start", ["--dry-run"]),
+        ):
+            with (
+                self.subTest(command=command),
+                patch.object(sys, "argv", ["workstream", command, *flags]),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                workspace.main()
+                if command in ("pause", "resume"):
+                    self.assertIn(sid, output.getvalue())
+                if command == "pause":
+                    self.assertIn(self.thread, output.getvalue())
+                elif command == "start":
+                    self.assertIn(self.thread, output.getvalue())
+                    self.assertNotIn("(codex)", output.getvalue())
+        read.assert_called_once_with(data_dir, self.thread, self.root)
+        monitor.assert_called_once_with(data_dir, self.thread, self.root, interval=60, samples=1)
+        feedback.assert_called_once_with(self.thread, self.root, "", approval=None, target="github")
+
+    def test_project_inference_lists_ambiguity_and_does_not_create_a_thread(self):
+        self.journal.write_text("")
+        self.add_thread("msg_closed", "Closed", resolved_at="2026-01-09T00:00:00Z")
+        with self.assertRaisesRegex(ValueError, "Pass a thread name to start a new workstream"):
+            self.plan("start", thread=None)
+        with self.assertRaisesRegex(ValueError, "Run workstream list"):
+            workspace.resolve_thread(None, self.root)
+        self.add_thread(self.thread, self.title)
+        self.register("agy")
+        self.add_thread("msg_other", "Other", idempotency_key="workstream-start/fixture")
+        self.add_thread("msg_stray", "Unrelated Inbox thread")
+        with self.assertRaisesRegex(ValueError, r"Team's migration \(msg_first\).*Other \(msg_other\)"):
+            workspace.resolve_thread(None, self.root)
+
+    def test_omitted_thread_ignores_ordinary_inbox_threads(self):
+        with self.assertRaisesRegex(ValueError, "Pass a thread name to start a new workstream"):
+            self.plan("start", thread=None)
+        self.add_thread("msg_launch", "Unjoined launch", idempotency_key="workstream-start/fixture")
+        ((_, command),) = self.plan("start", thread=None, host=["agy"], dry_run=True)
+        self.assertIn("join Inbox thread msg_launch", command)
+
+    def test_omitted_thread_ignores_registration_from_another_inbox(self):
+        self.register("agy")
+        with (
+            patch.object(workspace.team, "journal_for", side_effect=workspace.team.ProjectJournalMissing),
+            patch.object(Path, "cwd", return_value=self.root),
+        ):
+            with self.assertRaisesRegex(ValueError, "Run workstream list"):
+                self.plan("resume", thread=None, project=None)
+            with self.assertRaisesRegex(ValueError, "Pass a thread name to start a new workstream"):
+                self.plan("start", thread=None)
 
     def test_pause_uses_the_session_selected_by_uuid(self):
         self.register("claude")

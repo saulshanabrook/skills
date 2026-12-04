@@ -2196,6 +2196,10 @@ def main() -> None:
         if code:
             raise SystemExit(code)
     elif a.action == "join":
+        cwd = Path.cwd()
+        shell_pwd = Path(os.environ.get("PWD") or cwd)
+        if shell_pwd.is_absolute() and shell_pwd.resolve() == cwd:
+            cwd = shell_pwd
         project = a.project.resolve(strict=True)
         log = transcript(host, session, a.log)
         journal = journal_for(project)
@@ -2215,6 +2219,7 @@ def main() -> None:
                 registration,
                 dict(
                     project=str(project),
+                    cwd=str(cwd),
                     thread=a.thread,
                     host=host,
                     session=session,

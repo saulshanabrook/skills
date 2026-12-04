@@ -139,7 +139,7 @@ if TYPE_CHECKING:
 
     @overload
     def resolve_thread(
-        thread: str,
+        thread: str | None,
         project_path: Path,
         *,
         registered: bool = False,
@@ -149,7 +149,7 @@ if TYPE_CHECKING:
 
     @overload
     def resolve_thread(
-        thread: str,
+        thread: str | None,
         project_path: Path,
         *,
         registered: bool = False,
@@ -159,13 +159,41 @@ if TYPE_CHECKING:
 
 
 def resolve_thread(
-    thread: str,
+    thread: str | None,
     project_path: Path,
     *,
     registered: bool = False,
     use_primary_worktree: bool = False,
     allow_create: bool = False,
 ) -> tuple[str | None, str, Path]:
+    if thread is None:
+        project = project_path.expanduser().resolve(strict=True)
+        candidates = {}
+        try:
+            journal = team.journal_for(project).resolve()
+            rows = team.project_history(journal)
+        except team.ProjectJournalMissing, FileNotFoundError:
+            pass
+        else:
+            for _, record in rows.values():
+                tid = record["id"]
+                if tid != record["thread_id"] or not team.THREAD_ID.fullmatch(tid) or record.get("resolved_at"):
+                    continue
+                key = record.get("idempotency_key")
+                launched = isinstance(key, str) and key.startswith("workstream-start/")
+                if launched or any(
+                    Path(json.loads(file.read_text())["journal"]).resolve() == journal
+                    for file in team.roster_dir(tid).glob("*/*/registration.json")
+                ):
+                    candidates[tid] = " ".join((record.get("thread_name") or record.get("subject") or tid).split())
+        if not candidates:
+            hint = "Pass a thread name to start a new workstream." if allow_create else "Run workstream list."
+            raise ValueError(f"No workstream found in {project}. {hint}")
+        if len(candidates) > 1:
+            choices = ", ".join(f"{title} ({tid})" for tid, title in sorted(candidates.items()))
+            raise ValueError(f"Multiple workstreams in {project}. Pass a thread name or ID: {choices}")
+        tid, title = next(iter(candidates.items()))
+        return tid, title, project
     exact_id = team.THREAD_ID.fullmatch(thread) is not None
     if registered:
         matches = [
@@ -267,8 +295,8 @@ def selected_members(
     args: argparse.Namespace, project_path: Path
 ) -> tuple[str | None, str, dict[str, tuple[str | None, LaunchRegistration | None]], Path]:
     sessions = {host: str(UUID(value)) for host, value in host_options(args.session).items()}
-    name = args.thread.strip() if args.action == "start" else args.thread
-    if not name:
+    name = args.thread.strip() if args.thread is not None and args.action == "start" else args.thread
+    if name == "":
         raise ValueError("Supply a non-empty Inbox thread name or ID")
     thread, title, project_path = resolve_thread(
         name,
@@ -402,6 +430,14 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
         cwd = directories.get(host)
         if cwd:
             directory = Path(cwd).expanduser().absolute()
+        elif args.action == "resume" and native_session:
+            saved_directories = (
+                launch_directory(native_session),
+                native_session.get("cwd"),
+                native_session.get("project"),
+                project_path.resolve(),
+            )
+            directory = next((Path(path) for path in saved_directories if path and Path(path).is_dir()), None)
         else:
             directory = launch_directory(native_session) if native_session else local_directory
         if directory is None or not directory.is_dir():
@@ -1752,12 +1788,15 @@ config = App(name="config", help="Read or change workstream settings.", version_
 app.command(config)
 
 
-def validate_thread(_: type[str], thread: str) -> None:
-    if not thread:
+def validate_thread(_: type[str], thread: str | None) -> None:
+    if thread == "":
         raise ValueError("Supply a non-empty Inbox thread name or ID")
 
 
-type ThreadArgument = Annotated[str, Parameter(help="Inbox thread ID or name", validator=validate_thread)]
+type ThreadArgument = Annotated[
+    str | None,
+    Parameter(help="Inbox thread ID or name. Omit if the project has one workstream.", validator=validate_thread),
+]
 type ProjectOption = Annotated[Path | None, Parameter(help="Inbox project directory")]
 type HostOptions = Annotated[tuple[Literal["codex", "claude", "agy"], ...], Parameter(help="Repeat to select hosts")]
 type JsonOption = Annotated[bool, Parameter(name="--json", help="Print structured JSON")]
@@ -1881,8 +1920,8 @@ def config_claude_status_line(
     setup_claude_status(write=write, expect=expect)
 
 
-def resolve_status_target(thread: str, project: Path | None) -> tuple[str, Path | None]:
-    if not team.THREAD_ID.fullmatch(thread):
+def resolve_status_target(thread: str | None, project: Path | None) -> tuple[str, Path | None]:
+    if thread is None or not team.THREAD_ID.fullmatch(thread):
         thread, _, project = resolve_thread(
             thread, project.expanduser() if project else Path.cwd(), registered=project is None
         )
@@ -1891,7 +1930,7 @@ def resolve_status_target(thread: str, project: Path | None) -> tuple[str, Path 
 
 @app.command(name="feedback")
 def feedback_command(
-    thread: ThreadArgument,
+    thread: ThreadArgument = None,
     /,
     *,
     project: ProjectOption = None,
@@ -1915,7 +1954,7 @@ def feedback_command(
 
 @app.command(name="monitor")
 def monitor_command(
-    thread: ThreadArgument,
+    thread: ThreadArgument = None,
     /,
     *,
     project: ProjectOption = None,
@@ -1939,9 +1978,9 @@ def monitor_command(
         )
 
 
-@app.command(name="status", usage="workstream status [OPTIONS] THREAD [ITEM]")
+@app.command(name="status", usage="workstream status [OPTIONS] [THREAD] [ITEM]")
 def status_command(
-    thread: ThreadArgument,
+    thread: ThreadArgument = None,
     item: Annotated[str | None, Parameter(help="Decision row or message ID")] = None,
     /,
     *,
@@ -2012,9 +2051,9 @@ def status_command(
         print(render_decision_overview(record, projection, entries, columns, observation))
 
 
-@app.command(name="pause")
+@app.command(name="pause", usage="workstream pause [OPTIONS] [THREAD]")
 def pause_command(
-    thread: ThreadArgument, /, *, options: Annotated[PaneOptions, Parameter(name="*")] = PaneOptions()
+    thread: ThreadArgument = None, /, *, options: Annotated[PaneOptions, Parameter(name="*")] = PaneOptions()
 ) -> None:
     """Pause workstream notifications for registered sessions."""
     resolved_thread, _, members, project = selected_members(
@@ -2045,7 +2084,7 @@ def pause_command(
 
 def launch_from_cli(
     action: Literal["start", "resume"],
-    thread: str,
+    thread: str | None,
     options: LaunchOptions,
     *,
     task: str | None = None,
@@ -2062,7 +2101,7 @@ def launch_from_cli(
 
 @app.command(name="start")
 def start_command(
-    thread: ThreadArgument,
+    thread: ThreadArgument = None,
     /,
     *,
     options: LaunchFlags = LaunchOptions(),
@@ -2074,7 +2113,7 @@ def start_command(
 
 
 @app.command(name="resume")
-def resume_command(thread: ThreadArgument, /, *, options: LaunchFlags = LaunchOptions()) -> None:
+def resume_command(thread: ThreadArgument = None, /, *, options: LaunchFlags = LaunchOptions()) -> None:
     """Reopen registered sessions."""
     launch_from_cli("resume", thread, options)
 
