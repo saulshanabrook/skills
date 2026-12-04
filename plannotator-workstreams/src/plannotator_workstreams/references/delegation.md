@@ -42,4 +42,4 @@ Reject material findings only with checkable evidence. For unresolved intra-host
 
 ## Gated orchestration authorization
 
-Single children use normal host delegation. Before gated multi-agent orchestration (Swarm, Workflow), run `workstream config get orchestration`. Only the person sets `allow`. On `ask`, route one `:::question` through `agy` and continue unblocked work. Even `allow` respects native approval and capacity limits.
+Single children use normal host delegation. Before gated multi-agent orchestration (Swarm, Workflow), run `workstream config get orchestration`. This setting applies across projects in the current Workstreams state directory. The command takes no `--project` and reads `plannotator-workstreams/orchestration.json` under `$XDG_STATE_HOME`, which defaults to `$HOME/.local/state` when unset. Only the person sets `allow`. On `ask`, route one `:::question` through `agy` and continue unblocked work. Even `allow` respects native approval and capacity limits.

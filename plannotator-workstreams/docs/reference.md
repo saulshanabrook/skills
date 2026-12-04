@@ -44,6 +44,10 @@ workstream resume 'My task thread' --project "$PROJECT"
 
 The launcher labels panes `Thread (host)`, uses lightweight coordinator defaults (see the [model and effort guide](../src/plannotator_workstreams/references/model-routing.md)), silences per-pane CLI notifications, and focuses `agy` (or the first launched host) when started.
 
+### Global Workstreams settings
+
+`workstream config get orchestration` and `workstream config get feedback` read settings shared across projects in the current Workstreams state directory. The corresponding `config set` commands write `orchestration.json` or `feedback.json` in the Workstreams state directory, `plannotator-workstreams/` under `$XDG_STATE_HOME`. The base directory defaults to `$HOME/.local/state` when `XDG_STATE_HOME` is unset. These settings commands take no `--project`.
+
 ### Workstreams Hub (`workstream`)
 
 Running bare `workstream` opens the interactive Workstreams Hub when stdin and stdout are interactive (otherwise it prints the stream list).
@@ -201,7 +205,7 @@ Only a top-level host joins. Start a new session for a different audience becaus
 3. Subscribe and verify:
    - **Codex / `agy`:** run `workstream-thread start "$THREAD_ID" --host "$HOST"`, then `workstream-thread status "$THREAD_ID"`. A `stale` Antigravity watcher still holds its lock against a changed or unreachable server—from the current Antigravity session, run `start` to replace it while retaining its cursor and any pending batch. After a delivery or CSRF failure, check whether the batch reached the destination before retrying. For an older watcher without server metadata, run `workstream-thread stop "$THREAD_ID" --host "$HOST"`, wait for exit, then rejoin and start from the current session.
    - **Claude Code:** the installed plugin subscribes automatically (`session-managed`). Only plugin-free Claude sessions run `workstream-thread wait` and `ack`.
-4. Catch up with `read_thread` or `workstream-thread catch-up "$THREAD_ID" --project "$PROJECT" --host "$HOST" --mark-read`.
+4. Catch up with `read_thread` or `workstream-thread catch-up "$THREAD_ID" --project "$PROJECT" --host "$HOST" --mark-read`. See [catch-up bookmarks](#catch-up-bookmarks) for the state path.
 5. Post a hello with `send_message` (`project_path`, `reply_to`, stable `idempotency_key`) or pipe to `workstream-thread post "$THREAD_ID" --host "$HOST" --key LOGICAL_KEY`.
 
 ---
@@ -218,6 +222,12 @@ Only a top-level host joins. Start a new session for a different audience becaus
   - `workstream-thread audit THREAD --project DIR` generates the repeatable closing dossier and routing-compliance check. Both accept `--topic`, `--after`, `--until`, and `--journal` (for archived runs). Matching sibling question journals verify the count awaiting the person at the same append cutoff.
 - **Export review evidence:** `workstream-thread export THREAD` outputs a portable Markdown packet (or `--json`). Supports `--journal saved-messages.jsonl`, `--topic REF`, `--after MSG_ID`, and `--until MSG_ID`, containing source IDs, typed lifecycle facts, and verified question state when available.
 - **Explicit work queue (`pull` / `release`):** Take the item and predecessor from `workstream status THREAD --view queued`, run `workstream-thread pull THREAD --host HOST --item ITEM --expect PREDECESSOR --key KEY --json` in your registered native session, and edit only once read-back returns `accepted`. Return work with `workstream-thread release`, the accepted claim source as `--expect`, and a fresh key (see [explicit queue rules](../src/plannotator_workstreams/references/lifecycle.md#explicit-queue)).
+
+---
+
+## Catch-up bookmarks
+
+`workstream-thread catch-up` ensures the `bookmarks/` subdirectory exists in the [Workstreams state directory](#global-workstreams-settings). When it prints messages, `--mark-read` advances the saved cursor in a hashed `<sha256>.json` file for the project, thread, host, and native session. If your sandbox blocks that path, request access to the bookmark directory or read with `workstream-thread history` or `read_thread` without saving the Workstreams bookmark.
 
 ---
 
