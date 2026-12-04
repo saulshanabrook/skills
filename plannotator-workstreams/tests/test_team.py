@@ -30,12 +30,12 @@ class PostLintTest(unittest.TestCase):
 
         for body in (
             "To: Codex, Claude Code, ANTIGRAVITY\n**agy:**\nFYI",
-            "**agy:** Topic: msg_topic/T1\nHandoff: review accept Report\nAsks: claude (Confirm)",
-            "**agy:** Topic: msg_topic/T1\nT1: Fix wakes — Preserve receipts → FIX\nAsks: codex (Check)",
+            "To: claude\n**agy:** Topic: msg_topic/T1\nHandoff: review accept Report\nAsks: claude (Confirm)",
+            "To: codex\n**agy:** Topic: msg_topic/T1\nT1: Fix wakes — Preserve receipts → FIX\nAsks: codex (Check)",
             "Implements: msg_decision\nPartial: Reader is ready.",
             "Implements: msg_decision\nPartial: Reader is ready (reach: branch).",
             "Implements: msg_decision\nShipped: Reader and tests.\n- **Ref:** commit c0ffee1\nReach: MAIN",
-            "Implements: msg_decision\nRef: c0ffee1\nReach: local\nShipped: Complete\nAsks: agy (Check)",
+            "To: agy\nImplements: msg_decision\nRef: c0ffee1\nReach: local\nShipped: Complete\nAsks: agy (Check)",
             "Topic: msg_topic/T1\n"
             "Delegation: child=example leaf=Deep model=gpt-6.2-sol effort=high; reason=Check concurrent commits.",
             "**Delegation:** leaf=Bounded child=example tier=flash; reason=Check the examples.",
@@ -62,6 +62,28 @@ class PostLintTest(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 self.assertEqual(team.post_lint(body), [])
+
+    def test_asks_require_the_requested_hosts_on_the_first_line(self):
+        asks = "Asks: person (Decide), agy (Coordinate), Claude (Review), external team (Check)"
+        for address, missing in (
+            ("", ["agy", "claude"]),
+            ("To: Claude Code, person\r\n", ["agy"]),
+            ("To: Antigravity, CLAUDE CODE\n", []),
+            ("To: all\n", []),
+        ):
+            with self.subTest(address=address):
+                self.assertEqual(
+                    team.post_lint(address + asks, host="codex"),
+                    [f"Add {host} to the first-line To header to notify the host named in Asks." for host in missing],
+                )
+        self.assertEqual(team.post_lint("Asks: codex (Follow up on my own work)", host="codex"), [])
+        self.assertEqual(team.post_lint("Asks: person (Decide), external team (Check)"), [])
+        self.assertEqual(team.post_lint(asks, delegation_only=True), [])
+        long_ask = "Asks: claude (" + "x" * team.POST_LINT_LINE_LIMIT + ")"
+        self.assertEqual(
+            team.post_lint(long_ask),
+            ["Add claude to the first-line To header to notify the host named in Asks."],
+        )
 
     def test_diagnostics_for_explicit_record_mistakes(self):
         for body, warning in (
@@ -1405,6 +1427,18 @@ class SharedThreadTest(unittest.TestCase):
                 "idempotency_key": f"team/{session}/lint",
             },
         )
+
+    def test_post_does_not_send_unaddressed_asks(self):
+        with (
+            patch.object(sys, "stdin", io.StringIO("To: person\nAsks: claude (Review)")),
+            patch.object(subprocess, "run") as send,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "unaddressed")
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("Add claude to the first-line To header", err.getvalue())
+        send.assert_not_called()
 
     def test_oversized_lint_inputs_preserve_send_and_receipt(self):
         receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}) + "\n"

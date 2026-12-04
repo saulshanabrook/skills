@@ -376,7 +376,7 @@ POST_CHECKPOINT = re.compile(
 PARTIAL_SUMMARY = re.compile(rf"{model.PARTIAL}:[ \t]+\S", re.IGNORECASE)
 DROPPED_LINT = re.compile(r"dropped:[ \t]+(.+)", re.IGNORECASE)
 INLINE_DELIVERY_LINT = re.compile(r" \((ref|reach):\s*([^()]+)\)\s*$", re.IGNORECASE)
-ASK_LINT = re.compile(r"(claude(?: code)?|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
+ASK_LINT = re.compile(r"(?:^|(?<=[),]))[ \t]*([^(),\s][^(),]*)\(([^()]+)\)")
 HISTORICAL_OUTCOME_PREFIX = tuple(f"{marker.lower()}:" for marker in HISTORICAL_OUTCOME_MARKERS)
 RETIRED_RECORD = re.compile(
     rf"({'|'.join((*HISTORICAL_LINK_MARKERS, *HISTORICAL_OUTCOME_MARKERS, 'reopened', 'Withdrawn'))}):[ \t]+\S",
@@ -665,12 +665,10 @@ def post_lint(body: str, *, delegation_only: bool = False, host: str | None = No
         return []
     diagnostics = []
     first = body.partition("\n")[0].removesuffix("\r")
-    if not delegation_only and ADDRESS_CANDIDATE.match(first):
-        address = ADDRESS_LINE.fullmatch(first)
-        if not address or any(
-            recipient.strip().casefold() not in POST_LINT_RECIPIENTS for recipient in address[1].split(",")
-        ):
-            diagnostics.append("To must name comma-separated Workstreams hosts, person, or all on the first line.")
+    address = ADDRESS_LINE.fullmatch(first)
+    addressed = {recipient.strip().casefold() for recipient in address[1].split(",")} if address else set()
+    if not delegation_only and ADDRESS_CANDIDATE.match(first) and (not address or addressed - POST_LINT_RECIPIENTS):
+        diagnostics.append("To must name comma-separated Workstreams hosts, person, or all on the first line.")
 
     attributed = body.partition("\n")[2] if ADDRESS_LINE.match(body) else body
     if host is None and (label := HOST_LABEL.match(attributed.lstrip("\r\n"))):
@@ -789,13 +787,21 @@ def post_lint(body: str, *, delegation_only: bool = False, host: str | None = No
         if not (shipped_marker or partial_marker or (metadata and metadata[1].lower() in ("ref", "reach"))):
             delivery_block = False
         if candidate.startswith("Asks: "):
-            misplaced_ask |= not opening or candidate != line
+            placed = opening and candidate == line
+            misplaced_ask |= not placed
             saw_ask = True
             value = candidate.removeprefix("Asks: ")
-            if bounded and not ASK_LINT.sub("", value).strip(" ,\t"):
-                for alias in dict.fromkeys(match[1].casefold() for match in ASK_LINT.finditer(value)):
-                    if canonical := ("claude" if alias == "claude code" else LEGACY_NATIVE_HOSTS.get(alias)):
-                        diagnostics.append(f"Use {canonical} instead of {alias} in Asks.")
+            if not ASK_LINT.sub("", value).strip(" ,\t"):
+                for recipient in dict.fromkeys(match[1].strip().casefold() for match in ASK_LINT.finditer(value)):
+                    for canonical, aliases in ADDRESS_ALIASES.items():
+                        if recipient in aliases:
+                            if canonical != recipient:
+                                diagnostics.append(f"Use {canonical} instead of {recipient} in Asks.")
+                            if placed and canonical != host and "all" not in addressed and not aliases & addressed:
+                                diagnostics.append(
+                                    f"Add {canonical} to the first-line To header to notify the host named in Asks."
+                                )
+                            break
         elif (
             capture
             or handoff
