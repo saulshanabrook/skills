@@ -65,7 +65,7 @@ This creates a shared Inbox thread, opens labeled iTerm2 split panes for your in
 
 You do not need to manage which agent does what. Reply to or tag **Antigravity** in the Inbox thread with new requests, follow-ups, or course corrections—Antigravity acts as your facilitator, triages the work, wakes Codex or Claude Code only when needed, and comes back to you with concise summaries and `:::question` decision cards.
 
-*(Optional shortcut: you can reply to or tag **Codex**, **Claude**, or **all** directly whenever you want a targeted answer or independent takes; an unaddressed message wakes every registered host.)*
+If your stream has no Antigravity session, reply to a participating agent. For direct routing, see [Optional direct host tagging](docs/reference.md#optional-direct-host-tagging-in-plannotator-inbox).
 
 Watch progress across three surfaces—each has one job:
 

@@ -33,14 +33,14 @@ workstream resume 'My task thread' --project "$PROJECT"
 | Flag | Applies to | Behavior |
 | --- | --- | --- |
 | `--host HOST` | `start`, `pause`, `resume` | Repeat to select specific hosts (`codex`, `claude`, `agy`). |
-| `--session HOST=UUID` | `start`, `resume` | Reattach or launch a specific native session UUID. |
+| `--session HOST=UUID` | `start`, `pause`, `resume` | Select a specific native session. |
 | `--cwd HOST=DIR` | `start`, `resume` | Set a host's working directory explicitly. |
 | `--layout tabs` | `start`, `resume` | Open separate iTerm2 tabs instead of split panes. |
 | `--agy-model MODEL` | `start`, `resume` | Override Antigravity's model (`default` uses your account default; otherwise `gemini-4-neon-high`). |
 | `--task TEXT` | `start` | Send an initial Inbox task to `agy` (or the first launched host). Omit `--task` to type in Inbox or a pane. |
-| `--dry-run` | `start`, `resume` | Preview exact launch commands without creating the thread or opening panes. |
+| `--dry-run` | `start`, `pause`, `resume` | Preview commands before running them. |
 | `--no-codex-memory` | `start` | Pass `--disable memories` only to Codex for isolated runs. |
-| `--project DIR` | All commands | Target a specific project directory instead of the current working directory. |
+| `--project DIR` | `list`, `status`, `start`, `pause`, `resume`, `monitor`, `feedback` | Target a specific Inbox project directory. |
 
 The launcher labels panes `Thread (host)`, uses lightweight coordinator defaults (see the [model and effort guide](../src/plannotator_workstreams/references/model-routing.md)), silences per-pane CLI notifications, and focuses `agy` (or the first launched host) when started.
 
@@ -116,6 +116,7 @@ Each text row starts with its exact ID. In the interactive index, lane-only reco
 
 Run `workstream status THREAD --json` for the complete topic board, lane counts and rows under `projection`, and fuller observations under `observation`:
 
+- Active blind-piece rounds show pending hosts, round age, and time since the last verified progress. JSON carries the timing and host names under `observation.pending_pieces`.
 - A `null` count marks incomplete evidence (such as missing native cards or unverified queue history).
 - A `null` `projection.journal_cursor` means numbering used the current window because journal history was unavailable.
 - Status lanes use a shared 25 ms native-read budget. The screen shows observed working/idle state, presence, delivery pause, and Inbox quiet time, omitting turn state when evidence is missing or the budget expires.
@@ -130,7 +131,7 @@ Run `workstream status THREAD --json` for the complete topic board, lane counts 
 
 - Samples every 30 seconds and can send one nudge per source after two samples, at least 30 seconds apart, both following 60 seconds without progress (normally ~90–120 seconds total).
 - Every expected session must be verifiably idle with delivery caught up and no pending child.
-- An exact handoff routes to its owner; unassigned work (or an eligible all-idle pending blind piece round) routes to the uniquely registered, live, and enabled `agy` session (or the verified Driver's owner). Only Codex and `agy` have a supported watcher for nudges; Claude-owned work stays quiet.
+- An exact handoff routes to its owner when that host has a supported watcher. Without an assigned handoff, unassigned work and eligible pending blind-piece rounds route to the uniquely registered, live, and enabled Antigravity session. Only Codex and Antigravity have supported nudge watchers.
 - A whole-thread `All finished.` or an open `Stopped:` card holds supervision while it is the last real message from the registered `agy` coordinator (or any registered host if no `agy` is registered). A later person or agent message lifts it; the supervisor's own nudge leaves it in effect. Ordinary questions, `Holds up:` cards, and unanswered steering can coexist with a nudge. A scoped shipment can still receive one nudge if the thread ends without a whole-thread closeout or explicit stop.
 - Attempts stay at least 15 minutes apart. A source keeps its first attempted recipient, and an unconfirmed send retries with the same key while it still qualifies.
 - `workstream pause` disables supervision even when pausing one host; resolving the Inbox thread ends its supervisor. Check the thread's `stall.log` in Workstreams state for sampling or delivery errors.
@@ -210,6 +211,7 @@ Only a top-level host joins. Start a new session for a different audience becaus
 - **Post and lint:**
   - `workstream-thread lint --body-file message.md` checks record syntax before sending.
   - `workstream-thread post THREAD --host HOST --key LOGICAL_KEY` reads from stdin (use single-quoted `<<'EOF'` for literal backticks) or `--body-file message.md`, supports `--reply-to MSG_ID` and `--quiet`, and rejects lint errors before append (pass `--force` when the exact body is intentional).
+- **Post a blind piece:** `workstream-thread piece THREAD --host HOST --topic MSG_ID/Tn --round DRIVER_MSG_ID --frozen RETURN_FILE --body-file SUMMARY_FILE` posts the summary and freezes the raw return. It also accepts a complete summary on stdin. See [the blind round workflow](../src/plannotator_workstreams/references/intake.md#one-time-boxed-round).
 - **Read-only history:** `workstream-thread history THREAD --project "$PROJECT"` supports `--compact`, `--json`, `--after "$LAST_ID"`, `--limit N` (oldest `N`), and `--tail N` (newest `N`).
 - **Usage and audit:**
   - `workstream-thread usage THREAD --project DIR` prints scoped token and child counts; add `--child CHILD_ID` (Codex/`agy` UUID or Claude agent ID) to inspect one child.
