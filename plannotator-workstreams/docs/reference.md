@@ -30,23 +30,13 @@ workstream resume 'My task thread' --project "$PROJECT"
 - `workstream pause` stops wakes and disables stall supervision (even when pausing one host) while preserving read cursors. A participating host records the [pause handoff](../src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) and closes its pane separately.
 - `workstream resume` reopens paused sessions using the native session's launch directory when available, then the saved join directory or project; pass `--cwd HOST=DIR` to override.
 
-| Flag | Applies to | Behavior |
-| --- | --- | --- |
-| `--host HOST` | `start`, `pause`, `resume` | Repeat to select specific hosts (`codex`, `claude`, `agy`). |
-| `--session HOST=UUID` | `start`, `pause`, `resume` | Select a specific native session. |
-| `--cwd HOST=DIR` | `start`, `resume` | Set a host's working directory explicitly. |
-| `--layout tabs` | `start`, `resume` | Open separate iTerm2 tabs instead of split panes. |
-| `--agy-model MODEL` | `start`, `resume` | Override Antigravity's model (`default` uses your account default; otherwise `gemini-4-neon-high`). |
-| `--task TEXT` | `start` | Send an initial Inbox task to `agy` (or the first launched host). Omit `--task` to type in Inbox or a pane. |
-| `--dry-run` | `start`, `pause`, `resume` | Preview commands before running them. |
-| `--no-codex-memory` | `start` | Pass `--disable memories` only to Codex for isolated runs. |
-| `--project DIR` | `list`, `status`, `start`, `pause`, `resume`, `monitor`, `feedback` | Target a specific Inbox project directory. |
+Run `workstream start --help`, `workstream pause --help`, or `workstream resume --help` for the complete option lists (`--host`, `--session`, `--cwd`, `--layout`, `--agy-model`, `--task`, `--dry-run`, `--no-codex-memory`, and `--project`).
 
 The launcher labels panes `Thread (host)`, uses lightweight coordinator defaults (see the [model and effort guide](../src/plannotator_workstreams/references/model-routing.md)), silences per-pane CLI notifications, and focuses `agy` (or the first launched host) when started.
 
 ### Global Workstreams settings
 
-`workstream config get orchestration` and `workstream config get feedback` read settings shared across projects in the current Workstreams state directory. The corresponding `config set` commands write `orchestration.json` or `feedback.json` in the Workstreams state directory, `plannotator-workstreams/` under `$XDG_STATE_HOME`. The base directory defaults to `$HOME/.local/state` when `XDG_STATE_HOME` is unset. These settings commands take no `--project`.
+`workstream config get` and `workstream config set` read and write shared settings (`orchestration.json`, `feedback.json`) across projects in `${XDG_STATE_HOME:-$HOME/.local/state}/plannotator-workstreams/` (no `--project`; see `workstream config get --help`).
 
 ### Workstreams Hub (`workstream`)
 
@@ -194,19 +184,13 @@ workstream config claude-status-line --write --expect REVISION
 
 ## Manual join and watcher recovery
 
-Only a top-level host joins. Start a new session for a different audience because registration shares persisted transcripts. From another host, invite a peer with: *"Use plannotator-workstreams to join Inbox thread THREAD in PROJECT. Register your session, subscribe and post a hello."*
+Only a top-level host joins; start a fresh session for a different audience because registration shares persisted transcripts. From another host, invite a peer with: *"Use plannotator-workstreams to join Inbox thread THREAD in PROJECT. Register your session, subscribe and post a hello."*
 
-1. Resolve the thread's `msg_…` ID with `read_thread` (`asked_by: "anyone"`) or `workstream-thread threads --project "$PROJECT"`. To create a missing thread, call `send_message` with `thread`, `project_path`, and a stable `idempotency_key` (use the workspace symlink if the canonical project path is rejected; CLI fallback: `plannotator inbox call ACTION -`).
-2. Set `HOST` to `codex`, `claude`, or `agy` and register:
-   ```sh
-   workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"
-   ```
-   Add `--session UUID --log PATH` only if auto-detection fails.
-3. Subscribe and verify:
-   - **Codex / `agy`:** run `workstream-thread start "$THREAD_ID" --host "$HOST"`, then `workstream-thread status "$THREAD_ID"`. A `stale` Antigravity watcher still holds its lock against a changed or unreachable server—from the current Antigravity session, run `start` to replace it while retaining its cursor and any pending batch. After a delivery or CSRF failure, check whether the batch reached the destination before retrying. For an older watcher without server metadata, run `workstream-thread stop "$THREAD_ID" --host "$HOST"`, wait for exit, then rejoin and start from the current session.
-   - **Claude Code:** the installed plugin subscribes automatically (`session-managed`). Only plugin-free Claude sessions run `workstream-thread wait` and `ack`.
-4. Catch up with `read_thread` or `workstream-thread catch-up "$THREAD_ID" --project "$PROJECT" --host "$HOST" --mark-read`. See [catch-up bookmarks](#catch-up-bookmarks) for the state path.
-5. Post a hello with `send_message` (`project_path`, `reply_to`, stable `idempotency_key`) or pipe to `workstream-thread post "$THREAD_ID" --host "$HOST" --key LOGICAL_KEY`.
+Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` → `join` → `start` → `status` → `catch-up` → hello sequence (see [catch-up bookmarks](#catch-up-bookmarks) for bookmark state). Additional manual and recovery cases:
+
+- **Creating a missing thread:** Call `send_message` with `thread`, `project_path`, and a stable `idempotency_key` (use the workspace symlink if the canonical project path is rejected; CLI fallback: `plannotator inbox call ACTION -`).
+- **Auto-detection fallback:** Add `--session UUID --log PATH` to `workstream-thread join` only if auto-detection fails.
+- **Stale Antigravity watcher:** A `stale` Antigravity watcher still holds its lock against a changed or unreachable server—from the current Antigravity session, run `workstream-thread start "$THREAD_ID" --host agy` to replace it while retaining its cursor and any pending batch. After a delivery or CSRF failure, check whether the batch reached the destination before retrying. For an older watcher without server metadata, run `workstream-thread stop "$THREAD_ID" --host agy`, wait for exit, then rejoin and start from the current session.
 
 ---
 
@@ -214,20 +198,20 @@ Only a top-level host joins. Start a new session for a different audience becaus
 
 - **Post and lint:**
   - `workstream-thread lint --body-file message.md` checks record syntax before sending.
-  - `workstream-thread post THREAD --host HOST --key LOGICAL_KEY` reads from stdin (use single-quoted `<<'EOF'` for literal backticks) or `--body-file message.md`, supports `--reply-to MSG_ID` and `--quiet`, and rejects lint errors before append (pass `--force` when the exact body is intentional).
+  - `workstream-thread post THREAD --host HOST --key LOGICAL_KEY` reads from stdin or `--body-file message.md`, supports `--reply-to MSG_ID` and `--quiet`, and rejects lint errors before append (pass `--force` when the exact body is intentional; see `workstream-thread post --help`).
 - **Post a blind piece:** `workstream-thread piece THREAD --host HOST --topic MSG_ID/Tn --round DRIVER_MSG_ID --frozen RETURN_FILE --body-file SUMMARY_FILE` posts the summary and freezes the raw return. It also accepts a complete summary on stdin. See [the blind round workflow](../src/plannotator_workstreams/references/intake.md#one-time-boxed-round).
 - **Read-only history:** `workstream-thread history THREAD --project "$PROJECT"` supports `--compact`, `--json`, `--after "$LAST_ID"`, `--limit N` (oldest `N`), and `--tail N` (newest `N`).
 - **Usage and audit:**
   - `workstream-thread usage THREAD --project DIR` prints scoped token and child counts; add `--child CHILD_ID` (Codex/`agy` UUID or Claude agent ID) to inspect one child.
   - `workstream-thread audit THREAD --project DIR` generates the repeatable closing dossier and routing-compliance check. Both accept `--topic`, `--after`, `--until`, and `--journal` (for archived runs). Matching sibling question journals verify the count awaiting the person at the same append cutoff.
 - **Export review evidence:** `workstream-thread export THREAD` outputs a portable Markdown packet (or `--json`). Supports `--journal saved-messages.jsonl`, `--topic REF`, `--after MSG_ID`, and `--until MSG_ID`, containing source IDs, typed lifecycle facts, and verified question state when available.
-- **Explicit work queue (`pull` / `release`):** Take the item and predecessor from `workstream status THREAD --view queued`, run `workstream-thread pull THREAD --host HOST --item ITEM --expect PREDECESSOR --key KEY --json` in your registered native session, and edit only once read-back returns `accepted`. Return work with `workstream-thread release`, the accepted claim source as `--expect`, and a fresh key (see [explicit queue rules](../src/plannotator_workstreams/references/lifecycle.md#explicit-queue)).
+- **Explicit work queue (`pull` / `release`):** Claim and return queued items via `workstream-thread pull` and `workstream-thread release` (see [explicit queue rules](../src/plannotator_workstreams/references/lifecycle.md#explicit-queue) and `--help`).
 
 ---
 
 ## Catch-up bookmarks
 
-`workstream-thread catch-up` ensures the `bookmarks/` subdirectory exists in the [Workstreams state directory](#global-workstreams-settings). When it prints messages, `--mark-read` advances the saved cursor in a hashed `<sha256>.json` file for the project, thread, host, and native session. If your sandbox blocks that path, request access to the bookmark directory or read with `workstream-thread history` or `read_thread` without saving the Workstreams bookmark.
+Plain `workstream-thread catch-up` is read-only. Passing `--mark-read` creates `bookmarks/` in the [Workstreams state directory](#global-workstreams-settings) and advances the saved cursor in a hashed `<sha256>.json` file for the project, thread, host, and native session (see `workstream-thread catch-up --help`). If a sandbox blocks that path, request access or omit `--mark-read` (or use `workstream-thread history` / `read_thread`).
 
 ---
 

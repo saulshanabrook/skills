@@ -4,9 +4,9 @@
 
 ## Candidate review
 
-Pin the candidate by commit or by base + SHA-256 of the complete patch (including added files). Mechanical formatting, non-behavioral lint autofixes, and doc typos via direct `FIX` need only tool run + diff read + Tier 0 checks. All other changes require independent review before release via [Codex-first review routing](model-routing.md#candidate-review-routing).
+Pin the candidate by commit or by base + SHA-256 of the complete patch (including added files). Outside trivial direct fixes ([route the request](../../../SKILL.md#route-the-request)), all changes require independent review before release via [Codex-first review routing](model-routing.md#candidate-review-routing).
 
-Give a fresh reviewer the pin, agreed need, and `Not included:` list. Peer-owned reviews accept a [tracked handoff](thread.md#accepted-handoffs), record `Delegation:` with exact `child=<native-ID>`, verify, and deliver under that handoff. Same-host reviews use a fresh child from a clean brief (`same-family review` in `Shipped:` when Codex-only). Cite exact clearance in `Review: code — msg_…` (or record `Delegation skipped:` with equivalent evidence/limit and carry qualifiers into `Shipped:`).
+Give a fresh reviewer the pin, agreed need, and `Not included:` list. Peer-owned reviews accept a [tracked handoff](thread.md#accepted-handoffs), record `Delegation:` with exact `child=<native-ID>`, verify, and deliver under that handoff. Cite exact clearance in `Review: code — msg_…` (or record `Delegation skipped:` with equivalent evidence/limit and carry qualifiers into `Shipped:`).
 
 - **Independent first judgments:** Unfiltered candidate/criteria in fresh context; freeze first report before reading builder or peer findings. Reviews may run tests/probes on a pinned scratch copy (return scratch path for cleanup; never touch builder's tree). Keep blind holdouts fenced until slice close.
 - **Check the claim:** Cite message ID, `file:line`, or command; mark unverified claims; name checks run and skipped. Clearing behavior/compatibility requires executable checks on that exact candidate; changed public defaults require baseline-vs-candidate caller comparison. Reading-only reviews carry their qualifier verbatim into `Shipped:`.

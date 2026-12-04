@@ -34,7 +34,7 @@ Freeze raw, unedited child returns before summarizing or replying. For substanti
 
 ## Check a builder return
 
-Verify against agreed acceptance checks. Request one specific correction for missing artifacts/checks before integrating. On an unresolved verified acceptance failure, escalate one tier ([model-routing.md](model-routing.md#route-a-task)) with failing input, observed result, and expected result.
+Verify against agreed acceptance checks. Request one specific correction for missing artifacts/checks before integrating; on an unresolved verified failure, follow [escalation](model-routing.md#route-a-task).
 
 ## Disagreement
 
@@ -42,4 +42,4 @@ Reject material findings only with checkable evidence. For unresolved intra-host
 
 ## Gated orchestration authorization
 
-Single children use normal host delegation. Before gated multi-agent orchestration (Swarm, Workflow), run `workstream config get orchestration`. This setting applies across projects in the current Workstreams state directory. The command takes no `--project` and reads `plannotator-workstreams/orchestration.json` under `$XDG_STATE_HOME`, which defaults to `$HOME/.local/state` when unset. Only the person sets `allow`. On `ask`, route one `:::question` through `agy` and continue unblocked work. Even `allow` respects native approval and capacity limits.
+Single children use normal host delegation. Before gated multi-agent orchestration (Swarm, Workflow), run `workstream config get orchestration` (global setting, no `--project`; see `--help`). Only the person sets `allow`. On `ask`, route one `:::question` through `agy` and continue unblocked work. Even `allow` respects native approval and capacity limits.

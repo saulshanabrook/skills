@@ -6,7 +6,7 @@ Honor a person's requested model, effort, review, or spend limit; report if unav
 
 ## Route a task
 
-Use direct `FIX` without a child for mechanical formatting, non-behavioral lint, or doc typos ([route the request](../../../SKILL.md#route-the-request)). Otherwise pick the lowest defensible leaf:
+Skip child dispatch for trivial direct fixes ([route the request](../../../SKILL.md#route-the-request)); otherwise pick the lowest defensible leaf:
 
 | Leaf | When to use |
 | --- | --- |
