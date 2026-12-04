@@ -11,7 +11,7 @@ Give a fresh reviewer the pin, agreed need, and `Not included:` list. Peer-owned
 - **Independent first judgments:** Unfiltered candidate/criteria in fresh context; freeze first report before reading builder or peer findings. Reviews may run tests/probes on a pinned scratch copy (return scratch path for cleanup; never touch builder's tree). Keep blind holdouts fenced until slice close.
 - **Check the claim:** Cite message ID, `file:line`, or command; mark unverified claims; name checks run and skipped. Clearing behavior/compatibility requires executable checks on that exact candidate; changed public defaults require baseline-vs-candidate caller comparison. Reading-only reviews carry their qualifier verbatim into `Shipped:`.
 - **Hardening tradeoff:** Harden only against silent, unrecoverable, data-loss, or privacy/consent failures (silent stalls, unintended pushes, skipped approvals). Accept loud fail-fast errors instead of adding defensive machinery.
-- **Maintainability:** Check diff against `Not included:`, nearby fit, docstrings, and same-release docs; verify PR-ready rationale on non-trivial changes.
+- **Maintainability:** Enforce [change discipline](../../../SKILL.md#change-discipline); check diff against `Not included:`, nearby fit, docstrings, and same-release docs; verify PR-ready rationale on non-trivial changes.
 - **Findings:** Label `blocks publish` or `polish`. Re-check consequential fixes via a fresh reviewer on the new pin. If evidence invalidates a premise, open a new `EXPLORE` capture (`Supersedes:` on replacement).
 
 ## Pauses and missing hosts

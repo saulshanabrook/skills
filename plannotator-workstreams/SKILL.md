@@ -43,10 +43,13 @@ Agree on disjoint write sets before parallel edits.
 - **Shared policy:** Requires **explicit consent from every active, non-paused host** on the adopted proposal (silence, offline watchers, and review verdicts are not consent). Only a host itself or the person authorizes a pause.
 - **Person's decision:** Verify from the native person reply; never record an agent post as person consent.
 
+## Change discipline
+
+One owner per fact across code and docs at the highest governing level: (1) remove by design; (2) enforce in types, `--help`, errors, or tests; (3) share or generate from code; (4) one doc, others link; (5) inline copy only for a distinct contract. Challenge copies or bloat even when prescribed. Bounded owning-repo sweep when tightening a general, grep-able rule.
+
 ## Route the request
 
-Route clear bugs, prescribed edits, and factual questions to their owner. Acknowledge in Inbox if work exceeds a minute. For other requests typed in a Codex or Claude pane, relay verbatim `To: agy` with a capture first. Place unindented `Tn:` captures after leading headers and before prose.
-Include `— Need` in every capture.
+Route clear bugs, prescribed edits, and factual questions to their owner. Acknowledge in Inbox if work exceeds a minute. For other requests typed in a Codex or Claude pane, relay verbatim `To: agy` with a capture first. Place unindented `Tn: Title — Need → CLASS` captures after leading headers and before prose.
 
 | Request type | Action |
 | --- | --- |
@@ -59,15 +62,14 @@ Include `— Need` in every capture.
 ### Lean `FIX` path (self-contained — skip extra guides unless triggered)
 
 1. **Before editing:** Builder reads `git blame` and linked PR review on affected lines. If one in-domain user-facing choice remains and the owner can recommend one, send a draft `:::question` `To: agy` (stay `FIX`, no pieces/consent, hold edits until native answer).
-2. **Build & Codex-first review:** Builder commits on a new branch (use a worktree only with concurrent writers) and runs project checks. Commission one fresh Codex reviewer on the pinned commit/patch; emit one canonical `Delegation: leaf=<Mechanical|Bounded|Deep|Frontier> model=<id> effort=<level> child=<exact-native-ID>; reason=<why>` once the native child ID is known (if dispatch only returns a path or nickname, report it in prose first and post the canonical `Delegation:` line once the native ID is available; for `agy`, use `tier=<setting>`). Pass explicit `model` and `effort` on every Claude Code `Agent` call (Deep `opus` high, Frontier `fable` high). Add a second family only for scope expansion, public-default/policy changes, or Frontier/redesign risk.
-3. **Close local `FIX`:** Put `Implements: msg_<capture>/Tn` in the leading headers of `Partial:` and `Shipped:` reports. Deliver with `Ref:`, `Reach: local`, `Shipped:` (include `same-family review` when Codex-only), `Review: code — msg_…`, `Review skipped: process — FIX delivered as a local, unpushed commit`, and `workstream feedback` (or `Relay skipped: <reason>` if no reusable findings or `feedback` is `off`). Put `all finished` on its own line in the facilitator closeout.
+2. **Build & Codex-first review:** Builder commits on a new branch (worktree only with parallel writers) and runs checks. Commission one fresh Codex reviewer on the pinned commit/patch; emit one canonical `Delegation:` line once the native child ID is known ([delegation.md](src/plannotator_workstreams/references/delegation.md#dispatch-and-return)). Pass explicit `model` and `effort` on every Claude Code `Agent` call. Add a second family only for scope expansion, public-default/policy changes, or Frontier/redesign risk.
+3. **Close local `FIX`:** Deliver with leading `Implements: msg_<capture>/Tn`, `Ref:`, `Reach: local`, `Shipped:` (include `same-family review` when Codex-only), `Review: code — msg_…`, `Review skipped: process — FIX delivered as a local, unpushed commit`, and `workstream feedback` (or `Relay skipped: <reason>`). Facilitator closes with standalone `all finished`.
 
 ## Coordinate & open references only when needed
 
 Catch up on wake and before posting. Leave FYIs quiet; wake peers only with first-line `To: <host|all>`. Reply to `Asks:` with `--reply-to` or leading `Applies: msg_<ask>`. Keep Inbox as the single record. Lead person-only posts with prose when headers are unnecessary. Use native question cards.
-Post Markdown containing backticks via `<<'EOF'` or `--body-file` to prevent shell expansion.
 
-**Open a reference file ONLY when taking that branch (routine `FIX` is self-contained above—skip all 6 guides unless a trigger below applies):**
+**Open a reference ONLY when triggered:**
 - `EXPLORE` round, blind pieces, or `Aim:` change → [references/intake.md](src/plannotator_workstreams/references/intake.md#idea-intake)
 - Unclear child settings, escalation, disagreement relay, or orchestration opt-in → [references/delegation.md](src/plannotator_workstreams/references/delegation.md) and [references/model-routing.md](src/plannotator_workstreams/references/model-routing.md#candidate-review-routing)
 - Multi-host review, pause handoff, or non-`FIX` substantive closeout / `workstream feedback` → [references/review.md](src/plannotator_workstreams/references/review.md#stream-reviews)
