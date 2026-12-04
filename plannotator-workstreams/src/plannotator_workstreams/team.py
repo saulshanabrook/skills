@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPException
 from itertools import chain
 from pathlib import Path
+from textwrap import indent
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, NotRequired, TypedDict, cast
 from uuid import UUID
 
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
     from .handoffs import Owner
 
 HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
+INBOX_HOSTS = {"codex": "codex", "claude": "claude-code", "agy": "antigravity"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
 STALL_KEY_PREFIX = "workstream-stall/"
 FEEDBACK_RELAY_KEY_PREFIX = "workstream-feedback-relay/"
@@ -504,7 +506,7 @@ class DecisionEntries(list[DecisionEntry]):
 def message_content(body: str, *, host_label: re.Pattern[str] = HOST_LABEL) -> str:
     if ADDRESS_LINE.match(body):
         body = body.partition("\n")[2]
-    # The CLI's post action inserts this label before the actual message.
+    # Old ordinary posts and exact piece receipts carry an explicit sender label.
     return host_label.sub("", body.lstrip("\r\n"), count=1).lstrip("\r\n")
 
 
@@ -2246,14 +2248,16 @@ def main() -> None:
         label = f"**{host}:**"
         own_label = re.compile(rf"^[\r\n]*{re.escape(label)}(?:[ \t]+|\r?\n|$)", re.IGNORECASE)
         body = own_label.sub("", source, count=1).lstrip("\r\n")
-        prefix = f"{label} "
+        address = ""
         if ADDRESS_LINE.match(body):
-            header, newline, body = body.partition("\n")
-            prefix = f"{header}\n{label}{newline}"
-            body = own_label.sub("", body, count=1)
+            address, _, body = body.partition("\n")
+            address = address.removesuffix("\r")
+            body = own_label.sub("", body, count=1).lstrip("\r\n")
         if not a.key or (not body.strip() and not ADDRESS_LINE.fullmatch(source)):
             raise ValueError("Provide a message on stdin or --body-file and a stable --key")
-        body = prefix + stamp_delegation_pins(body)
+        # A forwarded attribution is quoted text, not the registered sender's records.
+        content = indent(body, "> ") if HOST_LABEL.match(body) else stamp_delegation_pins(body)
+        body = "\n\n".join(part for part in (address, content) if part)
         if not a.force and (diagnostics := post_lint(body, host=host)):
             cli_error(
                 "\n".join(
@@ -2268,7 +2272,7 @@ def main() -> None:
             "idempotency_key": f"team/{session}/{a.key}",
         }
         sent = subprocess.run(
-            ["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
+            ["plannotator", "inbox", "call", "--session", f"{INBOX_HOSTS[host]}:{session}", "send_message", "-"],
             input=json.dumps(payload),
             text=True,
             check=True,

@@ -131,7 +131,7 @@ def post(thread: str, project: Path, body: str, key: str, *, sessionless: bool =
             raise ValueError("Run workstream feedback from the coordinator's native agent session.")
         session = os.environ[team.HOSTS[host]]
         result = subprocess.run(
-            ["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
+            ["plannotator", "inbox", "call", "--session", f"{team.INBOX_HOSTS[host]}:{session}", "send_message", "-"],
             input=json.dumps(payload),
             capture_output=True,
             check=True,

@@ -151,7 +151,15 @@ def send(project: Path, thread: str, sender: Owner, key: str, body: str) -> str:
     """Submit a native reply and require a receipt addressed to the exact thread."""
     try:
         sent = subprocess.run(
-            ["plannotator", "inbox", "call", "--session", sender.session, "send_message", "-"],
+            [
+                "plannotator",
+                "inbox",
+                "call",
+                "--session",
+                f"{team.INBOX_HOSTS[sender.host]}:{sender.session}",
+                "send_message",
+                "-",
+            ],
             input=json.dumps({"project_path": str(project), "reply_to": thread, "body": body, "idempotency_key": key}),
             text=True,
             check=True,

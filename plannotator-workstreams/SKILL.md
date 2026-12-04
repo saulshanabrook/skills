@@ -64,7 +64,7 @@ Include `— Need` in every capture.
 
 ## Coordinate & open references only when needed
 
-Catch up on wake and before posting. Leave FYIs quiet; wake peers only with first-line `To: <host|all>`. Reply to `Asks:` with `--reply-to` or leading `Applies: msg_<ask>`. Keep Inbox as the single record.
+Catch up on wake and before posting. Leave FYIs quiet; wake peers only with first-line `To: <host|all>`. Reply to `Asks:` with `--reply-to` or leading `Applies: msg_<ask>`. Keep Inbox as the single record. Lead person-only posts with prose when headers are unnecessary. Use native question cards.
 Post Markdown containing backticks via `<<'EOF'` or `--body-file` to prevent shell expansion.
 
 **Open a reference file ONLY when taking that branch (routine `FIX` is self-contained above—skip all 6 guides unless a trigger below applies):**

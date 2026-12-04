@@ -281,7 +281,15 @@ def transition_command(args: argparse.Namespace, member: Path, owner: Owner) -> 
     outcome = Outcome(args.item, None, "unknown", reason="Retry with the same --key after checking thread history")
     try:
         sent = subprocess.run(
-            ["plannotator", "inbox", "call", "--session", owner.session, "send_message", "-"],
+            [
+                "plannotator",
+                "inbox",
+                "call",
+                "--session",
+                f"{team.INBOX_HOSTS[owner.host]}:{owner.session}",
+                "send_message",
+                "-",
+            ],
             input=json.dumps(payload),
             text=True,
             check=True,

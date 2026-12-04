@@ -134,9 +134,9 @@ class StartupHealthTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             team.main()
-        self.assertIn(sid, send.call_args.args[0])
+        self.assertIn(f"claude-code:{sid}", send.call_args.args[0])
         posted = json.loads(send.call_args.kwargs["input"])["body"]
-        self.assertEqual(posted, f"To: all\n**claude:**\n{HELLO}")
+        self.assertEqual(posted, f"To: all\n\n{HELLO}")
         for body in (posted, f"To: all\n**Claude:** {HELLO}"):
             with self.subTest(body=body):
                 self.thread["messages"].clear()

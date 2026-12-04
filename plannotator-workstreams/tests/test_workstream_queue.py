@@ -240,7 +240,8 @@ import os
 import sys
 
 payload = json.load(sys.stdin)
-session = sys.argv[sys.argv.index('--session') + 1]
+host, session = sys.argv[sys.argv.index('--session') + 1].split(':', 1)
+assert host in ('codex', 'claude-code', 'antigravity')
 with open(os.environ['WORKSTREAM_QUEUE_TEST_JOURNAL'], 'a+') as journal:
     fcntl.flock(journal, fcntl.LOCK_EX)
     journal.seek(0)
@@ -252,7 +253,7 @@ with open(os.environ['WORKSTREAM_QUEUE_TEST_JOURNAL'], 'a+') as journal:
         source = f'msg_seq{seq}'
         record = {'id': source, 'thread_id': payload['reply_to'],
                   'created_at': '2026-12-01T00:00:00Z', 'body': payload['body'],
-                  'author': {'kind': 'agent', 'host': None, 'session': session}, 'idempotency_key': key}
+                  'author': {'kind': 'agent', 'host': host, 'session': session}, 'idempotency_key': key}
         if os.environ.get('WORKSTREAM_QUEUE_TEST_SEND') != 'silent':
             journal.write(json.dumps({'seq': seq, 'kind': 'message', 'record': record}) + '\\n')
             journal.flush()

@@ -1232,17 +1232,23 @@ class SharedThreadTest(unittest.TestCase):
             {"message_id": "msg_reply", "thread_id": self.thread, "cursor": 123, "new_thread": False}, indent=2
         )
         for body, expected in [
-            ("To: Claude Code\n\nPlease review.", "To: Claude Code\n**agy:**\n\nPlease review."),
+            ("To: Claude Code\n\nPlease review.", "To: Claude Code\n\nPlease review."),
             (
                 "To: codex\n\n**agy:**\nTopic: msg_topic/T1\nReview.",
-                "To: codex\n**agy:**\nTopic: msg_topic/T1\nReview.",
+                "To: codex\n\nTopic: msg_topic/T1\nReview.",
             ),
-            ("**agy:**\n\nTo: all\nTopic: msg_topic/T1\nReview.", "To: all\n**agy:**\nTopic: msg_topic/T1\nReview."),
-            ("**claude:**\nTo: all\nReview.", "**agy:** **claude:**\nTo: all\nReview."),
-            ("To: codex", "To: codex\n**agy:**"),
-            ("**AGY:** Hello: registered and subscribed", "**agy:** Hello: registered and subscribed"),
-            ("To: all\n**claude:** quoted attribution", "To: all\n**agy:**\n**claude:** quoted attribution"),
-            ("Topic: msg_topic/T1\n**agy:** inner label", "**agy:** Topic: msg_topic/T1\n**agy:** inner label"),
+            ("**agy:**\n\nTo: all\nTopic: msg_topic/T1\nReview.", "To: all\n\nTopic: msg_topic/T1\nReview."),
+            (
+                "**claude:** T1: Quoted task — Quote a peer → FIX",
+                "> **claude:** T1: Quoted task — Quote a peer → FIX",
+            ),
+            ("To: codex", "To: codex"),
+            ("**AGY:** Hello: registered and subscribed", "Hello: registered and subscribed"),
+            (
+                "To: all\n**claude:** Quoted attribution.\nAsks: codex (Check)",
+                "To: all\n\n> **claude:** Quoted attribution.\n> Asks: codex (Check)",
+            ),
+            ("Topic: msg_topic/T1\n**agy:** inner label", "Topic: msg_topic/T1\n**agy:** inner label"),
         ]:
             with (
                 self.subTest(body=body),
@@ -1254,6 +1260,13 @@ class SharedThreadTest(unittest.TestCase):
                 self.assertEqual(output, receipt)
                 self.assertEqual(err.getvalue(), "")
                 send.assert_called_once()
+                self.assertIn(f"antigravity:{session}", send.call_args.args[0])
+                if "**claude:**" in body:
+                    stored = json.loads(send.call_args.kwargs["input"])["body"]
+                    self.assertEqual(
+                        team.capture_ordinals([{"id": "msg_quote", "body": stored, "author": {"kind": "agent"}}]), {}
+                    )
+                    self.assertEqual(team.body_asks(stored), [])
                 self.assertEqual(
                     json.loads(send.call_args.kwargs["input"]),
                     {
@@ -1282,14 +1295,14 @@ class SharedThreadTest(unittest.TestCase):
         for source, stored in (
             (
                 f"{dispatch}\r\n{unchanged}",
-                f"**claude:** {fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\r\n{unchanged}",
+                f"{fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\r\n{unchanged}",
             ),
             (
                 f"To: codex\n{dispatch}\n{unchanged}",
-                f"To: codex\n**claude:**\n{fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\n{unchanged}",
+                f"To: codex\n\n{fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\n{unchanged}",
             ),
-            (f"**agy:**\n{dispatch}", f"**claude:** **agy:**\n{dispatch}"),
-            (historical, f"**claude:** {historical}"),
+            (f"**agy:**\n{dispatch}", f"> **agy:**\n> {dispatch}"),
+            (historical, historical),
         ):
             with (
                 self.subTest(source=source),
@@ -1318,9 +1331,9 @@ class SharedThreadTest(unittest.TestCase):
             stdin.read.assert_not_called()
         self.assertEqual(err.getvalue(), "")
         send.assert_called_once()
-        self.assertIn(session, send.call_args.args[0])
+        self.assertIn(f"antigravity:{session}", send.call_args.args[0])
         payload = json.loads(send.call_args.kwargs["input"])
-        self.assertEqual(payload["body"], "To: person\n**agy:**\nImplements: msg_first/T1\nPartial: Report")
+        self.assertEqual(payload["body"], "To: person\n\nImplements: msg_first/T1\nPartial: Report")
         self.assertEqual(payload["reply_to"], "msg_prior")
         self.assertEqual(payload["idempotency_key"], f"team/{session}/draft")
         agent_post = {"id": "msg_reply", "author": {"kind": "agent", "session": session}, "body": payload["body"]}
@@ -1387,7 +1400,7 @@ class SharedThreadTest(unittest.TestCase):
             {
                 "project_path": str(Path.cwd().resolve()),
                 "reply_to": self.thread,
-                "body": "To: person\n**agy:**\nTopic: msg_first/T1\nShipped: private-result",
+                "body": "To: person\n\nTopic: msg_first/T1\nShipped: private-result",
                 "idempotency_key": f"team/{session}/lint",
             },
         )
@@ -1418,7 +1431,7 @@ class SharedThreadTest(unittest.TestCase):
                     {
                         "project_path": str(Path.cwd().resolve()),
                         "reply_to": self.thread,
-                        "body": "**agy:** " + body.strip(),
+                        "body": body.strip(),
                         "idempotency_key": f"team/{session}/oversized",
                     },
                 )

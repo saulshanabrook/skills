@@ -29,7 +29,8 @@ mode = os.environ.get('TEST_MODE', '')
 if mode == 'early-exit':
     sys.exit(29)
 payload = json.load(sys.stdin)
-session = sys.argv[sys.argv.index('--session') + 1]
+host, session = sys.argv[sys.argv.index('--session') + 1].split(':', 1)
+assert host in ('codex', 'claude-code', 'antigravity')
 key = payload['idempotency_key']
 kind = 'wake' if key.endswith('/wake') else 'piece'
 with open(os.environ['TEST_JOURNAL'], 'a+') as journal:
@@ -45,7 +46,7 @@ with open(os.environ['TEST_JOURNAL'], 'a+') as journal:
         seq = events[-1]['seq'] + 1
         source = f'msg_seq{seq}'
         record = {'id': source, 'thread_id': payload['reply_to'], 'body': payload['body'],
-                  'author': {'kind': 'agent', 'session': session}, 'idempotency_key': key}
+                  'author': {'kind': 'agent', 'host': host, 'session': session}, 'idempotency_key': key}
         if mode != f'silent-{kind}':
             journal.write(json.dumps({'seq': seq, 'kind': 'message', 'record': record}) + '\\n')
         if mode == f'partial-{kind}':
