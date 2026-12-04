@@ -577,6 +577,12 @@ def test_last_real_message_and_coordinator_control_the_stop(stop_kind):
         idempotency_key=f"{team.FEEDBACK_RELAY_KEY_PREFIX}msg_source/{THREAD}/{'a' * 64}",
     )
     assert activity([stop, relay], both)["state"] == "settled"
+    new_relay = relay | {
+        "body": "### Workstreams feedback — Source stream\n\n    Workstreams 1.3.0 on Darwin arm64.",
+        "author": {"kind": "agent", "name": "An agent"},
+    }
+    assert activity([stop, new_relay], both)["state"] == "settled"
+    assert activity([stop, new_relay | {"idempotency_key": "ordinary"}], both)["source"] == "msg_feedback"
     assert activity([stop, relay | {"body": "Please take a look."}], both)["source"] == "msg_feedback"
     assert activity([stop, ack], both)["source"] == "msg_ack"
     assert activity([stop, person], both)["source"] == "msg_reply"

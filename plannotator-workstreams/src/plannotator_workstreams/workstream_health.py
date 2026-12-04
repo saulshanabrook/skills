@@ -518,10 +518,14 @@ def workstream_activity(
             and re.fullmatch(
                 rf"{team.FEEDBACK_RELAY_KEY_PREFIX}{team.THREAD_ID.pattern}/{re.escape(thread_id)}/[0-9a-f]{{64}}", key
             )
-            and (post.get("body") or "").startswith("Workstreams feedback\n\n    Workstreams ")
         ):
-            # Cross-thread closeout feedback is a quiet automated relay, not work for the destination.
-            continue
+            heading, _, note = (post.get("body") or "").partition("\n\n")
+            if note.startswith("    Workstreams ") and (
+                heading in ("Workstreams feedback", team.FEEDBACK_RELAY_HEADING)
+                or heading.startswith(team.FEEDBACK_RELAY_HEADING + " — ")
+            ):
+                # Cross-thread feedback is a quiet relay, not work for the destination.
+                continue
         if post["author"]["kind"] in ("person", "agent"):
             latest_real = index
         if post["author"]["kind"] == "person":

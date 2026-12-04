@@ -248,7 +248,7 @@ def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: st
         if not intent.exists():
             team.save(intent, body)
         if new_piece:
-            team.warn_post_lint(body, "piece")
+            team.warn_piece_lint(body)
             receipt = send(project, args.thread, owner, f"workstream-piece/{args.round}/{owner.session}", body)
             first, pieces, wake = read_back("the piece receipt")
             own = pieces.get(owner)

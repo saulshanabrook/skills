@@ -18,6 +18,8 @@ from .question_archive import CARD_KEY
 REPO = "saulshanabrook/skills"
 TITLE = "Workstreams feedback"
 APPROVE = "Send as shown"
+PRIVATE_NOTE_PARTS = ("/users/", "/home/", "~/", "ghp_", "github_pat_", "sk-ant-", "sk-proj-", "msg_")
+NATIVE_SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 
 
 def setting() -> str:
@@ -44,10 +46,7 @@ def draft(note: str) -> tuple[str, str]:
         raise ValueError("Remove Inbox card markers from the feedback note.")
     if re.search(r"(?<!\w)@[\w-]", note):
         raise ValueError("Remove @mentions from the feedback note.")
-    if any(
-        part in note.casefold()
-        for part in ("/users/", "/home/", "~/", "ghp_", "github_pat_", "sk-ant-", "sk-proj-", "msg_")
-    ):
+    if any(part in note.casefold() for part in PRIVATE_NOTE_PARTS):
         raise ValueError("Remove private paths, native message IDs, and credentials from the feedback note.")
     text = f"Workstreams {version('plannotator-workstreams')} on {platform.system()} {platform.machine()}."
     if note:
@@ -117,20 +116,29 @@ def require_approval(journal: Path, thread: str, approval: str, expected: str, d
     raise ValueError("No verified native approval to send this exact feedback draft.")
 
 
-def post(thread: str, project: Path, body: str, key: str) -> None:
-    host = next((name for name, key in team.HOSTS.items() if os.environ.get(key)), None)
-    if host is None:
-        raise ValueError("Run workstream feedback from the coordinator's native agent session.")
-    session = os.environ[team.HOSTS[host]]
-    result = subprocess.run(
-        ["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
-        input=json.dumps({"project_path": str(project), "reply_to": thread, "body": body, "idempotency_key": key}),
-        capture_output=True,
-        check=True,
-        text=True,
-        timeout=10,
-    )
-    receipt = json.loads(result.stdout)
+def post(thread: str, project: Path, body: str, key: str, *, sessionless: bool = False) -> None:
+    payload: dict[str, str | None] = {
+        "project_path": str(project),
+        "reply_to": thread,
+        "body": body,
+        "idempotency_key": key,
+    }
+    if sessionless:
+        receipt = team.send_launcher_message(payload, timeout=10)
+    else:
+        host = next((name for name, key in team.HOSTS.items() if os.environ.get(key)), None)
+        if host is None:
+            raise ValueError("Run workstream feedback from the coordinator's native agent session.")
+        session = os.environ[team.HOSTS[host]]
+        result = subprocess.run(
+            ["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
+            input=json.dumps(payload),
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=10,
+        )
+        receipt = json.loads(result.stdout)
     if receipt.get("thread_id") != thread or not team.THREAD_ID.fullmatch(receipt.get("message_id", "")):
         raise ValueError("Feedback draft post was unconfirmed. Check the Inbox before retrying.")
     print(receipt["message_id"])
@@ -146,11 +154,25 @@ def feedback(thread: str, project: Path, note: str, *, approval: str | None, tar
         if approval is not None:
             raise ValueError("Configured Inbox feedback posts a note at closeout without a send step.")
         destination = target.removeprefix("thread:")
-        project_root = Path(subprocess.check_output(["plannotator", "data-dir"], text=True, timeout=2).strip())
-        destination_thread = team.read_window_decisions(project_root / "inbox" / "inbox.json", destination, None)
-        body = "Workstreams feedback\n\n" + indent(text, "    ")
+        data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True, timeout=2).strip())
+        inbox_file = data_dir / "inbox" / "inbox.json"
+        destination_thread = team.read_window_decisions(inbox_file, destination, None)
         relay_key = f"{team.FEEDBACK_RELAY_KEY_PREFIX}{thread}/{destination}/{digest}"
-        post(destination, Path(destination_thread["project"]["root"]), body, relay_key)
+        for message in destination_thread["messages"]:
+            if message.get("idempotency_key") == relay_key:
+                print(message["id"])
+                return
+        source_thread = team.read_window_decisions(inbox_file, thread, project)
+        title = " ".join((source_thread.get("thread_name") or source_thread.get("subject") or "").split())
+        heading = team.FEEDBACK_RELAY_HEADING
+        if (
+            re.fullmatch(r"[^\W_][\w .-]{0,79}", title)
+            and not NATIVE_SESSION_ID.search(title)
+            and not any(part in title.casefold() for part in PRIVATE_NOTE_PARTS)
+        ):
+            heading += f" — {title}"
+        body = heading + "\n\n" + indent(text, "    ")
+        post(destination, Path(destination_thread["project"]["root"]), body, relay_key, sessionless=True)
         return
     body = github_card(text, digest)
     if approval is None:

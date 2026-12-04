@@ -20,7 +20,7 @@ case "$HOST" in codex|agy) workstream-thread start "$THREAD_ID" --host "$HOST" ;
 workstream-thread status "$THREAD_ID"
 ```
 
-Claude’s plugin manages `wait`/`ack` (`session-managed`); leave plugin waits alone. Otherwise run one background `workstream-thread wait`, `ack` per batch, and restart. Recover via thread-scoped `stop` + rejoin (never `pkill`).
+Codex and agy receive pushes via `start`; never also run `wait`. Claude’s plugin manages `wait`/`ack` (`session-managed`). Only plugin-free Claude runs manual `wait`/`ack`. Recover via thread-scoped `stop` + rejoin.
 
 On a fresh join, run `workstream-thread catch-up` and post once via stdin with `--key` before any capture:
 

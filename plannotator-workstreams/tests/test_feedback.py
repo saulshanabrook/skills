@@ -89,13 +89,13 @@ def test_github_send_requires_matching_native_answer_and_attempts_once(tmp_path,
     ]
 
 
-def test_feedback_routes_by_setting(tmp_path, monkeypatch):
+def test_feedback_routes_by_setting(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     posts = []
-    monkeypatch.setattr(feedback, "post", lambda *args: posts.append(args))
+    monkeypatch.setattr(feedback, "post", lambda *args, **kwargs: posts.append((args, kwargs)))
     feedback.feedback(THREAD, tmp_path, "", approval=None)
-    assert posts[0][0] == THREAD
-    assert ":::question" in posts[0][2]
+    assert posts[0][0][0] == THREAD
+    assert ":::question" in posts[0][0][2]
     note = "[visible label](https://example.org/actual-target)"
     text, digest = feedback.draft(note)
     assert f"\n    {note}\n" in feedback.github_card(text, digest)
@@ -103,14 +103,25 @@ def test_feedback_routes_by_setting(tmp_path, monkeypatch):
     config = feedback.team.workstreams_state_dir() / "feedback.json"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(json.dumps("thread:msg_receiver"))
-    monkeypatch.setattr(feedback.team, "read_window_decisions", lambda *args: {"project": {"root": str(tmp_path)}})
+    thread = {"project": {"root": str(tmp_path)}, "thread_name": "Reusable Stream", "messages": []}
+    monkeypatch.setattr(feedback.team, "read_window_decisions", lambda *_: thread)
     monkeypatch.setattr(feedback.subprocess, "check_output", lambda *args, **kwargs: str(tmp_path))
     feedback.feedback(THREAD, tmp_path, "Keep the closeout short.", approval=None)
-    assert posts[1][0] == "msg_receiver"
-    assert ":::question" not in posts[1][2]
+    (_, _, body, key), options = posts[1]
+    assert posts[1][0][0] == "msg_receiver"
+    assert body.startswith("### Workstreams feedback — Reusable Stream\n\n    Workstreams ")
+    assert ":::question" not in body
+    assert options == {"sessionless": True}
+    thread["messages"] = [{"id": "msg_previous", "idempotency_key": key}]
+    feedback.feedback(THREAD, tmp_path, "Keep the closeout short.", approval=None)
+    assert capsys.readouterr().out == "msg_previous\n"
+    for private_title in ("Source /Users/someone/private", "Source 11111111-1111-4111-8111-111111111111"):
+        thread.update(thread_name=private_title, messages=[])
+        feedback.feedback(THREAD, tmp_path, "Keep the closeout short.", approval=None)
+        assert posts[-1][0][2].startswith("### Workstreams feedback\n\n    Workstreams ")
     config.write_text(json.dumps("off"))
     feedback.feedback(THREAD, tmp_path, "", approval=None)
-    assert len(posts) == 2
+    assert len(posts) == 4
     with pytest.raises(ValueError, match="Remove private"):
         feedback.draft("See /Users/someone/private")
 

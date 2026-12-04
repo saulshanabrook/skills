@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, make_dataclass, replace
 from datetime import UTC, datetime
@@ -46,6 +47,7 @@ HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": 
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
 STALL_KEY_PREFIX = "workstream-stall/"
 FEEDBACK_RELAY_KEY_PREFIX = "workstream-feedback-relay/"
+FEEDBACK_RELAY_HEADING = "### Workstreams feedback"
 STALL_WATCH_HOSTS = ("codex", "agy")
 
 type InboxMessage = dict[str, Any]
@@ -205,9 +207,10 @@ def history_command(args: argparse.Namespace) -> None:
             raise ValueError("Unknown --after message ID in the requested history")
     count = 0
     last = after
-    for seq, m in rows.values():
-        if seq <= after:
-            continue
+    matching: Iterable[tuple[int, InboxMessage]] = ((seq, m) for seq, m in rows.values() if seq > after)
+    if args.tail is not None:
+        matching = deque(matching, maxlen=min(args.tail, len(rows)))
+    for seq, m in matching:
         if args.json:
             print(json.dumps({"cursor": seq, "message": m}, ensure_ascii=False))
         elif args.compact:
@@ -841,13 +844,13 @@ def post_lint(body: str, *, delegation_only: bool = False) -> list[str]:
     return list(dict.fromkeys(diagnostics))
 
 
-def warn_post_lint(body: str, action: Literal["post", "piece"]) -> None:
-    # Keep the send path available even if lint or stderr fails.
+def warn_piece_lint(body: str) -> None:
+    # Keep blind piece delivery available even if lint or stderr fails.
     with contextlib.suppress(Exception):
         stderr = sys.stderr
         if stderr is not None and not stderr.closed:
-            for diagnostic in post_lint(body, delegation_only=action == "piece"):
-                print(f"workstream-thread {action}: {diagnostic}", file=stderr)
+            for diagnostic in post_lint(body, delegation_only=True):
+                print(f"workstream-thread piece: {diagnostic}", file=stderr)
 
 
 def question_entry(message: InboxMessage, name: str, question: model.InboxQuestion) -> DecisionEntry:
@@ -1814,7 +1817,10 @@ class ThreadOptions:
     frozen: Annotated[Path | None, Parameter(metavar="FILE", help="Frozen raw return for a piece")] = None
     journal: Annotated[Path | None, Parameter(metavar="FILE", help="Read a saved Inbox journal")] = None
     ready: Annotated[bool, Parameter(help="Print a one-line usage summary")] = False
-    limit: Annotated[int | None, Parameter(metavar="COUNT", help="Print at most COUNT messages")] = None
+    limit: Annotated[int | None, Parameter(metavar="COUNT", help="Print the oldest COUNT matching messages")] = None
+    tail: Annotated[
+        int | None, Parameter(metavar="COUNT", help="Print the newest COUNT matches in chronological order")
+    ] = None
     json: Annotated[bool, Parameter(help="Print structured JSON (newline-delimited for history)")] = False
     compact: Annotated[bool, Parameter(help="Show one short line per history message")] = False
     mark_read: Annotated[bool, Parameter(help="Save the last printed catch-up cursor")] = False
@@ -1823,6 +1829,7 @@ class ThreadOptions:
     reply_to: Annotated[str | None, Parameter(metavar="MSG_ID", help="Reply to a message in this thread")] = None
     body_file: Annotated[Path | None, Parameter(metavar="FILE", help="Read a body from FILE instead of stdin")] = None
     quiet: Annotated[bool, Parameter(help="Suppress a confirmed post receipt on stdout")] = False
+    force: Annotated[bool, Parameter(help="Send without the pre-send lint check")] = False
     item: Annotated[str | None, Parameter(help="Explicit queue item")] = None
     expect: Annotated[str | None, Parameter(metavar="MSG_ID", help="Expected queue predecessor")] = None
     host: Literal["codex", "claude", "agy"] | None = None
@@ -1869,13 +1876,13 @@ def command_app() -> App:
     for name, thread, flags, help_text in (
         ("join", "THREAD", f"{SESSION_FLAGS} project log", "Register a native session."),
         ("subscriptions", "", SESSION_FLAGS, "List subscribed thread IDs as JSON."),
-        ("post", "THREAD", f"{SESSION_FLAGS} key reply_to body_file quiet", POST_BODY_HELP),
+        ("post", "THREAD", f"{SESSION_FLAGS} key reply_to body_file quiet force", POST_BODY_HELP),
         ("piece", "THREAD", f"{SESSION_FLAGS} project topic round frozen json", "Post a frozen piece."),
         ("lint", "", "body_file", "Check a draft from stdin or a file."),
         ("pull", "THREAD", QUEUE_FLAGS, "Claim an offered queue item."),
         ("release", "THREAD", QUEUE_FLAGS, "Release a claimed queue item."),
         ("threads", "[THREAD]", "project json", "List project threads as newline-delimited JSON."),
-        ("history", "[THREAD]", f"{HISTORY_FLAGS} compact", "Print thread or project history."),
+        ("history", "[THREAD]", f"{HISTORY_FLAGS} compact tail", "Print thread or project history."),
         ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
         ("audit", "THREAD", JOURNAL_FLAGS, "Audit participation and workstream evidence."),
         ("export", "THREAD", JOURNAL_FLAGS, "Export a review packet from the Inbox journal."),
@@ -2022,6 +2029,8 @@ def main() -> None:
     if a.action in ("threads", "history", "catch-up"):
         if a.limit is not None and a.limit < 1:
             usage_error("--limit must be positive")
+        if a.tail is not None and (a.tail < 1 or a.limit is not None):
+            usage_error("Use a positive --tail COUNT without --limit")
         history_command(a)
         return
     if a.action == "subscriptions":
@@ -2145,7 +2154,13 @@ def main() -> None:
         if not a.key or (not body.strip() and not ADDRESS_LINE.fullmatch(source)):
             raise ValueError("Provide a message on stdin or --body-file and a stable --key")
         body = prefix + stamp_delegation_pins(body)
-        warn_post_lint(body, "post")
+        if not a.force and (diagnostics := post_lint(body)):
+            cli_error(
+                "\n".join(
+                    f"workstream-thread post: {line}"
+                    for line in [*diagnostics, "Fix the diagnostics or use --force to send anyway."]
+                )
+            )
         payload = {
             "project_path": reg["project"],
             "reply_to": reply_to,

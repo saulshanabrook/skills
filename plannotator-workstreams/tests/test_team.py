@@ -840,6 +840,15 @@ class SharedThreadTest(unittest.TestCase):
         self.assertEqual([r["posts"] for r in threads], [2, 1])
         rows = read("history", "--all", "--after", "msg_second", "--json")
         self.assertEqual([r["cursor"] for r in rows], [3])
+        newest = read("history", "--all", "--tail", "2", "--json")
+        self.assertEqual([r["message"]["id"] for r in newest], ["msg_second", "late"])
+        self.assertEqual(read("history", "--all", "--tail", "2", "--after", "msg_second", "--json"), newest[1:])
+        self.assertEqual(read("history", "--all", "--limit", "1", "--json")[0]["message"]["id"], self.thread)
+        for flags in (("--tail", "0"), ("--tail", "2", "--limit", "1")):
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as error:
+                read("history", "--all", *flags)
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("positive --tail COUNT without --limit", err.getvalue())
         args = ("catch-up", self.thread, "--host", "codex", "--session", self.ids["codex"], "--json", "--limit", "1")
         preview = read(*args)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
@@ -868,6 +877,9 @@ class SharedThreadTest(unittest.TestCase):
         with patch.object(team, "journal_for", return_value=self.journal):
             row = self.cli("history", "--compact", "--after", self.thread, "--limit", "1")
             full = self.cli("history", "--after", self.thread, "--limit", "1")
+            tail = self.cli("history", "--compact", "--after", self.thread, "--tail", "1")
+        self.assertIn("msg_later", tail)
+        self.assertNotIn("msg_reply", tail)
         self.assertEqual(len(row.splitlines()), 1)
         self.assertLess(len(row), 240)
         for field in ("[2]", "msg_reply", "codex", "2026-12-01T12:00:00Z", f"reply to {self.thread}", "Summary", "…"):
@@ -1233,17 +1245,15 @@ class SharedThreadTest(unittest.TestCase):
                 patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
                 contextlib.redirect_stderr(io.StringIO()) as err,
             ):
-                self.cli("post", "--host", "claude", "--session", session, "--key", "dispatch")
+                flags = ("--force",) if source == historical else ()
+                self.cli("post", "--host", "claude", "--session", session, "--key", "dispatch", *flags)
                 self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], stored)
-                if source == historical:
-                    self.assertIn("Use one set of valid key=value fields", err.getvalue())
-                else:
-                    self.assertEqual(err.getvalue(), "")
+                self.assertEqual(err.getvalue(), "")
 
     def test_post_to_person_from_file_suppresses_only_confirmed_receipt(self):
         self.post("msg_prior")
         draft = self.root / "draft.md"
-        draft.write_text("To: person\nShipped: Report", encoding="utf-8")
+        draft.write_text("To: person\nImplements: msg_first/T1\nPartial: Report", encoding="utf-8")
         session = self.ids["agy"]
         flags = ("--host", "agy", "--session", session, "--key", "draft", "--reply-to", "msg_prior")
         receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}) + "\n"
@@ -1254,16 +1264,11 @@ class SharedThreadTest(unittest.TestCase):
         ):
             self.assertEqual(self.cli("post", *flags, "--body-file", str(draft), "--quiet"), "")
             stdin.read.assert_not_called()
-        self.assertEqual(
-            err.getvalue(),
-            "workstream-thread post: Add a valid leading Implements header to a Shipped report.\n"
-            "workstream-thread post: Add a Ref to a Shipped report.\n"
-            "workstream-thread post: Add a Reach to a Shipped report.\n",
-        )
+        self.assertEqual(err.getvalue(), "")
         send.assert_called_once()
         self.assertIn(session, send.call_args.args[0])
         payload = json.loads(send.call_args.kwargs["input"])
-        self.assertEqual(payload["body"], "To: person\n**agy:**\nShipped: Report")
+        self.assertEqual(payload["body"], "To: person\n**agy:**\nImplements: msg_first/T1\nPartial: Report")
         self.assertEqual(payload["reply_to"], "msg_prior")
         self.assertEqual(payload["idempotency_key"], f"team/{session}/draft")
         agent_post = {"id": "msg_reply", "author": {"kind": "agent", "session": session}, "body": payload["body"]}
@@ -1301,57 +1306,39 @@ class SharedThreadTest(unittest.TestCase):
                 self.assertEqual(raised.exception.code, 2)
                 self.assertIn(f'Unknown command "{action}"', error.getvalue())
 
-    def test_post_lint_is_advisory_and_does_not_echo_source_text(self):
+    def test_post_lint_rejects_without_transport_and_force_sends_exact_body(self):
         session = self.ids["agy"]
-        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}, indent=2) + "\n"
-        details = (
-            "Shipped: private-result\nReach: private-destination\nDelegation: private-assignment\n"
-            "Delegation: child=private-root/private-agent leaf=Deep model=opus effort=default; reason=Review."
-        )
-        body = "**agy:**\nTo: private-recipient\n" + details
-        expected = {
-            "project_path": str(Path.cwd().resolve()),
-            "reply_to": self.thread,
-            "body": "To: private-recipient\n**agy:**\n" + details,
-            "idempotency_key": f"team/{session}/lint",
-        }
-        argv = ["team", "post", self.thread, "--host", "agy", "--session", session, "--key", "lint"]
-        lint_fails = Mock(side_effect=RuntimeError("private-runtime-error"))
-        stderr_fails = Mock(closed=False)
-        stderr_fails.write.side_effect = OSError("private-stderr-error")
-        closed_stderr = io.StringIO()
-        closed_stderr.close()
-        calls = []
-        for mode, lint, stderr in (
-            ("disabled", Mock(return_value=[]), io.StringIO()),
-            ("enabled", team.post_lint, io.StringIO()),
-            ("lint error", lint_fails, io.StringIO()),
-            ("stderr error", team.post_lint, stderr_fails),
-            ("stderr missing", team.post_lint, None),
-            ("stderr closed", team.post_lint, closed_stderr),
+        body = "To: person\nTopic: msg_first/T1\nShipped: private-result"
+        flags = ("--host", "agy", "--session", session, "--key", "lint")
+        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}) + "\n"
+        with (
+            patch.object(sys, "stdin", io.StringIO(body)),
+            patch.object(subprocess, "run") as send,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as raised,
         ):
-            with (
-                self.subTest(mode=mode),
-                patch.object(team, "post_lint", lint),
-                patch.object(sys, "argv", argv),
-                patch.object(sys, "stdin", io.StringIO(body)),
-                patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
-                contextlib.redirect_stderr(stderr),
-                contextlib.redirect_stdout(io.StringIO()) as out,
-            ):
-                team.main()
-                self.assertEqual(out.getvalue(), receipt)
-                send.assert_called_once()
-                self.assertEqual(json.loads(send.call_args.kwargs["input"]), expected)
-                calls.append(send.call_args)
-                if isinstance(stderr, io.StringIO) and not stderr.closed:
-                    warnings = stderr.getvalue().splitlines()
-                    self.assertNotIn("private-", stderr.getvalue())
-                    self.assertEqual(len(warnings), 7 if mode == "enabled" else 0)
-                    self.assertTrue(all(line.startswith("workstream-thread post: ") for line in warnings))
-        self.assertEqual(calls, [calls[0]] * len(calls))
-        lint_fails.assert_called_once_with(expected["body"], delegation_only=False)
-        stderr_fails.write.assert_called_once()
+            self.cli("post", *flags, "--quiet")
+        self.assertEqual(raised.exception.code, 1)
+        send.assert_not_called()
+        self.assertIn("Add a valid leading Implements", err.getvalue())
+        self.assertIn("--force", err.getvalue())
+        self.assertNotIn("private-result", err.getvalue())
+
+        with (
+            patch.object(sys, "stdin", io.StringIO(body)),
+            patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+        ):
+            self.assertEqual(self.cli("post", *flags, "--force"), receipt.strip())
+        send.assert_called_once()
+        self.assertEqual(
+            json.loads(send.call_args.kwargs["input"]),
+            {
+                "project_path": str(Path.cwd().resolve()),
+                "reply_to": self.thread,
+                "body": "To: person\n**agy:**\nTopic: msg_first/T1\nShipped: private-result",
+                "idempotency_key": f"team/{session}/lint",
+            },
+        )
 
     def test_oversized_lint_inputs_preserve_send_and_receipt(self):
         receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}) + "\n"
@@ -1384,23 +1371,16 @@ class SharedThreadTest(unittest.TestCase):
                     },
                 )
 
-    def test_post_send_failure_is_unchanged_by_lint(self):
+    def test_forced_post_still_reports_transport_failure(self):
         error = subprocess.CalledProcessError(5, "plannotator")
-        body = "Delegation: private-assignment"
-        calls = []
-        for lint in (Mock(return_value=[]), team.post_lint):
-            with (
-                patch.object(team, "post_lint", lint),
-                patch.object(sys, "stdin", io.StringIO(body)),
-                patch.object(subprocess, "run", side_effect=error) as send,
-                contextlib.redirect_stderr(io.StringIO()),
-                self.assertRaises(subprocess.CalledProcessError) as raised,
-            ):
-                self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "update")
-            self.assertIs(raised.exception, error)
-            send.assert_called_once()
-            calls.append(send.call_args)
-        self.assertEqual(calls[0], calls[1])
+        with (
+            patch.object(sys, "stdin", io.StringIO("Delegation: private-assignment")),
+            patch.object(subprocess, "run", side_effect=error) as send,
+            self.assertRaises(subprocess.CalledProcessError) as raised,
+        ):
+            self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "update", "--force")
+        self.assertIs(raised.exception, error)
+        send.assert_called_once()
 
     def test_post_reports_early_transport_exit_with_large_body(self):
         transport = self.root / "plannotator"
@@ -1450,25 +1430,18 @@ class SharedThreadTest(unittest.TestCase):
             '{"message_id":24,"thread_id":"msg_first"}',
             '{"message_id":"malformed","thread_id":"msg_first"}',
         ):
-            errors = []
-            for lint_enabled, lint in ((False, Mock(return_value=[])), (True, team.post_lint)):
-                with (
-                    self.subTest(result=result, lint=lint_enabled),
-                    patch.object(team, "post_lint", lint),
-                    patch.object(sys, "stdin", io.StringIO("Delegation: update")),
-                    patch.object(subprocess, "run", return_value=Mock(stdout=result)) as send,
-                    contextlib.redirect_stderr(io.StringIO()) as err,
-                    self.assertRaises(SystemExit) as raised,
-                ):
-                    self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "update")
-                self.assertEqual(raised.exception.code, 1)
-                lines = err.getvalue().splitlines()
-                self.assertEqual(len(lines), 2 if lint_enabled else 1)
-                self.assertIn(self.thread, lines[-1])
-                self.assertIn("same --key", lines[-1])
-                errors.append(lines[-1])
-                send.assert_called_once()
-            self.assertEqual(errors[0], errors[1])
+            with (
+                self.subTest(result=result),
+                patch.object(sys, "stdin", io.StringIO("Status update")),
+                patch.object(subprocess, "run", return_value=Mock(stdout=result)) as send,
+                contextlib.redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as raised,
+            ):
+                self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "update")
+            self.assertEqual(raised.exception.code, 1)
+            self.assertIn(self.thread, err.getvalue())
+            self.assertIn("same --key", err.getvalue())
+            send.assert_called_once()
 
     def test_post_positional_body_explains_stdin(self):
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
