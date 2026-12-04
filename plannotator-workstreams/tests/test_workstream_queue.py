@@ -257,6 +257,9 @@ with open(os.environ['WORKSTREAM_QUEUE_TEST_JOURNAL'], 'a+') as journal:
         if os.environ.get('WORKSTREAM_QUEUE_TEST_SEND') != 'silent':
             journal.write(json.dumps({'seq': seq, 'kind': 'message', 'record': record}) + '\\n')
             journal.flush()
+    if os.environ.get('WORKSTREAM_QUEUE_TEST_SEND') == 'wrong-thread':
+        print(json.dumps({'thread_id': 'msg_other', 'message_id': source}))
+        sys.exit(0)
     if os.environ.get('WORKSTREAM_QUEUE_TEST_SEND') == 'no-receipt':
         sys.exit(1)
     print(json.dumps({'thread_id': payload['reply_to'], 'message_id': source}))
@@ -356,6 +359,9 @@ def test_cli_process_races_retry_fencing_and_readback(tmp_path):
     assert unknown["status"] == "unknown" and unknown["source"] is None
     unknown = result(launch(winner, "a", release["source"], "again", send="no-receipt"))
     assert unknown["status"] == "unknown"
+    unknown = result(launch(winner, "a", release["source"], "again", send="wrong-thread"))
+    assert unknown["status"] == "unknown"
+    assert unknown["reason"] == "Retry with the same --key after checking thread history"
     claimed = result(launch(winner, "a", release["source"], "again"))
     assert claimed["status"] == "accepted"
     stale = result(launch(winner, "a", claim, "stale", action="release"))

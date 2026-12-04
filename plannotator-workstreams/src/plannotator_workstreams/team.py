@@ -1439,6 +1439,20 @@ def decision_entries(thread: InboxThread, *, ordinals: dict[str, int] | None = N
     return result
 
 
+def inbox_receipt_message_id(stdout: str, thread: str) -> str | None:
+    """Return the message ID only when Inbox confirms an append to this thread."""
+    try:
+        receipt = json.loads(stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(receipt, dict) or receipt.get("thread_id") != thread:
+        return None
+    message_id = receipt.get("message_id")
+    if isinstance(message_id, str) and THREAD_ID.fullmatch(message_id):
+        return message_id
+    return None
+
+
 def send_launcher_message(payload: dict[str, str | None], *, timeout: float | None = None) -> dict[str, Any]:
     # Preserve the active Inbox installation without inheriting the caller's agent identity.
     env = {
@@ -2290,16 +2304,7 @@ def main() -> None:
             cwd=reg["project"],
             stdout=subprocess.PIPE,
         )
-        try:
-            receipt = json.loads(sent.stdout)
-        except json.JSONDecodeError:
-            receipt = None
-        if (
-            not isinstance(receipt, dict)
-            or receipt.get("thread_id") != a.thread
-            or not isinstance(receipt.get("message_id"), str)
-            or not THREAD_ID.fullmatch(receipt["message_id"])
-        ):
+        if inbox_receipt_message_id(sent.stdout, a.thread) is None:
             cli_error(
                 f"Unconfirmed post to {a.thread} in {reg['project']}. "
                 "Check thread history before retrying with the same --key."

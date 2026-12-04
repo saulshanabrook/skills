@@ -54,6 +54,9 @@ with open(os.environ['TEST_JOURNAL'], 'a+') as journal:
             journal.write('{"seq":')
     if mode == f'lost-{kind}':
         sys.exit(1)
+    if mode == 'wrong-thread':
+        print(json.dumps({'thread_id': 'msg_other', 'message_id': source}))
+        sys.exit(0)
     receipt = 'msg_wrong' if mode == f'wrong-{kind}' else source
     print(json.dumps({'thread_id': payload['reply_to'], 'message_id': receipt}))
 """
@@ -608,6 +611,17 @@ def test_wrong_native_receipt_does_not_confirm_piece_even_if_append_succeeded(st
     stream.append(DRIVER, driver_body())
     uncertain = result(stream.launch(CODEX, mode="wrong-piece"), expected=2)
     assert "disagrees with the journal" in uncertain["reason"]
+    assert result(stream.launch(CODEX))["piece"] == "msg_seq4"
+    assert len(stream.calls.read_text().splitlines()) == 1
+
+
+def test_receipt_for_another_thread_does_not_confirm_piece(stream):
+    stream.append(DRIVER, driver_body())
+    uncertain = result(stream.launch(CODEX, mode="wrong-thread"), expected=2)
+    assert uncertain == {
+        "status": "unknown",
+        "reason": "Inbox did not confirm the append. Retry with the same frozen return and summary.",
+    }
     assert result(stream.launch(CODEX))["piece"] == "msg_seq4"
     assert len(stream.calls.read_text().splitlines()) == 1
 

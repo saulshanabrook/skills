@@ -297,12 +297,11 @@ def transition_command(args: argparse.Namespace, member: Path, owner: Owner) -> 
             stdout=subprocess.PIPE,
             timeout=5,
         )
-        receipt = json.loads(sent.stdout)
-        if receipt["thread_id"] == args.thread and team.THREAD_ID.fullmatch(receipt["message_id"]):
+        if (message_id := team.inbox_receipt_message_id(sent.stdout, args.thread)) is not None:
             messages = [record for _, record in team.journal_messages(journal, args.thread, strict=True)]
             if not messages or messages[0]["id"] != args.thread:
                 raise ValueError("Thread root missing from the journal")
-            outcome = read_back(messages, registrations(args.thread, journal), owner, request, receipt["message_id"])
+            outcome = read_back(messages, registrations(args.thread, journal), owner, request, message_id)
     except OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError:
         pass
     if args.json:

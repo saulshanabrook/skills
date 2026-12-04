@@ -243,10 +243,9 @@ def send(project: Path, thread: str, sender: Owner, key: str, body: str) -> str:
             capture_output=True,
             timeout=5,
         )
-        receipt = json.loads(sent.stdout)
-        if receipt["thread_id"] == thread and team.THREAD_ID.fullmatch(receipt["message_id"]):
-            return receipt["message_id"]
-    except OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError:
+        if (message_id := team.inbox_receipt_message_id(sent.stdout, thread)) is not None:
+            return message_id
+    except OSError, subprocess.SubprocessError, ValueError:
         pass
     raise UnconfirmedAppend("Inbox did not confirm the append. Retry with the same frozen return and summary.")
 
