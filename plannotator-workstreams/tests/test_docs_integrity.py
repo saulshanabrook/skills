@@ -84,3 +84,9 @@ def test_public_docs_contain_no_local_maintainer_paths() -> None:
             if forbidden in text:
                 hits.append(f"{doc.relative_to(SKILL_ROOT)} contains {forbidden!r}")
     assert not hits, "\n".join(hits)
+
+
+def test_glossary_does_not_teach_retired_markers() -> None:
+    glossary = (DOCS_DIR / "glossary.md").read_text(encoding="utf-8")
+    for marker in ("Consent:", "Live:", "Measured:", "Working if:", "Review-after:", "Withdrawn:", "reopened:"):
+        assert f"`{marker}`" not in glossary

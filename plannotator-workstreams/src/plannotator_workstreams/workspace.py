@@ -1893,7 +1893,7 @@ def config_usage() -> None:
 
 @config.command(name="get")
 def config_get(key: Literal["orchestration", "feedback"], /) -> None:
-    """Read a Workstreams setting."""
+    """Read a global Workstreams setting. This command has no --project option."""
     if key == "feedback":
         print(feedback.setting())
     else:
@@ -1902,7 +1902,10 @@ def config_get(key: Literal["orchestration", "feedback"], /) -> None:
 
 @config.command(name="set")
 def config_set(key: Literal["orchestration", "feedback"], value: str, /) -> None:
-    """Set orchestration (allow or ask) or feedback (github, thread:<id>, or off)."""
+    """Set global orchestration (allow or ask) or feedback (github, thread:ID, or off).
+
+    This command has no --project option.
+    """
     if key == "feedback":
         feedback.validate_setting(value)
     elif value not in {"allow", "ask"}:

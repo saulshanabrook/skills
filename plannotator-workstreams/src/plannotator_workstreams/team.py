@@ -198,7 +198,6 @@ def history_command(args: argparse.Namespace) -> None:
         sid = str(UUID(args.session or os.environ.get(HOSTS[args.host]) or ""))
         scope = json.dumps([str(args.project.resolve()), args.thread, args.host, sid])
         folder = workstreams_state_dir() / "bookmarks"
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         bookmark = folder / (hashlib.sha256(scope.encode()).hexdigest() + ".json")
     else:
         bookmark = None
@@ -230,6 +229,7 @@ def history_command(args: argparse.Namespace) -> None:
             break
     if args.mark_read and bookmark and count:
         sys.stdout.flush()
+        bookmark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(bookmark.with_suffix(".lock")):
             current = json.loads(bookmark.read_text()) if bookmark.exists() else 0
             save(bookmark, max(last, current))
@@ -1988,7 +1988,13 @@ def command_app() -> App:
         ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
         ("audit", "THREAD", JOURNAL_FLAGS, "Audit participation and workstream evidence."),
         ("export", "THREAD", JOURNAL_FLAGS, "Export a review packet from the Inbox journal."),
-        ("catch-up", "[THREAD]", f"{HISTORY_FLAGS} {SESSION_FLAGS} mark_read", "Print unread history."),
+        (
+            "catch-up",
+            "[THREAD]",
+            f"{HISTORY_FLAGS} {SESSION_FLAGS} mark_read",
+            "Print unread history. Only --mark-read writes to "
+            "${XDG_STATE_HOME:-$HOME/.local/state}/plannotator-workstreams/bookmarks/.",
+        ),
         ("start", "THREAD", SESSION_FLAGS, "Start a detached Codex or Antigravity watcher."),
         ("serve", "THREAD", f"{SESSION_FLAGS} lock_fd", "Run the detached delivery watcher."),
         ("wait", "THREAD", f"{SESSION_FLAGS} await_join", "Wait for the next delivery batch as JSON."),

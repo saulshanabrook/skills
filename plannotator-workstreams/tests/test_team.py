@@ -903,6 +903,7 @@ class SharedThreadTest(unittest.TestCase):
             self.assertIn("positive --tail COUNT without --limit", err.getvalue())
         args = ("catch-up", self.thread, "--host", "codex", "--session", self.ids["codex"], "--json", "--limit", "1")
         preview = read(*args)
+        self.assertFalse((team.workstreams_state_dir() / "bookmarks").exists())
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             read(*args, "--mark-read=true")
         self.assertEqual(error.exception.code, 2)
