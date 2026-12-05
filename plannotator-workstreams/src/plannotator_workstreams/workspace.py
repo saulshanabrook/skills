@@ -914,10 +914,14 @@ def status_diagnostics(observation: Mapping[str, Any]) -> list[str]:
     if degraded := observation.get("stall_supervisor"):
         lines.append(f"Inbox sampling degraded since {degraded['first_at']} · {degraded['reason']}")
     for session in observation.get("sessions", ()):
-        if session["host"] != "codex":
-            continue
+        host = session["host"]
+        watcher = session.get("watcher")
+        if host in {"codex", "agy"} and session["delivery_enabled"] and watcher in {"stopped", "stale"}:
+            lines.append(
+                f"{'Codex' if host == 'codex' else 'Antigravity'} push watcher {watcher}. · {session['session']}"
+            )
         auth = session.get("auth_failure") or {}
-        if auth.get("kind") == "unauthorized" and isinstance(at := auth.get("at"), str):
+        if host == "codex" and auth.get("kind") == "unauthorized" and isinstance(at := auth.get("at"), str):
             lines.append(f"Codex authentication failed. Sign in again in Codex. · {at}")
     return lines
 

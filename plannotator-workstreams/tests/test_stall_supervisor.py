@@ -821,7 +821,8 @@ def implementation(running, monkeypatch, request):
             f"{SOURCE}/T1",
         )
 
-    return worker, root, journal, window, clock, send, peer, owner, record_work
+    with team.lock(peer / "watch.lock"):
+        yield worker, root, journal, window, clock, send, peer, owner, record_work
 
 
 @pytest.mark.parametrize(
@@ -855,8 +856,11 @@ def test_exact_implements_handoff_prevents_fallback_to_live_agy(implementation, 
     else:
         assert sample.candidate.owner == owner
     clock.now.return_value += timedelta(minutes=1)
-    with team.lock(peer / "watch.lock") if watching else nullcontext():
+    if watching or owner.host == "claude":
         worker.tick(sample)
+    else:
+        (peer / "watch.lock").rename(peer / "previous-watch.lock")
+        assert worker.tick(sample) == (None, True)
     if nudged:
         send.assert_called_once()
         assert send.call_args.args[0]["idempotency_key"].endswith(f"/msg_partial/codex/{owner.session}")

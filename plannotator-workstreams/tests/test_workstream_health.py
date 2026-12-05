@@ -530,6 +530,21 @@ class ActiveIdleTest(unittest.TestCase):
         self.assertFalse(result["activity"]["roster_known"])
         self.assertEqual(result["coordination"], [])
 
+    def test_only_enabled_push_watcher_faults_block_verified_idle(self):
+        self.sessions[0].update(watcher="stale")
+        self.sessions[1].update(watcher="session-managed")
+        self.sessions[2].update(watcher="stopped")
+        activity = self.snapshot()["activity"]
+        self.assertEqual(activity["idle"], "unknown")
+        self.assertEqual(activity["hosts"][0]["reasons"], ["watcher stale"])
+        self.assertNotIn("reasons", activity["hosts"][1])
+        self.assertEqual(activity["hosts"][2]["reasons"], ["watcher stopped"])
+        self.sessions[0].update(delivery_enabled=False)
+        self.sessions[2].update(delivery_enabled=False)
+        activity = self.snapshot()["activity"]
+        self.assertEqual(activity["hosts"][0]["reasons"], ["delivery paused"])
+        self.assertEqual(activity["hosts"][2]["reasons"], ["delivery paused"])
+
     def test_codex_authorization_evidence_survives_unconfirmed_roster_and_delivery(self):
         self.launch.unlink()
         at = "2026-11-30T12:15:00+00:00"

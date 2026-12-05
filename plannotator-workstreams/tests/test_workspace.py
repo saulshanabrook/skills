@@ -1419,6 +1419,7 @@ class WorkspaceTest(unittest.TestCase):
                     "idle": "unknown",
                     "last_post": None,
                     "auth_failure": auth,
+                    "watcher": "stopped",
                 }
             ],
         }
@@ -1427,7 +1428,11 @@ class WorkspaceTest(unittest.TestCase):
         observe = self.patch(workspace, "observe", return_value=observation)
         local = self.patch(workspace.stall_supervisor, "degraded_status", return_value=degraded)
         args = ["workstream", "status", self.thread, "--project", str(self.root)]
-        diagnostics = (f"Inbox sampling degraded since {at}", "Codex authentication failed. Sign in again in Codex.")
+        diagnostics = (
+            f"Inbox sampling degraded since {at}",
+            "Codex authentication failed. Sign in again in Codex.",
+            "Codex push watcher stopped.",
+        )
         error = "Could not refresh decisions for msg_first: Inbox returned HTTP 503"
 
         for failing in (False, True):
@@ -1822,7 +1827,7 @@ class WorkspaceTest(unittest.TestCase):
                 return plain
 
         browser_output = []
-        with marker.open("wb") as stream:
+        with marker.open("wb") as stream, workspace.team.lock(member.parent / "watch.lock"):
             fcntl.flock(stream, fcntl.LOCK_EX)
             with (
                 patch.dict(os.environ, TERM="dumb", TTY_COMPATIBLE="1", COLUMNS="80"),

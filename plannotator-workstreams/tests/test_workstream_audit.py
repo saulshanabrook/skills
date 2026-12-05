@@ -512,6 +512,7 @@ class WorkstreamAuditTest(unittest.TestCase):
                     "session": ROOT,
                     "presence": "live",
                     "delivery_enabled": True,
+                    "watcher": "stopped",
                     "idle": "unknown",
                     "state_reason": "native turn unchecked",
                     "last_post": {"at": "2026-12-01T03:00:00+00:00", "source": "msg_dispatch"},

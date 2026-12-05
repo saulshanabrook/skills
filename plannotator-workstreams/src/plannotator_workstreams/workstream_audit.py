@@ -115,6 +115,7 @@ def observe(
             "session": row["session"],
             "presence": row["presence"],
             "delivery_enabled": row["delivery_enabled"],
+            "watcher": row.get("watcher"),
             "idle": state,
             "state_reason": reason,
             "last_post": {"at": post[0].isoformat(), "source": post[1]} if post else None,

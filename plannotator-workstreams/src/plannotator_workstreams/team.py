@@ -1820,12 +1820,12 @@ def agy_watcher_metadata(member: Path) -> AgyWatcher | None:
     return None
 
 
-def watcher_status(member: Path) -> Literal["running", "stale", "stopped"]:
+def watcher_status(member: Path, *, lock_only: bool = False) -> Literal["running", "stale", "stopped"]:
     try:
         with (member / "watch.lock").open("rb") as guard:
             fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
-        if member.parent.name != "agy" or (metadata := agy_watcher_metadata(member)) is None:
+        if lock_only or member.parent.name != "agy" or (metadata := agy_watcher_metadata(member)) is None:
             # Pre-upgrade watchers still hold the lock but have no recorded server identity.
             return "running"
         address = metadata["ls_address"]

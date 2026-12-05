@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from plannotator_workstreams import team
 from plannotator_workstreams.routing_compliance import TABLE_PIN
+from plannotator_workstreams.workstream_health import runtime_and_usage
 from plannotator_workstreams.workstream_queue import registrations
 
 
@@ -782,11 +783,19 @@ class SharedThreadTest(unittest.TestCase):
             self.assertEqual(status["watcher"], "running")
             connect.side_effect = ConnectionRefusedError
             self.assertEqual(team.watcher_status(member), "stale")
+            connect.reset_mock()
+            window = {"thread_id": self.thread, "messages": []}
+            bounded = runtime_and_usage(window, include_native=False, bounded_native=True)
+            self.assertEqual(next(row["watcher"] for row in bounded if row["host"] == "agy"), "running")
+            connect.assert_not_called()
+            full = runtime_and_usage(window)
+            self.assertEqual(next(row["watcher"] for row in full if row["host"] == "agy"), "stale")
             with patch.dict(os.environ, ANTIGRAVITY_LS_ADDRESS="127.0.0.1:4321"):
                 connect.reset_mock()
                 self.assertEqual(team.watcher_status(member), "stale")
                 connect.assert_not_called()
         self.assertEqual(team.watcher_status(member), "stopped")
+        self.assertEqual(team.watcher_status(member, lock_only=True), "stopped")
 
     def test_stale_agy_replacement_does_not_signal_another_serve_process(self):
         session = self.ids["agy"]

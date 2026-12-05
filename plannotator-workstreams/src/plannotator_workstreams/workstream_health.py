@@ -435,6 +435,12 @@ def runtime_and_usage(
             except OSError, TypeError, ValueError, KeyError:
                 pending_children = None
                 break
+        watcher = None
+        if host == "claude":
+            watcher = "session-managed"
+        else:
+            with suppress(OSError):
+                watcher = team.watcher_status(path.parent, lock_only=bounded_native or not include_native)
         sessions.append(
             {
                 "host": host,
@@ -443,6 +449,7 @@ def runtime_and_usage(
                 "project": registration.get("project"),
                 "pending_children": pending_children,
                 "delivery_enabled": (path.parent / "enabled").is_file(),
+                "watcher": watcher,
                 "native": observations,
                 "project_cursor_bytes_behind": cursor_bytes,
                 "delivery_batch_pending": batch_pending,
@@ -888,6 +895,16 @@ def idle_coverage(
         if auth_failures:
             result["auth_failures"] = auth_failures
             reasons.append("native authorization failure")
+        if host in {"codex", "agy"}:
+            reasons.extend(
+                sorted(
+                    {
+                        f"watcher {row['watcher']}"
+                        for row in group
+                        if row["delivery_enabled"] and row.get("watcher") in {"stopped", "stale"}
+                    }
+                )
+            )
         if not group:
             reasons.append("missing registration")
         elif len(group) != 1 or len(members[host]) != 1 or group[0]["session"] not in owners:
