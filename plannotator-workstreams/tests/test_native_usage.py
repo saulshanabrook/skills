@@ -709,6 +709,35 @@ class NativeUsageTests(unittest.TestCase):
             },
         )
 
+    def test_output_delegation_does_not_count_only_displayed_children(self):
+        root = self.home / "projects/proj" / f"{ROOT}.jsonl"
+        self.register("claude", root)
+        children = root.parent / ROOT / "subagents"
+        for agent, at, request_id in (
+            (None, LATER, "root"),
+            ("a000001", AT, "overlap"),
+            ("a000002", LATER, "overlap"),
+            ("a000003", LATER, "known"),
+        ):
+            self.log(
+                children / f"agent-{agent}.jsonl" if agent else root,
+                {
+                    "type": "assistant",
+                    "sessionId": ROOT,
+                    "timestamp": at,
+                    "isSidechain": agent is not None,
+                    "agentId": agent,
+                    "message": {"id": request_id, "usage": {"input_tokens": 3, "output_tokens": 2}},
+                },
+            )
+        full = self.snapshot(after=CUTOFF)
+        with patch.object(usage, "NODE_LIMIT", 3):
+            capped = self.snapshot(after=CUTOFF)
+        self.assertEqual(len(capped["nodes"]), 3)
+        self.assertEqual(capped["totals"]["output_delegation"], full["totals"]["output_delegation"])
+        breakdown = capped["totals"]["output_delegation"]["claude"]
+        self.assertEqual((breakdown["unmetered_children"], breakdown["total_children"]), (2, 3))
+
     def test_codex_compactions_are_witnessed_per_selected_session(self):
         marker = {"type": "compacted", "timestamp": LATER, "payload": {"message": "PRIVATE"}}
         root = self.codex_log(

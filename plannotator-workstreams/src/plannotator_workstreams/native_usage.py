@@ -698,7 +698,7 @@ def project_root(
     historical: bool,
     claude_requests: dict[str | int, dict[str, Any]],
     inbox_witness: bool,
-) -> tuple[list[dict[str, Any]], set[str]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
     rid = f"{host}:{sid}"
     root = new_node(host, sid, rid, None)
     nodes = {rid: root}
@@ -722,10 +722,14 @@ def project_root(
         nodes[node["id"]] = node
         return True
 
-    def selected_nodes() -> list[dict[str, Any]]:
+    def selected_nodes() -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
         spare = NODE_LIMIT - len(required)
         visible = required | set(islice((node_id for node_id in nodes if node_id not in required), spare))
-        return [node for node_id, node in nodes.items() if node_id in visible]
+        return (
+            [node for node_id, node in nodes.items() if node_id in visible],
+            [node for node_id, node in nodes.items() if node_id not in visible],
+            reasons,
+        )
 
     def observe(node: dict[str, Any], path: Path) -> NativeReadEvidence | None:
         try:
@@ -777,7 +781,7 @@ def project_root(
     if evidence is None:
         completions.clear()
         if historical and not inbox_witness:
-            return [], reasons
+            return [], [], reasons
         if not root["reasons"]:
             root["reasons"].append("no_dated_native_evidence")
     accept(root, evidence)
@@ -882,10 +886,10 @@ def project_root(
                                 seen.add(child)
                                 pending.append(node)
                             elif len(required) == NODE_LIMIT:
-                                return selected_nodes(), reasons
+                                return selected_nodes()
     except READ_ERRORS:
         reasons.add("incomplete_native_tree")
-    return selected_nodes(), reasons
+    return selected_nodes()
 
 
 def usage_snapshot(
@@ -905,6 +909,7 @@ def usage_snapshot(
     registrations = sorted(roster.glob("*/*/registration.json"))
     claude_requests = {}
     nodes, reasons = [], set()
+    omitted = []
     incomplete_hosts = set()
     witnesses = set()
     if historical:
@@ -935,10 +940,11 @@ def usage_snapshot(
             path = Path(registration["log"]).expanduser()
             if not path.is_absolute():
                 raise ValueError()
-            tree, gaps = project_root(
+            tree, undisplayed, gaps = project_root(
                 host, sid, path, cutoff, after, historical, claude_requests, (host, sid) in witnesses
             )
             nodes.extend(tree)
+            omitted.extend(undisplayed)
             reasons.update(gaps)
             if gaps:
                 incomplete_hosts.add(host)
@@ -961,14 +967,15 @@ def usage_snapshot(
             if after is not None
             else "observed_lifetime_counter"
         )
+    inventory = [*nodes, *omitted]
     groups = {}
-    for row in nodes:
+    for row in inventory:
         groups.setdefault(row["host"], []).append(row)
-    duplicate_ids = len({row["id"] for row in nodes}) != len(nodes)
+    duplicate_ids = len({row["id"] for row in inventory}) != len(inventory)
     if duplicate_ids:
         reasons.add("overlapping_roots")
-        duplicates = Counter(row["id"] for row in nodes)
-        incomplete_hosts.update(row["host"] for row in nodes if duplicates[row["id"]] > 1)
+        duplicates = Counter(row["id"] for row in inventory)
+        incomplete_hosts.update(row["host"] for row in inventory if duplicates[row["id"]] > 1)
     totals, output_delegation = {}, {}
     for host, rows in groups.items():
         common = set(TOKEN_FIELDS[host])
@@ -1005,7 +1012,7 @@ def usage_snapshot(
         }
     costs = [row["cost_usd"] for row in nodes if row["parent_id"] is None]
     known_cost = [x for x in costs if x is not None]
-    complete = bool(nodes) and not reasons and all(row["coverage"] == "complete" for row in nodes)
+    complete = bool(nodes) and not reasons and all(row["coverage"] == "complete" for row in inventory)
     return {
         "version": 1,
         "thread_id": thread["thread_id"],
