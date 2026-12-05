@@ -357,6 +357,11 @@ def report(
     roots = [node for node in usage["nodes"] if node["parent_id"] is None]
     owners = registered_by_session(native_owner(node["host"], node["session"]) for node in roots)
     delegation = delegation_records(selected, owners, usage["nodes"])
+    if audit and topic is not None:
+        interval["native_attribution"] = (
+            "Native totals are session-level evidence. The topic selects Inbox records and delegation links."
+        )
+        delegation["unmatched_native_children_scope"] = "native_session"
     if not audit:
         if child_usage is not None:
             native_id = child_usage["selection"]["native_id"]
@@ -499,13 +504,18 @@ def report_markdown(report: dict[str, Any]) -> str:
     if "timeline" in report:
         links = report["delegation"]
         matched = sum(item["native_id"] is not None for item in links["records"])
+        topic_filtered = links.get("unmatched_native_children_scope") == "native_session"
+        if topic_filtered:
+            lines.append(interval["native_attribution"])
+        join_label = "exact topic-linked delegation joins" if topic_filtered else "exact delegation joins"
+        unmatched_label = "unmatched native session children" if topic_filtered else "unmatched native children"
         lines.extend(
             (
                 "",
                 f"{len(report['timeline'])} Inbox events, {len(report['topics'])} topics, "
                 f"{len(report['handoffs'])} handoffs, {len(report['parser_warnings'])} parser warnings.",
-                f"{matched}/{len(links['records'])} exact delegation joins, "
-                f"{len(links['unmatched_native_children'])} unmatched native children.",
+                f"{matched}/{len(links['records'])} {join_label}, "
+                f"{len(links['unmatched_native_children'])} {unmatched_label}.",
                 f"Evidence digest `{report['evidence_digest']}`. Use `--json` for citations and coverage.",
             )
         )

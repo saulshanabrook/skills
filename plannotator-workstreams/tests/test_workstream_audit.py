@@ -595,16 +595,54 @@ class WorkstreamAuditTest(unittest.TestCase):
                 self.assertEqual(raised.exception.code, 1)
                 self.assertEqual(err.getvalue(), "Invalid Inbox message metadata in journal\n")
 
-    def test_topic_filters_inbox_without_narrowing_native_scope(self):
-        with (
-            patch.object(audit, "usage_snapshot", return_value=self.usage) as collect,
-            patch.object(audit, "observe", return_value=None),
+    def test_topic_filters_inbox_but_labels_shared_native_session_evidence(self):
+        self.thread["messages"].extend(
+            [
+                post("msg_second", 4, "T1: Another topic — A separate need → FIX"),
+                post("msg_seconddispatch", 5, f"Topic: msg_second/T1\n\nDelegation: child={LATER} leaf=Deep."),
+            ]
+        )
+        usage = self.usage | {
+            "as_of": OBSERVED.isoformat(),
+            "scope": "native_session",
+            "coverage": "observed",
+            "reasons": [],
+            "totals": {
+                "output_delegation": {
+                    "codex": {"root_output_tokens": 100, "child_output_tokens": 50, "child_output_share": 1 / 3}
+                }
+            },
+            "nodes": [
+                witness | {"observed_span_seconds": None, "reasons": []}
+                for witness in [*self.usage["nodes"], node(LATER, child=True)]
+            ],
+        }
+        for topic, timeline, joined, other in (
+            ("msg_first/T1", ["msg_first", "msg_dispatch"], CHILD, LATER),
+            ("msg_second/T1", ["msg_second", "msg_seconddispatch"], LATER, CHILD),
         ):
-            result = audit.report(self.thread, topic="msg_first/T1", as_of=OBSERVED, audit=True)
-        self.assertEqual([row["id"] for row in result["timeline"]], ["msg_first", "msg_dispatch"])
-        self.assertIsNone(collect.call_args.kwargs["after"])
-        self.assertIsNone(collect.call_args.kwargs["until"])
-        self.assertIn("topic selects Inbox", result["interval"]["native_attribution"])
+            with (
+                self.subTest(topic=topic),
+                patch.object(audit, "usage_snapshot", return_value=usage) as collect,
+                patch.object(audit, "observe", return_value=None),
+            ):
+                result = audit.report(self.thread, topic=topic, as_of=OBSERVED, audit=True)
+                self.assertEqual([row["id"] for row in result["timeline"]], timeline)
+                self.assertIsNone(collect.call_args.kwargs["after"])
+                self.assertIsNone(collect.call_args.kwargs["until"])
+                self.assertEqual(result["usage"]["totals"], usage["totals"])
+                self.assertIn("session-level evidence", result["interval"]["native_attribution"])
+                delegation = result["delegation"]
+                self.assertEqual(
+                    [row["child"] for row in delegation["records"] if row["native_id"] is not None], [joined]
+                )
+                self.assertEqual(delegation["unmatched_native_children_scope"], "native_session")
+                self.assertIn(f"codex:{other}", delegation["unmatched_native_children"])
+                markdown = audit.report_markdown(result)
+                self.assertIn("Native totals are session-level evidence.", markdown)
+                self.assertIn("exact topic-linked delegation joins", markdown)
+                self.assertIn("unmatched native session children", markdown)
+                self.assertIn("| codex | 100 | 50 |", markdown)
 
     def test_ready_labels_provider_fields_cutoff_and_coverage(self):
         example = {
