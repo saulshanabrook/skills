@@ -980,18 +980,28 @@ def usage_snapshot(
             else None
         )
         # These node counters exclude native subtree and completion counters.
-        root_output = child_output = share = None
-        if totals[host] is not None and "output_tokens" in totals[host]:
-            root_output = sum(row["tokens"]["output_tokens"] for row in rows if row["parent_id"] is None)
-            total = totals[host]["output_tokens"]
-            child_output = total - root_output
-            if total > 0:
-                share = child_output / total
+        root_output = child_output = share = known_child = unmetered = total_children = share_min = None
+        roots = [(row["tokens"] or {}).get("output_tokens") for row in rows if row["parent_id"] is None]
+        if host not in incomplete_hosts and roots and all(output is not None for output in roots):
+            children = [(row["tokens"] or {}).get("output_tokens") for row in rows if row["parent_id"] is not None]
+            root_output = sum(output for output in roots if output is not None)
+            known_child = sum(output for output in children if output is not None)
+            unmetered = children.count(None)
+            total_children = len(children)
+            observed = root_output + known_child
+            share_min = known_child / observed if observed else None
+            if not unmetered:
+                child_output = known_child
+                share = share_min
         output_delegation[host] = {
             "scope": "witnessed_native_inventory",
             "root_output_tokens": root_output,
             "child_output_tokens": child_output,
             "child_output_share": share,
+            "known_child_output_tokens": known_child,
+            "unmetered_children": unmetered,
+            "total_children": total_children,
+            "child_output_share_min": share_min,
         }
     costs = [row["cost_usd"] for row in nodes if row["parent_id"] is None]
     known_cost = [x for x in costs if x is not None]

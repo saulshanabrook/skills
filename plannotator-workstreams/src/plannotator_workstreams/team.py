@@ -573,6 +573,27 @@ def unfenced_lines(body: str, *, skip_cards: bool = False) -> Iterator[str | Non
             yield line
 
 
+def question_missing_choices(body: str) -> bool:
+    """Find choice-like content in a picker card with no selectable entries."""
+    in_card = picker = has_choice = expects_choices = False
+    for line in unfenced_lines(body):
+        if line is None:
+            continue
+        if not in_card:
+            if NATIVE_CARD_START.match(line):
+                in_card = True
+                picker = bool(re.fullmatch(r" {0,3}:::[ \t]*question(?:-multi)?[ \t]*", line))
+                has_choice = expects_choices = False
+        elif line.strip() == ":::":
+            if picker and expects_choices and not has_choice:
+                return True
+            in_card = False
+        elif picker:
+            has_choice |= bool(re.match(r" {0,3}- \[[ xX]\][ \t]+\S", line))
+            expects_choices |= bool(re.match(r" {0,3}(?:Recommended:|-[ \t]+\S)", line))
+    return False
+
+
 def stamp_delegation_pins(body: str, *, table_pin: str | None = None) -> str:
     """Persist the policy revision in canonical post records that omit it."""
     if HOST_LABEL.match(body.lstrip("\r\n")):
@@ -690,6 +711,9 @@ def post_lint(body: str, *, delegation_only: bool = False, host: str | None = No
         )
 
     from .workstream_health import CLOSEOUT
+
+    if question_missing_choices(content):
+        diagnostics.append("Use - [ ] before each choice in a question card so the Inbox renders selectable options.")
 
     content_lines = unfenced_lines(content, skip_cards=True)
     if content == body:

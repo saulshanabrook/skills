@@ -208,6 +208,10 @@ class NativeUsageTests(unittest.TestCase):
                 "root_output_tokens": 1,
                 "child_output_tokens": 1,
                 "child_output_share": 0.5,
+                "known_child_output_tokens": 1,
+                "unmetered_children": 0,
+                "total_children": 1,
+                "child_output_share_min": 0.5,
             },
         )
         content = notice["message"]["content"]
@@ -618,6 +622,10 @@ class NativeUsageTests(unittest.TestCase):
                         "root_output_tokens": output,
                         "child_output_tokens": 0,
                         "child_output_share": share,
+                        "known_child_output_tokens": 0,
+                        "unmetered_children": 0,
+                        "total_children": 0,
+                        "child_output_share_min": share,
                     },
                 )
 
@@ -657,12 +665,49 @@ class NativeUsageTests(unittest.TestCase):
                 "root_output_tokens": 12,
                 "child_output_tokens": 8,
                 "child_output_share": 0.4,
+                "known_child_output_tokens": 8,
+                "unmetered_children": 0,
+                "total_children": 2,
+                "child_output_share_min": 0.4,
             },
         )
         with patch.object(usage, "NODE_LIMIT", 2):
             totals = self.snapshot(after=CUTOFF)["totals"]
         breakdown = totals["output_delegation"]["agy"]
         self.assertTrue(all(value is None for key, value in breakdown.items() if key != "scope"))
+
+    def test_output_delegation_preserves_lower_bound_with_unmetered_child(self):
+        root = self.home / "projects/proj" / f"{ROOT}.jsonl"
+        self.register("claude", root)
+        children = root.parent / ROOT / "subagents"
+        for path, output in ((root, 6), (children / "agent-a123456.jsonl", 4)):
+            self.log(
+                path,
+                {
+                    "type": "assistant",
+                    "sessionId": ROOT,
+                    "timestamp": AT,
+                    "isSidechain": path != root,
+                    **({"agentId": "a123456"} if path != root else {}),
+                    "message": {"id": path.stem, "usage": {"input_tokens": 3, "output_tokens": output}},
+                },
+            )
+        self.log(children / "agent-a765432.jsonl")
+        totals = self.snapshot()["totals"]
+        self.assertIsNone(totals["tokens"]["claude"])
+        self.assertEqual(
+            totals["output_delegation"]["claude"],
+            {
+                "scope": "witnessed_native_inventory",
+                "root_output_tokens": 6,
+                "child_output_tokens": None,
+                "child_output_share": None,
+                "known_child_output_tokens": 4,
+                "unmetered_children": 1,
+                "total_children": 2,
+                "child_output_share_min": 0.4,
+            },
+        )
 
     def test_codex_compactions_are_witnessed_per_selected_session(self):
         marker = {"type": "compacted", "timestamp": LATER, "payload": {"message": "PRIVATE"}}

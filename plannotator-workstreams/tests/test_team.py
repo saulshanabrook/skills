@@ -148,6 +148,22 @@ class PostLintTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertTrue(any(line.startswith(warning) for line in team.post_lint(body)))
 
+    def test_question_choice_lint(self):
+        for card in ("question", "question-multi"):
+            for content in ("- Option", "Recommended: Option"):
+                with self.subTest(card=card, content=content):
+                    self.assertTrue(team.post_lint(f":::{card}\nWhich?\n{content}\n:::"))
+        for body in (
+            ":::question\nWhat happened?\n:::",
+            ":::question-text\nWhat happened?\n- Context\n:::",
+            ":::question\nWhich?\n- [ ] Option\nRecommended: Option\n:::",
+            ":::question-multi\nWhich?\n- [x] Settled\n:::",
+            "```markdown\n:::question\nWhat happened?\n- Example\n:::\n```",
+            ":::question\nWhat happened?\n```text\n- Example\n```\n:::",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(team.post_lint(body), [])
+
     def test_retired_marker_lint_stops_at_the_first_body_boundary(self):
         retired = "Checked: pytest passed.\ndropped: Old wording."
         self.assertEqual(

@@ -703,6 +703,15 @@ class WorkstreamAuditTest(unittest.TestCase):
                         "agy": {"root_output_tokens": 15, "child_output_tokens": 0, "child_output_share": 0.0},
                         "claude": {"root_output_tokens": 3, "child_output_tokens": 2, "child_output_share": 0.4},
                         "codex": {"root_output_tokens": None, "child_output_tokens": None, "child_output_share": None},
+                        "partial": {
+                            "root_output_tokens": 2,
+                            "child_output_tokens": None,
+                            "child_output_share": None,
+                            "known_child_output_tokens": 1,
+                            "unmetered_children": 1,
+                            "total_children": 2,
+                            "child_output_share_min": 1 / 3,
+                        },
                     }
                 },
             }
@@ -713,6 +722,7 @@ class WorkstreamAuditTest(unittest.TestCase):
         self.assertIn("| agy | 15 | 0 | 0.0% |", table)
         self.assertIn("| claude | 3 | 2 | 40.0% |", table)
         self.assertIn("| codex | unknown | unknown | unknown |", table)
+        self.assertIn("| partial | 2 | 1 known | >= 33.3% (1/2 children unmetered) |", table)
         self.assertIn("Observed compactions: 3", table)
         self.assertIn("Observed compactions: unknown", table)
         self.assertIn("Planner-emitted tool calls: 0", table)

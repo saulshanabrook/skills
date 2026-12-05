@@ -541,6 +541,14 @@ def report_markdown(report: dict[str, Any]) -> str:
             root = root if root is not None else "unknown"
             child = child if child is not None else "unknown"
             share = f"{share:.1%}" if share is not None else "unknown"
+            if unmetered := counts.get("unmetered_children"):
+                known = counts["known_child_output_tokens"]
+                child = f"{known} known"
+                if counts["child_output_share_min"] is not None:
+                    # Round the lower bound down so the printed inequality holds.
+                    tenths = known * 1000 // (root + known)
+                    share = f">= {tenths / 10:.1f}%"
+                share += f" ({unmetered}/{counts['total_children']} children unmetered)"
             lines.append(f"| {host} | {root} | {child} | {share} |")
     lines.extend(
         (
