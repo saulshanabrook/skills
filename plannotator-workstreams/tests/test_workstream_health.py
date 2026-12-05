@@ -544,22 +544,28 @@ class ActiveIdleTest(unittest.TestCase):
         codex = activity["hosts"][2]
         self.assertFalse(activity["roster_known"])
         self.assertEqual(activity["idle"], "unknown")
-        self.assertEqual(codex["auth_failure"], failure)
+        self.assertEqual(codex["auth_failures"], [failure | {"session": self.sessions[2]["session"]}])
         self.assertEqual(codex["progress_at"], at)
         self.assertEqual(codex["state"], "unknown")
         self.assertIn("native authorization failure", codex["reasons"])
         self.assertNotIn("completion", codex)
 
         self.sessions.append(self.sessions[2] | {"session": str(UUID(int=4)), "native": None})
-        self.assertEqual(self.snapshot()["activity"]["hosts"][2]["auth_failure"], failure)
+        self.assertEqual(
+            self.snapshot()["activity"]["hosts"][2]["auth_failures"],
+            [failure | {"session": self.sessions[2]["session"]}],
+        )
         self.sessions[-1]["native"] = {"auth_failure": failure}
-        self.assertNotIn("auth_failure", self.snapshot()["activity"]["hosts"][2])
+        self.assertEqual(
+            self.snapshot()["activity"]["hosts"][2]["auth_failures"],
+            [failure | {"session": row["session"]} for row in self.sessions[2:]],
+        )
         self.sessions.pop()
 
         self.sessions[2]["native"] = {"successful_turn_at": at}
         codex = self.snapshot()["activity"]["hosts"][2]
-        self.assertEqual(codex["successful_turn_at"], at)
-        self.assertNotIn("auth_failure", codex)
+        self.assertEqual(codex["successful_turns"], {self.sessions[2]["session"]: at})
+        self.assertNotIn("auth_failures", codex)
         self.assertEqual(codex["state"], "unknown")
 
     def test_stall_projection_exposes_person_wait_without_changing_agent_idle_gate(self):

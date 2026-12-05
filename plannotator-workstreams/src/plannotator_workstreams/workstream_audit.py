@@ -5,6 +5,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from . import team
@@ -74,10 +75,12 @@ def observe(
     inspect_native: bool = False,
     bounded_native: bool = False,
     entries: team.DecisionEntries | None = None,
+    data_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Live evidence, optionally using the status view's bounded native read."""
     now = now or datetime.now(UTC)
-    sessions = runtime_and_usage(thread, now, include_native=inspect_native, bounded_native=bounded_native)
+    options = {"data_dir": data_dir} if data_dir is not None else {}
+    sessions = runtime_and_usage(thread, now, include_native=inspect_native, bounded_native=bounded_native, **options)
     snapshot = health_snapshot(thread, now=now, sessions=sessions, entries=entries)
     activity = snapshot["activity"]
     visible = {(row["host"], row["sessions"][0]): row for row in activity.get("hosts", ()) if len(row["sessions"]) == 1}
@@ -116,6 +119,8 @@ def observe(
             "state_reason": reason,
             "last_post": {"at": post[0].isoformat(), "source": post[1]} if post else None,
         }
+        if auth := (row.get("native") or {}).get("auth_failure"):
+            host["auth_failure"] = auth
         if inspect_native:
             host["idle_evidence"] = {
                 "source": boundary.get("source"),

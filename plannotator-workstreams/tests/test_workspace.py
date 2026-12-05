@@ -1384,7 +1384,7 @@ class WorkspaceTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             workspace.main()
-        self.assertEqual([call.kwargs for call in native.call_args_list[:1]], [{"bounded_native": True}])
+        self.assertEqual(native.call_args_list[0].kwargs, {"bounded_native": True, "data_dir": self.root})
         self.assertTrue(native.call_args.kwargs["inspect_native"])
         self.assertEqual(native.call_args.kwargs["now"].isoformat(), "2026-11-28T02:00:00+00:00")
         payload = json.loads(out.getvalue())
@@ -1400,6 +1400,91 @@ class WorkspaceTest(unittest.TestCase):
         )
         self.assertEqual(payload["observation"]["findings"][0]["source"], "msg_fix")
         self.assertEqual(payload["observation"]["quota"]["codex"]["reason"], "cache file missing")
+
+    def test_status_reports_local_stall_and_native_authentication_diagnostics(self):
+        at = "2026-11-28T01:00:00+00:00"
+        degraded = {"first_at": at, "reason": "Inbox window unavailable"}
+        auth = {"kind": "unauthorized", "at": at}
+        record = {"thread_id": self.thread, "messages": []}
+        observation = {
+            "as_of": at,
+            "idle": "unknown",
+            "findings": [],
+            "sessions": [
+                {
+                    "host": "codex",
+                    "session": str(uuid4()),
+                    "presence": "live",
+                    "delivery_enabled": True,
+                    "idle": "unknown",
+                    "last_post": None,
+                    "auth_failure": auth,
+                }
+            ],
+        }
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        read = self.patch(workspace.team, "read_window_decisions", return_value=record)
+        observe = self.patch(workspace, "observe", return_value=observation)
+        local = self.patch(workspace.stall_supervisor, "degraded_status", return_value=degraded)
+        args = ["workstream", "status", self.thread, "--project", str(self.root)]
+        diagnostics = (f"Inbox sampling degraded since {at}", "Codex authentication failed. Sign in again in Codex.")
+        error = "Could not refresh decisions for msg_first: Inbox returned HTTP 503"
+
+        for failing in (False, True):
+            read.side_effect = ValueError(error) if failing else None
+            for mode in ("--plain", "--json"):
+                with (
+                    self.subTest(failing=failing, mode=mode),
+                    patch.object(sys, "argv", [*args, mode]),
+                    contextlib.redirect_stdout(io.StringIO()) as output,
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    observe.reset_mock()
+                    if failing:
+                        with self.assertRaises(SystemExit) as exc:
+                            workspace.main()
+                        self.assertEqual(exc.exception.code, 1)
+                        self.assertIn(error, stderr.getvalue())
+                        observe.assert_not_called()
+                    else:
+                        workspace.main()
+                    if mode == "--json":
+                        payload = json.loads(output.getvalue())
+                        self.assertEqual(payload["observation"]["stall_supervisor"], degraded)
+                        if failing:
+                            self.assertEqual(payload["error"], error)
+                            self.assertNotIn("projection", payload)
+                            self.assertNotIn("sessions", payload["observation"])
+                        else:
+                            self.assertEqual(payload["observation"]["sessions"][0]["auth_failure"], auth)
+                    elif failing:
+                        self.assertIn(diagnostics[0], stderr.getvalue())
+                    else:
+                        for diagnostic in diagnostics:
+                            self.assertIn(diagnostic, output.getvalue())
+                    local.assert_called_with(self.thread, self.root)
+
+        async def read_browser(app):
+            async with app.run_test(size=(100, 24)) as pilot:
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                status = app.screen.query_one("#index-status", Static)
+                self.assertIn(diagnostics[0], str(status.content))
+                self.assertIn(error, str(status.content))
+                self.assertGreaterEqual(status.size.height, 3)
+                read.side_effect = None
+                app.request_refresh()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                summary = str(app.screen.query_one("#index-summary", Static).content)
+                for diagnostic in diagnostics:
+                    self.assertIn(diagnostic, summary)
+                self.assertNotIn(error, str(status.content))
+
+        with patch.object(
+            DecisionBrowser, "run", autospec=True, side_effect=lambda app: asyncio.run(read_browser(app))
+        ):
+            workspace.browse_workstreams(self.thread, self.root)
 
     def test_each_status_selector_lists_exactly_the_rows_counted_in_the_header(self):
         sid = str(uuid4())

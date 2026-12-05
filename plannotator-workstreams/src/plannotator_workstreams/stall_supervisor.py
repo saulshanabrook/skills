@@ -28,6 +28,8 @@ MAX_SAMPLE_GAP = 3 * MIN_SAMPLE_GAP
 MAX_SAMPLE_AGE = timedelta(seconds=15)
 STALL_AFTER = timedelta(seconds=60)
 NUDGE_INTERVAL = timedelta(minutes=15)
+ADVISORY_AFTER = timedelta(hours=4)
+SAMPLE_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError)
 
 
 @dataclass(frozen=True)
@@ -116,6 +118,20 @@ def lease_state(path: Path, project: Path) -> dict[str, Any]:
     return state
 
 
+def degraded_status(thread: str, project: Path | None) -> dict[str, str] | None:
+    """Read the current local diagnostic independently of the Inbox window."""
+    try:
+        state = json.loads((team.roster_dir(thread) / "stall.json").read_text())
+        if not state["epoch"] or (project is not None and Path(state["project"]) != project.resolve()):
+            return None
+        degraded = state.get("degraded")
+        if degraded and stamp(degraded.get("first_at")) and isinstance(degraded.get("reason"), str):
+            return {"first_at": degraded["first_at"], "reason": degraded["reason"]}
+    except OSError, ValueError, TypeError, KeyError, AttributeError:
+        pass
+    return None
+
+
 def start(thread: str, project: Path) -> None:
     project = project.resolve(strict=True)
     roster = team.roster_dir(thread)
@@ -160,6 +176,7 @@ def pause(thread: str, project: Path) -> None:
         state = lease_state(path, project.resolve(strict=True))
         if state["epoch"] is not None:
             state["epoch"] = None
+            state.pop("degraded", None)
             team.save(path, state)
 
 
@@ -172,14 +189,22 @@ class Supervisor:
         self.gate = self.roster / "stall-state.lock"
         self.inbox = data / "inbox" / "inbox.json"
         self.data = data
+        self.problem: tuple[str, datetime] | None = None
 
-    def sample(self, thread: team.InboxThread, journal: Path, epoch: str) -> Sample | None:
+    def coverage(self, thread: team.InboxThread) -> tuple[dict[str, Any], datetime] | None:
         for index, message in enumerate(thread["messages"], 1):
             validate_message(message, index)
             if message.get("thread_id", self.thread) != self.thread:
                 return None
         sampled_at = datetime.now(UTC)
         observation = stall_evidence(thread, sampled_at)
+        if not timedelta(0) <= datetime.now(UTC) - sampled_at <= MAX_SAMPLE_AGE:
+            return None
+        return observation, sampled_at
+
+    def sample(
+        self, thread: team.InboxThread, journal: Path, epoch: str, observation: dict[str, Any], sampled_at: datetime
+    ) -> Sample | None:
         registered = registrations(self.thread, journal, project=self.project)
         candidate = candidate_for(thread, observation, registered)
         if candidate is None or not timedelta(0) <= datetime.now(UTC) - sampled_at <= MAX_SAMPLE_AGE:
@@ -192,35 +217,200 @@ class Supervisor:
         epoch = lease_state(self.path, self.project)["epoch"]
         if epoch is None:
             return None, False
+        try:
+            sample, running, reason = self.check(previous, epoch)
+        except SAMPLE_ERRORS:
+            self.record_degradation(epoch, "Stall supervision could not read the Inbox or complete a sample.")
+            raise
+        self.record_degradation(epoch, reason)
+        return sample, running
+
+    def check(self, previous: Sample | None, epoch: str) -> tuple[Sample | None, bool, str | None]:
         thread = team.read_window_decisions(self.inbox, self.thread, self.project)
         if thread.get("resolved_at"):
             with team.lock(self.gate):
                 state = lease_state(self.path, self.project)
                 if state["epoch"] == epoch:
                     state["epoch"] = None
+                    state.pop("degraded", None)
                     team.save(self.path, state)
-            return None, False
+            return None, False, None
         refresh_quota()
         journal = team.journal_for(self.project, data_dir=self.data)
-        sample = self.sample(thread, journal, epoch)
+        coverage = self.coverage(thread)
+        if coverage is None:
+            return None, True, "Stall supervision could not obtain a fresh sample."
+        observation, sampled_at = coverage
+        unknown = observation["state"] == "active" and observation.get("idle") == "unknown"
+        reason = "Stall supervision cannot verify native idle coverage." if unknown else None
+        self.advise(thread, journal, observation, epoch, sampled_at)
+        sample = self.sample(thread, journal, epoch, observation, sampled_at)
         if sample is None:
-            return None, True
+            return None, True, reason
         if previous is None or previous.epoch != sample.epoch:
-            return sample, True
+            return sample, True, reason
         if (previous.candidate, previous.fingerprint) != (sample.candidate, sample.fingerprint):
             # An edit can preserve its original timestamp. A changed live snapshot is new evidence.
-            return replace(sample, changed_at=sample.observed_at), True
+            return replace(sample, changed_at=sample.observed_at), True, reason
         sample = replace(sample, changed_at=previous.changed_at)
         if not MIN_SAMPLE_GAP <= sample.observed_at - previous.observed_at <= MAX_SAMPLE_GAP or (
             sample.changed_at is not None and previous.observed_at - sample.changed_at < STALL_AFTER
         ):
-            return sample, True
+            return sample, True, reason
         self.nudge(thread, journal, sample)
-        return sample, True
+        return sample, True, reason
+
+    def record_degradation(self, epoch: str, reason: str | None) -> None:
+        now = datetime.now(UTC)
+        first_at = self.problem[1] if self.problem and self.problem[0] == epoch else now
+        self.problem = (epoch, first_at) if reason else None
+        with team.lock(self.gate):
+            state = lease_state(self.path, self.project)
+            if state["epoch"] != epoch:
+                return
+            previous = state.get("degraded")
+            if reason is None:
+                if previous is not None:
+                    del state["degraded"]
+                    team.save(self.path, state)
+            elif previous or now - first_at >= MIN_SAMPLE_GAP:
+                degraded = {"first_at": previous["first_at"] if previous else first_at.isoformat(), "reason": reason}
+                if previous != degraded:
+                    state["degraded"] = degraded
+                    team.save(self.path, state)
+
+    def advise(
+        self, thread: team.InboxThread, journal: Path, observation: dict[str, Any], epoch: str, sampled_at: datetime
+    ) -> None:
+        if observation["state"] != "active" or observation.get("person_wait"):
+            return
+        source = observation["source"]
+        if not team.THREAD_ID.fullmatch(source):
+            return
+        hosts = observation.get("hosts", ())
+        codex = next((row for row in hosts if row["host"] == "codex"), {})
+        real_posts = [
+            post
+            for post in thread["messages"]
+            if post["author"]["kind"] in ("agent", "person")
+            and not (post.get("idempotency_key") or "").startswith(team.STALL_KEY_PREFIX)
+        ]
+        fingerprint = thread_fingerprint({"messages": real_posts})
+        progress = [stamp(post.get("updated_at") or post.get("created_at")) for post in real_posts]
+        dated = bool(progress) and all(at is not None and at <= sampled_at for at in progress)
+        for row in hosts:
+            completion = row.get("completion", {})
+            for value in (row.get("progress_at"), completion.get("progress_at"), completion.get("at")):
+                if (at := stamp(value)) is not None and at <= sampled_at:
+                    progress.append(at)
+        last_progress = max((at for at in progress if at is not None and at <= sampled_at), default=sampled_at)
+        with team.lock(self.gate):
+            state = lease_state(self.path, self.project)
+            if state["epoch"] != epoch:
+                return
+            clock = state.get("advisory_progress")
+            if clock is None or clock["fingerprint"] != fingerprint:
+                # An observed edit with unchanged timestamps is still real journal activity.
+                changed_at = sampled_at if clock is not None else last_progress
+                clock = {"fingerprint": fingerprint, "at": changed_at.isoformat()}
+                state["advisory_progress"] = clock
+                team.save(self.path, state)
+            if (changed_at := stamp(clock["at"])) is not None:
+                last_progress = max(last_progress, changed_at)
+
+            attempt = state["attempts"].get(source, {})
+            for nudge in state["attempts"].values():
+                if nudge.get("receipt") and (nudge_at := stamp(nudge.get("receipt_at") or state["last_attempt"])):
+                    last_progress = max(last_progress, nudge_at)
+
+            failures = codex.get("auth_failures", ())
+            successful = codex.get("successful_turns", {})
+            registered = registrations(self.thread, journal, project=self.project) if failures or successful else {}
+            auth_candidates = [
+                (at, session)
+                for failure in failures
+                if failure.get("kind") == "unauthorized"
+                and isinstance(session := failure.get("session"), str)
+                and registered.get(session) == Owner("codex", session)
+                and (at := stamp(failure.get("at"))) is not None
+                and at <= sampled_at
+            ]
+            failed_at, auth_id = max(auth_candidates, default=(sampled_at, ""))
+            advisories = state.setdefault("advisories", {})
+            for session, at in successful.items():
+                episode = advisories.get(session)
+                if (
+                    episode
+                    and registered.get(session) == Owner("codex", session)
+                    and (began := stamp(episode["at"]))
+                    and (recovered := stamp(at))
+                    and recovered > began
+                ):
+                    del advisories[session]
+                    team.save(self.path, state)
+            scope = auth_id or source
+            previous = advisories.get(scope)
+            if not auth_id and previous and (began := stamp(previous["at"])) is not None and last_progress > began:
+                del advisories[scope]
+                team.save(self.path, state)
+                previous = None
+
+            if auth_id:
+                text = "Codex authentication failed. Sign in again in Codex, then resume this workstream."
+            else:
+                unknown = observation.get("idle") == "unknown"
+                if not dated or not (unknown or attempt.get("receipt")) or sampled_at - last_progress < ADVISORY_AFTER:
+                    return
+                reasons = sorted({reason for row in hosts for reason in row.get("reasons", ())})
+                text = "Workstreams could not verify progress for at least four hours."
+                if reasons:
+                    text += f" Observed: {', '.join(reasons)}."
+
+            if previous and previous.get("receipt"):
+                return
+            current = team.read_window_decisions(self.inbox, self.thread, self.project)
+            if (
+                current.get("resolved_at")
+                or thread_fingerprint(current) != thread_fingerprint(thread)
+                or not timedelta(0) <= datetime.now(UTC) - sampled_at <= MAX_SAMPLE_AGE
+            ):
+                return
+            if auth_id and registrations(self.thread, journal, project=self.project).get(auth_id) != Owner(
+                "codex", auth_id
+            ):
+                return
+            if previous is None:
+                previous = {
+                    "at": (failed_at if auth_id and failed_at is not None else sampled_at).isoformat(),
+                    "key": f"{team.STALL_KEY_PREFIX}{self.thread}/{source}{team.STALL_ADVISORY_SEGMENT}{uuid4()}",
+                    "body": f"To: person\n\n{text}",
+                }
+                advisories[scope] = previous
+                team.save(self.path, state)
+            previous["receipt"] = self.send(previous["key"], previous["body"], "advisory")
+            team.save(self.path, state)
+
+    def send(self, key: str, body: str, label: str) -> str:
+        """Append inside the supervisor's gate and verify the exact thread receipt."""
+        receipt = team.send_launcher_message(
+            {"project_path": str(self.project), "reply_to": self.thread, "body": body, "idempotency_key": key},
+            timeout=5,
+        )
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("thread_id") != self.thread
+            or not isinstance(receipt.get("message_id"), str)
+            or not team.THREAD_ID.fullmatch(receipt["message_id"])
+        ):
+            raise ValueError(f"Stall {label} unconfirmed")
+        return receipt["message_id"]
 
     def nudge(self, thread: team.InboxThread, journal: Path, sample: Sample) -> None:
         # Native reads can take time. Do them before the pause/send gate, and reject any intervening progress.
-        fresh = self.sample(thread, journal, sample.epoch)
+        coverage = self.coverage(thread)
+        if coverage is None:
+            return
+        fresh = self.sample(thread, journal, sample.epoch, *coverage)
         if fresh is None or fresh.candidate != sample.candidate:
             return
         source, owner = fresh.candidate.source, fresh.candidate.owner
@@ -258,23 +448,8 @@ class Supervisor:
             state["last_attempt"] = now.isoformat()
             state["attempts"][source] = {"key": key}
             team.save(self.path, state)
-            receipt = team.send_launcher_message(
-                {
-                    "project_path": str(self.project),
-                    "reply_to": self.thread,
-                    "body": team.stall_body(owner.host, source),
-                    "idempotency_key": key,
-                },
-                timeout=5,
-            )
-            if (
-                not isinstance(receipt, dict)
-                or receipt.get("thread_id") != self.thread
-                or not isinstance(receipt.get("message_id"), str)
-                or not team.THREAD_ID.fullmatch(receipt["message_id"])
-            ):
-                raise ValueError("Stall nudge unconfirmed")
-            state["attempts"][source]["receipt"] = receipt["message_id"]
+            state["attempts"][source]["receipt"] = self.send(key, team.stall_body(owner.host, source), "nudge")
+            state["attempts"][source]["receipt_at"] = datetime.now(UTC).isoformat()
             team.save(self.path, state)
 
 
@@ -290,7 +465,7 @@ def main() -> None:
         while True:
             try:
                 previous, running = supervisor.tick(previous)
-            except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
+            except SAMPLE_ERRORS as exc:
                 frame = extract_tb(exc.__traceback__)[-1]
                 error = f"{type(exc).__name__} in {Path(frame.filename).name}:{frame.lineno} ({frame.name})"
                 if error != last_error:

@@ -909,6 +909,19 @@ def lane_heading(name: str, lane: Lane) -> str:
     return f"{LANE_LABELS[name]} {'?' if lane.count is None else lane.count}"
 
 
+def status_diagnostics(observation: Mapping[str, Any]) -> list[str]:
+    lines = []
+    if degraded := observation.get("stall_supervisor"):
+        lines.append(f"Inbox sampling degraded since {degraded['first_at']} · {degraded['reason']}")
+    for session in observation.get("sessions", ()):
+        if session["host"] != "codex":
+            continue
+        auth = session.get("auth_failure") or {}
+        if auth.get("kind") == "unauthorized" and isinstance(at := auth.get("at"), str):
+            lines.append(f"Codex authentication failed. Sign in again in Codex. · {at}")
+    return lines
+
+
 if TYPE_CHECKING:
 
     @overload
@@ -952,6 +965,7 @@ def status_header(
         secondary.append(("Active · all expected hosts idle", "ansi_bright_red"))
     if secondary:
         lines.append(line(*secondary))
+    lines.extend(line((diagnostic, "ansi_bright_yellow")) for diagnostic in status_diagnostics(observation))
     now = stamp(observation["as_of"])
     for pending in observation.get("pending_pieces", ()):
         missing = ", ".join(pending["missing"])
@@ -1738,7 +1752,7 @@ def decision_snapshot(thread: dict[str, Any], projection: Projection) -> Decisio
 
 def browse_workstreams(thread: str | None = None, project: Path | None = None, item: str | None = None) -> None:
     try:
-        from .decision_browser import DecisionBrowser
+        from .decision_browser import DecisionBrowser, DecisionRefreshError
     except ModuleNotFoundError as exc:
         if exc.name != "textual":
             raise
@@ -1753,10 +1767,21 @@ def browse_workstreams(thread: str | None = None, project: Path | None = None, i
 
         def refresh() -> DecisionSnapshot:
             nonlocal previous, registered, projection, previous_board, snapshot
-            record = team.read_window_decisions(inbox_file, thread_id, root)
+            try:
+                record = team.read_window_decisions(inbox_file, thread_id, root)
+            except (OSError, ValueError) as exc:
+                if degraded := stall_supervisor.degraded_status(thread_id, root):
+                    diagnostics = status_diagnostics({"stall_supervisor": degraded})
+                    raise DecisionRefreshError("\n".join([*diagnostics, str(exc)])) from exc
+                raise
             observation = observe(
-                record, bounded_native=True, entries=projection.entries if projection and record == previous else None
+                record,
+                bounded_native=True,
+                entries=projection.entries if projection and record == previous else None,
+                data_dir=data_dir,
             )
+            if degraded := stall_supervisor.degraded_status(thread_id, root):
+                observation["stall_supervisor"] = degraded
             if (now := stamp(observation["as_of"])) is not None:
                 observation["quota"] = cached_quota(now)
             current_owners = registered_by_session(
@@ -2014,7 +2039,22 @@ def status_command(
         browse_workstreams(thread, project, item)
         return
     data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True).strip())
-    record = team.read_window_decisions(data_dir / "inbox" / "inbox.json", thread, project)
+    try:
+        record = team.read_window_decisions(data_dir / "inbox" / "inbox.json", thread, project)
+    except (OSError, ValueError) as exc:
+        if degraded := stall_supervisor.degraded_status(thread, project):
+            observation = {"stall_supervisor": degraded}
+            if as_json:
+                print(
+                    json.dumps(
+                        {"version": 2, "thread_id": thread, "observation": observation, "error": str(exc)},
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                print(*status_diagnostics(observation), sep="\n", file=sys.stderr)
+        raise
     if show_aim:
         projection, _ = status_projection(record, data_dir, {})
         aim = projection.entries.aim
@@ -2022,7 +2062,7 @@ def status_command(
             raise ValueError(f"No current aim recorded for {thread}.")
         print(aim.text)
         return
-    observation = observe(record, bounded_native=True) if as_json or not item else None
+    observation = observe(record, bounded_native=True, data_dir=data_dir) if as_json or not item else None
     registered = (
         registered_by_session(native_owner(session["host"], session["session"]) for session in observation["sessions"])
         if observation is not None
@@ -2037,7 +2077,11 @@ def status_command(
         raise ValueError(f"No decision record matches {item!r}. Run workstream status THREAD to see the rows.")
     if as_json and not view:
         assert observation is not None
-        observation = observe(record, now=stamp(observation["as_of"]), inspect_native=True, entries=projection.entries)
+        observation = observe(
+            record, now=stamp(observation["as_of"]), inspect_native=True, entries=projection.entries, data_dir=data_dir
+        )
+    if observation is not None and not view and (degraded := stall_supervisor.degraded_status(thread, project)):
+        observation = observation | {"stall_supervisor": degraded}
     if observation is not None and (as_json or not view) and (now := stamp(observation["as_of"])) is not None:
         observation = observation | {"quota": cached_quota(now)}
     if as_json:

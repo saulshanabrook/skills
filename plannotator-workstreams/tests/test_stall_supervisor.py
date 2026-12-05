@@ -908,3 +908,218 @@ def test_worker_logs_error_location_without_the_exception_message(running, monke
     assert "ValueError in test_stall_supervisor.py:" in detail
     assert "(sample)" in detail
     assert "private fake payload" not in detail
+
+
+def test_unknown_coverage_advises_person_once_after_four_hours(running, monkeypatch):
+    worker, root, _, _, window, clock, send, _ = running
+    start = datetime.fromisoformat(window["messages"][0]["created_at"])
+    observation = {
+        "state": "active",
+        "source": SOURCE,
+        "idle": "unknown",
+        "hosts": [{"host": "agy", "reasons": ["native idle boundary unavailable"]}],
+    }
+    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
+    clock.now.return_value = start + stalls.ADVISORY_AFTER - timedelta(seconds=30)
+    assert worker.tick(None) == (None, True)
+    send.assert_not_called()
+    assert stalls.degraded_status(THREAD, root) is None
+    clock.now.return_value += timedelta(seconds=30)
+    # An earlier supervisor envelope is machine traffic even when its metadata looks human.
+    window["messages"].append(
+        event(
+            "msg_machine",
+            clock.now().isoformat(),
+            author={"kind": "person"},
+            idempotency_key=f"{team.STALL_KEY_PREFIX}{THREAD}/{SOURCE}/agy/{SID}",
+        )
+    )
+    assert worker.tick(None) == (None, True)
+    assert stalls.degraded_status(THREAD, root)["reason"] == "Stall supervision cannot verify native idle coverage."
+    send.assert_called_once()
+    payload = send.call_args.args[0]
+    assert payload["body"].startswith("To: person\n\nWorkstreams could not verify progress")
+    assert "native idle boundary unavailable" in payload["body"]
+    advisory = event("msg_advisory", body=payload["body"], idempotency_key=payload["idempotency_key"], reply_to=THREAD)
+    for host in team.HOSTS:
+        assert team.notices([advisory], str(UUID(int=2)), host) == ("", None)
+    clock.now.return_value += timedelta(hours=8)
+    stalls.Supervisor(THREAD, root, root).tick(None)
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_auth_advisory_rechecks_window_and_survives_repeated_failed_wakes(running, monkeypatch):
+    worker, _, _, _, window, clock, send, _ = running
+    codex = {
+        "host": "codex",
+        "sessions": [SID, str(UUID(int=3))],
+        "auth_failures": [
+            {"kind": "unauthorized", "at": (NOW - timedelta(seconds=1)).isoformat(), "session": SID},
+            {"kind": "unauthorized", "at": NOW.isoformat(), "session": str(UUID(int=3))},
+        ],
+    }
+    observation = {"state": "active", "source": SOURCE, "idle": "unknown", "hosts": [codex], "person_wait": True}
+    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
+    assert worker.tick(None) == (None, True)
+    send.assert_not_called()
+    observation["person_wait"] = False
+    team.read_window_decisions.side_effect = [window, window | {"resolved_at": NOW.isoformat()}]
+    assert worker.tick(None) == (None, True)
+    send.assert_not_called()
+    team.read_window_decisions.side_effect = None
+    assert worker.tick(None) == (None, True)
+    assert "Sign in again in Codex" in send.call_args.args[0]["body"]
+    clock.now.return_value += timedelta(minutes=5)
+    codex["auth_failures"][0]["at"] = clock.now().isoformat()
+    observation["source"] = "msg_second"
+    window["messages"].append(event("msg_second", clock.now().isoformat()))
+    assert worker.tick(None) == (None, True)
+    send.assert_called_once()
+
+    # An independently verified successful completion ends the auth outage.
+    del codex["auth_failures"]
+    codex["successful_turns"] = {SID: clock.now().isoformat()}
+    worker.tick(None)
+    clock.now.return_value += timedelta(minutes=5)
+    codex["auth_failures"] = [{"kind": "unauthorized", "at": clock.now().isoformat(), "session": SID}]
+    worker.tick(None)
+    assert send.call_count == 2
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_known_auth_is_not_suppressed_by_earlier_unknown_silence(running, monkeypatch):
+    worker, _, _, _, _, clock, send, _ = running
+    codex = {"host": "codex", "sessions": [SID], "reasons": ["native idle boundary unavailable"]}
+    observation = {"state": "active", "source": SOURCE, "idle": "unknown", "hosts": [codex]}
+    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
+    clock.now.return_value += stalls.ADVISORY_AFTER
+    worker.tick(None)
+    assert "could not verify progress" in send.call_args.args[0]["body"]
+
+    codex["auth_failures"] = [{"kind": "unauthorized", "at": NOW.isoformat(), "session": SID}]
+    worker.tick(None)
+    assert "Sign in again in Codex" in send.call_args.args[0]["body"]
+    assert send.call_count == 2
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_bounded_status_can_report_offline_codex_auth_failure(running, monkeypatch):
+    worker, _, member, _, window, clock, _, _ = running
+    registration = json.loads((member / "registration.json").read_text())
+    log = worker.project / registration["log"]
+    meta, terminal = [json.loads(line) for line in log.read_text().splitlines()]
+    terminal["payload"]["error"] = {"codex_error_info": "unauthorized"}
+    log.write_text(json.dumps(meta) + "\n" + json.dumps(terminal) + "\n")
+    monkeypatch.setattr(workstream_health, "is_session_live", lambda _: False)
+    monkeypatch.setattr(workstream_health, "STATUS_NATIVE_SECONDS", 1)
+    project_dir = worker.data / "inbox" / "projects" / "prj_test"
+    project_dir.mkdir(parents=True)
+    team.save(project_dir / "project.json", {"root": str(worker.project)})
+    expected_journal = project_dir / "messages.jsonl"
+    expected_journal.write_text("")
+    window["project"] = {"root": str(worker.project)}
+    team.journal_for.return_value = expected_journal
+    wrong_journal_status = observe(window, now=clock.now(), bounded_native=True, data_dir=worker.data)
+    assert "auth_failure" not in wrong_journal_status["sessions"][0]
+
+    team.save(member / "registration.json", registration | {"journal": str(expected_journal)})
+    status = observe(window, now=clock.now(), bounded_native=True, data_dir=worker.data)
+    assert status["sessions"][0]["presence"] == "offline"
+    assert status["sessions"][0]["auth_failure"] == {"kind": "unauthorized", "at": terminal["timestamp"]}
+
+
+def test_advisory_waits_after_a_real_edit_with_unchanged_timestamps(running, monkeypatch):
+    worker, root, _, _, window, clock, send, _ = running
+    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: {"state": "active", "source": SOURCE, "idle": "unknown"})
+    worker.tick(None)
+    window["messages"][0]["body"] += " The acceptance checks are now complete."
+    clock.now.return_value += stalls.ADVISORY_AFTER
+    worker.tick(None)
+    send.assert_not_called()
+
+    restarted = stalls.Supervisor(THREAD, root, root)
+    clock.now.return_value += stalls.ADVISORY_AFTER - timedelta(seconds=1)
+    restarted.tick(None)
+    send.assert_not_called()
+    clock.now.return_value += timedelta(seconds=1)
+    restarted.tick(None)
+    send.assert_called_once()
+
+
+def test_recent_agy_native_progress_defers_advisory(running):
+    worker, root, _, _, window, clock, send, _ = running
+    clock.now.return_value += stalls.ADVISORY_AFTER
+    recent = clock.now() - timedelta(minutes=2)
+    with closing(sqlite3.connect(root / "conversation_summaries.db")) as database, database:
+        database.execute(
+            "UPDATE conversation_summaries "
+            "SET status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1, last_modified_time=?",
+            (recent.isoformat(),),
+        )
+    observation = workstream_health.stall_evidence(window, clock.now())
+    assert observation["idle"] == "unknown"
+    assert observation["hosts"][0]["progress_at"] == recent.isoformat()
+    worker.tick(None)
+    send.assert_not_called()
+
+
+def test_person_attributed_advisory_does_not_change_agent_idle_boundary(running):
+    _, _, _, _, window, clock, _, _ = running
+    before = workstream_health.stall_evidence(window, clock.now())
+    notice = event(
+        "msg_advice",
+        clock.now().isoformat(),
+        author={"kind": "person"},
+        body="To: person\n\nWorkstreams could not verify progress",
+        idempotency_key=f"{team.STALL_KEY_PREFIX}{THREAD}/{SOURCE}{team.STALL_ADVISORY_SEGMENT}{UUID(int=4)}",
+    )
+    window["messages"].append(notice)
+    after = workstream_health.stall_evidence(window, clock.now())
+    assert before["idle"] == after["idle"] == "all_idle"
+    assert before["hosts"] == after["hosts"]
+
+
+def test_repeated_window_errors_report_local_degradation_and_clear_on_recovery(running):
+    worker, root, _, _, _, clock, send, _ = running
+    team.read_window_decisions.side_effect = ValueError("private window error")
+    with pytest.raises(ValueError, match="private window error"):
+        worker.tick(None)
+    assert stalls.degraded_status(THREAD, root) is None
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    with pytest.raises(ValueError, match="private window error"):
+        worker.tick(None)
+    assert stalls.degraded_status(THREAD, root) == {
+        "first_at": NOW.isoformat(),
+        "reason": "Stall supervision could not read the Inbox or complete a sample.",
+    }
+    send.assert_not_called()
+    team.read_window_decisions.side_effect = None
+    worker.tick(None)
+    assert stalls.degraded_status(THREAD, root) is None
+    team.read_window_decisions.side_effect = ValueError("private window error")
+    for _ in range(2):
+        clock.now.return_value += stalls.MIN_SAMPLE_GAP
+        with pytest.raises(ValueError):
+            worker.tick(None)
+    stalls.pause(THREAD, root)
+    assert stalls.degraded_status(THREAD, root) is None
+    assert "degraded" not in stalls.lease_state(worker.path, root)
+
+
+def test_unknown_coverage_after_window_error_keeps_degraded_start(running, monkeypatch):
+    worker, root, _, _, _, clock, send, _ = running
+    team.read_window_decisions.side_effect = ValueError("private window error")
+    with pytest.raises(ValueError):
+        worker.tick(None)
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    team.read_window_decisions.side_effect = None
+    monkeypatch.setattr(
+        stalls, "stall_evidence", lambda *_: {"state": "active", "source": SOURCE, "idle": "unknown", "hosts": []}
+    )
+    worker.tick(None)
+    assert stalls.degraded_status(THREAD, root) == {
+        "first_at": NOW.isoformat(),
+        "reason": "Stall supervision cannot verify native idle coverage.",
+    }
+    send.assert_not_called()

@@ -50,6 +50,7 @@ HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": 
 INBOX_HOSTS = {"codex": "codex", "claude": "claude-code", "agy": "antigravity"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
 STALL_KEY_PREFIX = "workstream-stall/"
+STALL_ADVISORY_SEGMENT = "/advisory/"
 FEEDBACK_RELAY_KEY_PREFIX = "workstream-feedback-relay/"
 FEEDBACK_RELAY_HEADING = "### Workstreams feedback"
 STALL_WATCH_HOSTS = ("codex", "agy")

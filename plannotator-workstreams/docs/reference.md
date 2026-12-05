@@ -114,6 +114,7 @@ Run `workstream status THREAD --json` for the complete topic board, lane counts 
 - A `null` count marks incomplete evidence (such as missing native cards or unverified queue history).
 - A `null` `projection.journal_cursor` means numbering used the current window because journal history was unavailable.
 - Status lanes use a shared 25 ms native-read budget. The screen shows observed working/idle state, presence, delivery pause, and Inbox quiet time, omitting turn state when evidence is missing or the budget expires.
+- The plain overview and TUI show a degraded Inbox sampling period and any verified Codex authentication failure with its timestamp. Full JSON exposes these as `observation.stall_supervisor` (`first_at` and `reason`) and `observation.sessions[].auth_failure` (`kind` and `at`). If the Inbox window read fails and local degradation is recorded, status shows that diagnostic alongside the refresh error. JSON exits with status 1 and provides `error` and the local observation without a topic board.
 
 ---
 
@@ -129,6 +130,12 @@ Run `workstream status THREAD --json` for the complete topic board, lane counts 
 - A whole-thread `all finished` or an open `Stopped:` card holds supervision while it is the last real message from the registered `agy` coordinator (or any registered host if no `agy` is registered). A later person or agent message lifts it; the supervisor's own nudge leaves it in effect. Ordinary questions, `Holds up:` cards, and unanswered steering can coexist with a nudge. A scoped shipment can still receive one nudge if the thread ends without a whole-thread closeout or explicit stop.
 - Attempts stay at least 15 minutes apart. A source keeps its first attempted recipient, and an unconfirmed send retries with the same key while it still qualifies.
 - `workstream pause` disables supervision even when pausing one host; resolving the Inbox thread ends its supervisor. Check the thread's `stall.log` in Workstreams state for sampling or delivery errors.
+
+The supervisor can also send the person an Inbox advisory without waking any agent. Both advisory paths require an enabled supervisor and active work in a fresh, verified Inbox window. An open person question, uncertain native question state, or an explicit stop suppresses either advisory.
+
+- A verified authentication failure on the registered Codex session can notify the person on the next valid sample, including when the full launch roster is unknown. Repeated failures on that session are deduplicated until verified recovery.
+- An active thread with unknown host state or an unanswered confirmed nudge can notify the person after four hours without real Inbox activity, known native progress, or a confirmed nudge. The advisory reports the silence and unknown state.
+- Each source and outage can trigger at most one advisory. Inbox read failures leave a local degraded diagnostic for status and prevent advisory delivery until the supervisor can verify the window again.
 
 ### On-demand monitoring (`workstream monitor`)
 

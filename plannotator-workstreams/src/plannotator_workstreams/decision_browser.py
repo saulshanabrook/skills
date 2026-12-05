@@ -28,6 +28,10 @@ type WorkstreamListRow = tuple[str, str, str, str, str]
 type WorkstreamKey = tuple[str, str]
 
 
+class DecisionRefreshError(ValueError):
+    """A failed snapshot refresh with context to display in the browser."""
+
+
 @dataclass(frozen=True)
 class IndexSection:
     label: str
@@ -575,6 +579,7 @@ class DecisionBrowser(App):
     .screen-title, .section-title { height: auto; text-style: bold; }
     .screen-title { padding: 0 2; }
     #index-summary { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
+    #index-status, #reader-status { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
     #index-title { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
     #index-aim { height: 1; padding: 0 2; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     AimScreen, ResumeScreen { align: center middle; }
@@ -661,14 +666,20 @@ class DecisionBrowser(App):
 
     @work(thread=True)
     def fetch_snapshot(self, index_screen: IndexScreen, load_snapshot: SnapshotLoader | None) -> None:
+        error = ""
         try:
             # A missing loader follows the same unavailable path as a failed load.
             snapshot = load_snapshot()  # ty: ignore[not-callable]
+        except DecisionRefreshError as exc:
+            snapshot = None
+            error = str(exc)
         except OSError, AttributeError, KeyError, TypeError, ValueError:
             snapshot = None
-        self.call_from_thread(self.apply_snapshot, snapshot, index_screen)
+        self.call_from_thread(self.apply_snapshot, snapshot, index_screen, error)
 
-    def apply_snapshot(self, snapshot: DecisionSnapshot | None, target: IndexScreen | None = None) -> None:
+    def apply_snapshot(
+        self, snapshot: DecisionSnapshot | None, target: IndexScreen | None = None, error: str = ""
+    ) -> None:
         index_screen = self.index_screen
         if (
             index_screen is None
@@ -683,7 +694,7 @@ class DecisionBrowser(App):
             previous is None or snapshot.read_detail is not previous.read_detail
         )
         if snapshot is None:
-            self.refresh_status = "Refresh unavailable"
+            self.refresh_status = f"Refresh unavailable\n{error}" if error else "Refresh unavailable"
         else:
             self.refresh_status = "" if snapshot.rows else "No status records"
         reader = self.screen

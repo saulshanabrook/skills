@@ -5,6 +5,7 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
@@ -141,7 +142,13 @@ def asks_without_reply(
 
 
 def native_observations(
-    path: Path, host: str, session: str, now: datetime | None = None, *, deadline: float | None = None
+    path: Path,
+    host: str,
+    session: str,
+    now: datetime | None = None,
+    *,
+    deadline: float | None = None,
+    confirm_idle: bool = True,
 ) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     if deadline is not None and host == "agy":
@@ -290,12 +297,16 @@ def native_observations(
                     if root.unauthorized_at:
                         auth_failure = {"kind": "unauthorized", "at": root.unauthorized_at.isoformat()}
                         completion = None
-                    elif root_end := root.terminal:
+                    elif confirm_idle and (root_end := root.terminal):
                         if root_end.kind == "task_complete" and not root_end.late_children:
                             completion = {"kind": root_end.kind, "at": root_end.at.isoformat()}
                         idle = codex_idle(path, session, root_end, now, read_limit, deadline=deadline)
             elif host == "agy":
-                idle = agy_idle(path, session, latest, now)
+                observed = agy_idle(path, session, latest, now, observe_working=True)
+                if observed and observed["kind"] == "CASCADE_RUN_STATUS_RUNNING":
+                    progress = stamp(observed["at"])
+                else:
+                    idle = observed
             elif host == "claude" and pending_counts_clear and completion:
                 completed_at = stamp(completion["at"])
                 if last_pending is None or (completed_at is not None and completed_at >= last_pending):
@@ -324,7 +335,8 @@ def native_observations(
         if monotonic() >= deadline or not stable:
             return {}
         working = (
-            not auth_failure
+            confirm_idle
+            and not auth_failure
             and idle is None
             and completion is None
             and last_work is not None
@@ -345,9 +357,20 @@ def native_observations(
 
 
 def runtime_and_usage(
-    thread: dict[str, Any], now: datetime | None = None, *, include_native: bool = True, bounded_native: bool = False
+    thread: dict[str, Any],
+    now: datetime | None = None,
+    *,
+    include_native: bool = True,
+    bounded_native: bool = False,
+    data_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     sessions = []
+    root = (thread.get("project") or {}).get("root")
+    project = Path(root).resolve() if isinstance(root, str) and root else None
+    expected_journal = None
+    if data_dir is not None and project is not None:
+        with suppress(OSError, ValueError):
+            expected_journal = team.journal_for(project, data_dir=data_dir).resolve()
     deadline = monotonic() + STATUS_NATIVE_SECONDS if bounded_native else None
     for path in sorted(team.roster_dir(thread["thread_id"]).glob("*/*/registration.json")):
         try:
@@ -358,6 +381,8 @@ def runtime_and_usage(
                 or host != path.parent.parent.name
                 or session != path.parent.name
                 or registration.get("thread", thread["thread_id"]) != thread["thread_id"]
+                or project is not None
+                and Path(registration.get("project", "")).resolve() != project
                 or native_owner(host, session) is None
             ):
                 continue
@@ -379,13 +404,26 @@ def runtime_and_usage(
         except OSError, ValueError, TypeError, KeyError:
             pass
         observations = None
-        if include_native or deadline is not None and presence == "live" and monotonic() < deadline:
+        if (
+            include_native
+            or deadline is not None
+            and (presence == "live" or host == "codex")
+            and monotonic() < deadline
+        ):
             try:
                 log = Path(registration["log"]).expanduser()
                 if log.is_absolute():
-                    observations = native_observations(log, host, session, now, deadline=deadline)
+                    observations = native_observations(
+                        log, host, session, now, deadline=deadline, confirm_idle=include_native or presence == "live"
+                    )
+                    if (
+                        observations.get("auth_failure")
+                        and data_dir is not None
+                        and Path(registration["journal"]).resolve() != expected_journal
+                    ):
+                        observations.pop("auth_failure")
             except OSError, ValueError, TypeError, KeyError:
-                pass
+                observations = None
         pending_children = []
         for receipt in (path.parent / "handoffs").glob("*.json"):
             try:
@@ -787,7 +825,15 @@ def idle_coverage(
     for row in sessions:
         members[row["host"]].add(row["session"])
     owners = registered_by_session(native_owner(host, sid) for host, sids in members.items() for sid in sids)
-    for post in thread["messages"]:
+    messages = [
+        post
+        for post in thread["messages"]
+        if not (
+            (key := post.get("idempotency_key") or "").startswith(team.STALL_KEY_PREFIX)
+            and team.STALL_ADVISORY_SEGMENT in key
+        )
+    ]
+    for post in messages:
         who = message_owner(post, owners)
         if who:
             members[who.host].add(who.session)
@@ -796,7 +842,6 @@ def idle_coverage(
 
     # A quiet piece can complete after its peers stop. Only new work/routed input
     # changes the boundary against which their own native stops must be checked.
-    messages = thread["messages"]
     history = {post["id"]: (index, post) for index, post in enumerate(messages)}
     quiet_replies = {post["id"]: team.quiet_ask_recipient(post, history, owners)[0] for post in messages}
     start = next(i for i, post in enumerate(messages) if post["id"] == activity["source"])
@@ -825,17 +870,23 @@ def idle_coverage(
         reasons = []
         progress = []
         auth_failures = []
+        successful_turns = {}
         for row in group:
             native = row.get("native") or {}
             when = stamp(native.get("progress_at"))
             if when is not None and when <= now:
                 progress.append(when)
-            if host == "codex" and row["session"] in owners and (failure := native.get("auth_failure")):
-                auth_failures.append(failure)
+            if host == "codex" and row["session"] in owners:
+                if failure := native.get("auth_failure"):
+                    auth_failures.append(failure | {"session": row["session"]})
+                if successful_turn_at := native.get("successful_turn_at"):
+                    successful_turns[row["session"]] = successful_turn_at
+        if successful_turns:
+            result["successful_turns"] = successful_turns
         if progress:
             result["progress_at"] = max(progress).isoformat()
-        if len(auth_failures) == 1:
-            (result["auth_failure"],) = auth_failures
+        if auth_failures:
+            result["auth_failures"] = auth_failures
             reasons.append("native authorization failure")
         if not group:
             reasons.append("missing registration")
@@ -844,8 +895,6 @@ def idle_coverage(
         else:
             (row,) = group
             native = row.get("native") or {}
-            if host == "codex" and (successful_turn_at := native.get("successful_turn_at")):
-                result["successful_turn_at"] = successful_turn_at
             if host in expected:
                 _, attempt, member = expected[host]
                 sid = row["session"]
