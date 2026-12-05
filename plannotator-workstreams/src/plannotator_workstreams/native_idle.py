@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from .session_live import session_root
@@ -21,6 +21,14 @@ class CodexTerminal:
     kind: str
     at: datetime
     late_children: dict[str, datetime]
+
+
+@dataclass(frozen=True)
+class CodexRollout:
+    terminal: CodexTerminal | None
+    progress_at: datetime | None
+    unauthorized_at: datetime | None
+    successful_turn_at: datetime | None
 
 
 def stamp(value: object) -> datetime | None:
@@ -108,6 +116,13 @@ def session_tree(
             pending.append((child, session))
 
 
+def agy_transcript(log: Path, session: str) -> bool:
+    return log.parent.parts[-4:] == ("brain", session, ".system_generated", "logs") and log.name in (
+        "transcript.jsonl",
+        "transcript_full.jsonl",
+    )
+
+
 def agy_idle(
     log: Path,
     session: str,
@@ -117,11 +132,7 @@ def agy_idle(
     deadline: float | None = None,
     observe_working: bool = False,
 ) -> dict[str, str] | None:
-    if (
-        log.parent.parts[-4:] != ("brain", session, ".system_generated", "logs")
-        or log.name not in ("transcript.jsonl", "transcript_full.jsonl")
-        or latest is None
-    ):
+    if not agy_transcript(log, session) or latest is None:
         return None
     with native_database(log.parents[4] / "conversation_summaries.db", deadline=deadline) as db:
 
@@ -175,7 +186,7 @@ def agy_idle(
 
 def codex_top_level(row: object, session: str) -> bool:
     """Rollout events inherit their session identity from the native header."""
-    if not isinstance(row, dict) or row.get("type") != "session_meta":
+    if not isinstance(row, dict) or row.get("type") != "session_meta" or row.get("isSidechain"):
         return False
     meta = row.get("payload")
     return (
@@ -183,7 +194,37 @@ def codex_top_level(row: object, session: str) -> bool:
         and meta.get("id") == session
         and meta.get("source") in ("cli", "vscode", "exec")
         and meta.get("thread_source", "user") == "user"
+        and meta.get("parent_thread_id") is None
     )
+
+
+def codex_turn_event(
+    kind: object, payload: object, session: str
+) -> Literal["work", "task_started", "task_complete"] | None:
+    """Recognize work and completion on the registered session's root turn."""
+    if not isinstance(payload, dict) or payload.get("thread_id", session) != session:
+        return None
+    root = payload.get("root_turn_id")
+    if root is not None and root != payload.get("turn_id"):
+        return None
+    if kind in ("response_item", "turn_context"):
+        return "work"
+    if kind == "event_msg":
+        event = payload.get("type")
+        if event in ("task_complete", "task_started"):
+            return event
+        if event in (
+            "turn_aborted",
+            "user_message",
+            "agent_message",
+            "agent_reasoning",
+            "item_started",
+            "item_completed",
+            "exec_command_begin",
+            "exec_command_end",
+        ):
+            return "work"
+    return None
 
 
 def codex_child_completion_id(payload: dict[str, Any], session: str) -> str | None:
@@ -214,7 +255,7 @@ def codex_child_completion_id(payload: dict[str, Any], session: str) -> str | No
     return None
 
 
-def codex_terminal(rows: list[dict[str, Any]], session: str, parent: str | None, now: datetime) -> CodexTerminal | None:
+def codex_rollout(rows: list[dict[str, Any]], session: str, parent: str | None, now: datetime) -> CodexRollout | None:
     if not rows or rows[0].get("type") != "session_meta":
         return None
     meta = rows[0].get("payload")
@@ -222,7 +263,7 @@ def codex_terminal(rows: list[dict[str, Any]], session: str, parent: str | None,
         return None
     source = meta.get("source")
     if parent is None:
-        if not codex_top_level(rows[0], session) or meta.get("parent_thread_id") is not None:
+        if not codex_top_level(rows[0], session):
             return None
     else:
         sub = source.get("subagent") if isinstance(source, dict) else None
@@ -235,7 +276,7 @@ def codex_terminal(rows: list[dict[str, Any]], session: str, parent: str | None,
         ):
             return None
 
-    terminal = turn = root_turn = latest = None
+    terminal = turn = root_turn = latest = progress = unauthorized = successful_turn = None
     completed_turns: set[str] = set()
     late_children: dict[str, datetime] = {}
     for row in rows[1:]:
@@ -266,6 +307,8 @@ def codex_terminal(rows: list[dict[str, Any]], session: str, parent: str | None,
             late_children[child] = max(when, late_children.get(child, when))
             continue
         latest = max(latest, when) if latest else when
+        if parent is None and codex_turn_event(kind, payload, session):
+            progress = max(progress, when) if progress else when
         if event in ("task_complete", "turn_aborted"):
             expected_root = turn_id if parent is None else root_turn
             if (
@@ -279,7 +322,13 @@ def codex_terminal(rows: list[dict[str, Any]], session: str, parent: str | None,
                 return None
             terminal = (event, when)
             turn = root_turn = None
-            if parent is None and event == "task_complete":
+            if parent is None and event == "task_complete" and turn_id not in completed_turns:
+                error = payload.get("error")
+                if isinstance(error, dict) and error.get("codex_error_info") == "unauthorized":
+                    unauthorized = when
+                elif error is None:
+                    successful_turn = when
+                    unauthorized = None
                 completed_turns.add(turn_id)
         else:
             terminal = None
@@ -294,7 +343,12 @@ def codex_terminal(rows: list[dict[str, Any]], session: str, parent: str | None,
                 if turn is not None and turn_id != turn:
                     return None
                 turn = turn_id
-    return CodexTerminal(*terminal, late_children) if terminal is not None else None
+    return CodexRollout(
+        CodexTerminal(*terminal, late_children) if terminal is not None else None,
+        progress,
+        unauthorized,
+        successful_turn,
+    )
 
 
 def codex_idle(
@@ -337,9 +391,10 @@ def codex_idle(
             if parent is not None:
                 logs[path] = file_version(path)
                 child_rows, _, readable = log_records(path, "codex", limit)
-                if not readable or (child_end := codex_terminal(child_rows, sid, parent, now)) is None:
+                child = codex_rollout(child_rows, sid, parent, now) if readable else None
+                if child is None or child.terminal is None:
                     return None
-                progress = max(progress, child_end.at)
+                progress = max(progress, child.terminal.at)
                 if parent == session:
                     progress = max(progress, unverified_children.pop(sid, progress))
         if unverified_children or any(file_version(path) != initial for path, initial in logs.items()):

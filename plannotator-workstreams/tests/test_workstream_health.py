@@ -11,7 +11,12 @@ from unittest.mock import patch
 from uuid import UUID
 
 from plannotator_workstreams import team
-from plannotator_workstreams.workstream_health import flow_and_follow_through, health_snapshot, native_observations
+from plannotator_workstreams.workstream_health import (
+    flow_and_follow_through,
+    health_snapshot,
+    native_observations,
+    stall_evidence,
+)
 
 THREAD = "msg_health"
 NOW = datetime(2026, 11, 30, 16, tzinfo=UTC)
@@ -525,6 +530,62 @@ class ActiveIdleTest(unittest.TestCase):
         self.assertFalse(result["activity"]["roster_known"])
         self.assertEqual(result["coordination"], [])
 
+    def test_codex_authorization_evidence_survives_unconfirmed_roster_and_delivery(self):
+        self.launch.unlink()
+        at = "2026-11-30T12:15:00+00:00"
+        failure = {"kind": "unauthorized", "at": at}
+        self.sessions[2].update(
+            presence="offline",
+            delivery_batch_pending=None,
+            pending_children=None,
+            native={"auth_failure": failure, "idle_completion": self.boundary, "progress_at": at},
+        )
+        activity = self.snapshot()["activity"]
+        codex = activity["hosts"][2]
+        self.assertFalse(activity["roster_known"])
+        self.assertEqual(activity["idle"], "unknown")
+        self.assertEqual(codex["auth_failure"], failure)
+        self.assertEqual(codex["progress_at"], at)
+        self.assertEqual(codex["state"], "unknown")
+        self.assertIn("native authorization failure", codex["reasons"])
+        self.assertNotIn("completion", codex)
+
+        self.sessions.append(self.sessions[2] | {"session": str(UUID(int=4)), "native": None})
+        self.assertEqual(self.snapshot()["activity"]["hosts"][2]["auth_failure"], failure)
+        self.sessions[-1]["native"] = {"auth_failure": failure}
+        self.assertNotIn("auth_failure", self.snapshot()["activity"]["hosts"][2])
+        self.sessions.pop()
+
+        self.sessions[2]["native"] = {"successful_turn_at": at}
+        codex = self.snapshot()["activity"]["hosts"][2]
+        self.assertEqual(codex["successful_turn_at"], at)
+        self.assertNotIn("auth_failure", codex)
+        self.assertEqual(codex["state"], "unknown")
+
+    def test_stall_projection_exposes_person_wait_without_changing_agent_idle_gate(self):
+        card = {"key": "q-test", "state": "open", "prompt": "Which option?"}
+        post = record("ask", "12:05", "Topic: msg_topic/T1", author=self.codex)
+        self.messages.append(post)
+        thread = {"thread_id": THREAD, "messages": self.messages}
+        for questions, waiting in (
+            ([], False),
+            ([card], True),
+            ([card | {"state": "picked"}], True),
+            ([card | {"state": "closed"}], False),
+            ([card | {"state": "unknown"}], True),
+            ([{"key": "a-action", "state": "open"}], False),
+            ("malformed", True),
+        ):
+            with (
+                self.subTest(questions=questions),
+                patch("plannotator_workstreams.workstream_health.runtime_and_usage", return_value=self.sessions),
+            ):
+                post["questions"] = questions
+                activity = stall_evidence(thread, NOW)
+                self.assertEqual(activity["state"], "active")
+                self.assertEqual(activity["idle"], "all_idle")
+                self.assertIs(activity["person_wait"], waiting)
+
     def test_explicit_ask_reply_counts_as_input_for_its_addressed_watcher(self):
         claude = {"kind": "agent", "host": "claude", "session": self.sessions[1]["session"]}
         self.messages += [
@@ -928,7 +989,7 @@ class ActiveIdleTest(unittest.TestCase):
         def observe():
             return native_observations(log, "agy", sid, NOW, deadline=monotonic() + 1)
 
-        self.assertEqual(observe(), {"working": True})
+        self.assertEqual(observe(), {"working": True, "progress_at": "2026-11-30T12:15:00+00:00"})
         with closing(sqlite3.connect(db_path)) as db, db:
             db.execute("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE'")
         self.assertEqual(observe(), {})

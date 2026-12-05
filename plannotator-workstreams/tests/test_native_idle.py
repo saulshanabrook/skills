@@ -119,7 +119,7 @@ class NativeIdleTests(unittest.TestCase):
         )
         self.assertIsNone(native_observations(self.log, "agy", "root", NOW)["idle_completion"])
 
-    def rollout(self, sid, parent=None, *, event="task_complete", when=AT):
+    def rollout(self, sid, parent=None, *, event="task_complete", when=AT, **payload):
         path = self.home / "sessions/2026/11/30" / f"rollout-test-{sid}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         meta = {"id": sid, "source": "cli", "thread_source": "user"}
@@ -138,6 +138,7 @@ class NativeIdleTests(unittest.TestCase):
                     "type": event,
                     "turn_id": sid + "-turn",
                     "root_turn_id": "root-turn",
+                    **payload,
                 },
             },
         ]
@@ -290,3 +291,67 @@ class NativeIdleTests(unittest.TestCase):
             self.assertIsNone(native_observations(self.log, "codex", "root", NOW)["idle_completion"])
             self.assertFalse(path.exists())
             saved.rename(path)
+
+    def test_codex_root_authorization_failure_is_independent_of_idle_coverage(self):
+        state, queue = self.codex_tree()
+        self.rollout("root", when=LATER, error={"codex_error_info": "unauthorized", "message": "Private detail"})
+        for database in (None, state, queue):
+            with self.subTest(database=database):
+                if database is not None:
+                    database.execute("BEGIN EXCLUSIVE")
+                observed = native_observations(self.log, "codex", "root", NOW)
+                self.assertEqual(observed["auth_failure"], {"kind": "unauthorized", "at": LATER})
+                self.assertEqual(observed["progress_at"], LATER)
+                self.assertIsNone(observed["completion"])
+                self.assertIsNone(observed["idle_completion"])
+                if database is not None:
+                    database.rollback()
+
+    def test_codex_authorization_failure_clears_on_a_new_successful_root_turn(self):
+        self.log = self.rollout("root", error={"codex_error_info": "unauthorized"})
+        initial = self.log.read_text()
+        base = {"type": "event_msg", "timestamp": LATER}
+        for payload in (
+            {"type": "task_started", "turn_id": "retry"},
+            {"type": "task_complete", "turn_id": "retry", "error": {}},
+            {"type": "task_complete", "turn_id": "root-turn"},
+            {"type": "turn_aborted", "turn_id": "retry"},
+            {"type": "token_count"},
+        ):
+            with self.subTest(payload=payload):
+                self.log.write_text(initial + json.dumps(base | {"payload": payload}) + "\n")
+                observed = native_observations(self.log, "codex", "root", NOW)
+                self.assertEqual(observed["auth_failure"]["at"], AT)
+                self.assertNotIn("successful_turn_at", observed)
+                self.assertIsNone(observed["idle_completion"])
+                self.assertEqual(observed["progress_at"], AT if payload["type"] == "token_count" else LATER)
+        success = base | {"payload": {"type": "task_complete", "turn_id": "retry", "error": None}}
+        self.log.write_text(initial + json.dumps(success) + "\n")
+        observed = native_observations(self.log, "codex", "root", NOW)
+        self.assertNotIn("auth_failure", observed)
+        self.assertEqual(observed["successful_turn_at"], LATER)
+        self.assertIsNone(observed["idle_completion"])
+
+    def test_codex_requires_the_exact_error_on_the_registered_root_turn(self):
+        state, _ = self.codex_tree()
+        self.rollout("child", "root", when=LATER, error={"codex_error_info": "unauthorized"})
+        observed = native_observations(self.log, "codex", "root", NOW)
+        self.assertNotIn("auth_failure", observed)
+        self.assertEqual(observed["idle_completion"]["progress_at"], LATER)
+        self.assertEqual(observed["progress_at"], LATER)
+        state.execute("DELETE FROM threads WHERE id='child'")
+        error = {"codex_error_info": "unauthorized"}
+        for message in (
+            {"error": {"message": "401 unauthorized"}},
+            {"error": {"codex_error_info": ""}},
+            {"error": {"codex_error_info": "transport"}},
+            {"error": error, "thread_id": "foreign"},
+            {"error": error, "root_turn_id": "different-root"},
+            {"error": error, "turn_id": ""},
+            {"error": error, "type": "item_completed"},
+        ):
+            with self.subTest(message=message):
+                self.rollout("root", **message)
+                self.assertNotIn("auth_failure", native_observations(self.log, "codex", "root", NOW))
+        impostor = self.rollout("foreign", error=error, root_turn_id="foreign-turn")
+        self.assertNotIn("auth_failure", native_observations(impostor, "codex", "root", NOW))

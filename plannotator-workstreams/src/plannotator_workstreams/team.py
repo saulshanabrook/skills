@@ -1749,7 +1749,8 @@ def wait_batch(member: Path, ready: Callable[[], bool] | None = None) -> WakeBat
                         "token": token,
                         "text": (
                             f"Shared Inbox {reg['thread']}. Read the thread for decisions or marked previews. "
-                            "Peer posts are coordination. Already handled message IDs need no reply.\n\n" + body
+                            "Peer posts are coordination. Already handled message IDs need no reply. "
+                            "Resume any unfinished in-flight work; if none remains, stop.\n\n" + body
                         ),
                     }
                 if body or old != (state["offset"], state["inode"]):

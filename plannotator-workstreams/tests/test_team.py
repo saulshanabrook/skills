@@ -616,6 +616,10 @@ class SharedThreadTest(unittest.TestCase):
         batch = team.wait_batch(member)
         self.assertEqual(batch["token"], "actionable")
         self.assertNotIn("muted-", batch["text"])
+        self.assertIn(
+            "Already handled message IDs need no reply. Resume any unfinished in-flight work; if none remains, stop.",
+            batch["text"],
+        )
         self.join("codex")
         self.assertEqual(team.wait_batch(member), batch)
         team.acknowledge(member, batch["token"])

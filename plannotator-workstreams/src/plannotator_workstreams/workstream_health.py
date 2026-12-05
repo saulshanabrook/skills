@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
-from typing import Any, Literal
+from typing import Any
 
 from . import team
 from .handoffs import (
@@ -20,7 +20,17 @@ from .handoffs import (
     project_handoffs,
     registered_by_session,
 )
-from .native_idle import agy_idle, codex_idle, codex_terminal, codex_top_level, file_version, log_records, stamp
+from .native_idle import (
+    agy_idle,
+    agy_transcript,
+    codex_idle,
+    codex_rollout,
+    codex_top_level,
+    codex_turn_event,
+    file_version,
+    log_records,
+    stamp,
+)
 from .pieces import PendingPieceRound, pending_piece_rounds
 from .session_live import is_session_live
 from .startup_health import startup_findings
@@ -130,35 +140,6 @@ def asks_without_reply(
     return [ask for ask in asks if (ask["source"], ask["host"]) not in replies]
 
 
-def codex_turn_event(
-    kind: object, payload: object, session: str
-) -> Literal["work", "task_started", "task_complete"] | None:
-    """Recognize work and completion on the registered session's root turn."""
-    if not isinstance(payload, dict) or payload.get("thread_id", session) != session:
-        return None
-    root = payload.get("root_turn_id")
-    if root is not None and root != payload.get("turn_id"):
-        return None
-    if kind in ("response_item", "turn_context"):
-        return "work"
-    if kind == "event_msg":
-        event = payload.get("type")
-        if event in ("task_complete", "task_started"):
-            return event
-        if event in (
-            "turn_aborted",
-            "user_message",
-            "agent_message",
-            "agent_reasoning",
-            "item_started",
-            "item_completed",
-            "exec_command_begin",
-            "exec_command_end",
-        ):
-            return "work"
-    return None
-
-
 def native_observations(
     path: Path, host: str, session: str, now: datetime | None = None, *, deadline: float | None = None
 ) -> dict[str, Any]:
@@ -170,14 +151,18 @@ def native_observations(
             )
             if boundary and monotonic() < deadline:
                 if boundary["kind"] == "CASCADE_RUN_STATUS_RUNNING":
-                    return {"working": True}
-                return {"idle_completion": boundary, "completion": boundary}
+                    return {"working": True, "progress_at": boundary["at"]}
+                return {
+                    "idle_completion": boundary,
+                    "completion": boundary,
+                    "progress_at": boundary.get("progress_at", boundary["at"]),
+                }
         except OSError, ValueError, sqlite3.Error:
             pass
         return {}
 
     read_limit = STATUS_LOG_BYTES if deadline is not None else NATIVE_LOG_BYTES
-    latest = activity = completion = None
+    latest = activity = completion = progress = None
     last_work = None
     active_turn = None
     usage = {}
@@ -186,6 +171,7 @@ def native_observations(
     initial = file_version(path)
     rows, tail_only, readable_tail = log_records(path, host, read_limit)
     top_level = False
+    agy_root = host == "agy" and agy_transcript(path, session)
     for row in rows:
         if deadline is not None and monotonic() >= deadline:
             return {}
@@ -263,6 +249,15 @@ def native_observations(
             if kind == "PLANNER_RESPONSE" and type(row.get("step_index")) is int:
                 usage[row["step_index"]] = row
 
+        if (
+            when is not None
+            and when <= now
+            and (
+                (host == "claude" and (working or end_kind))
+                or (agy_root and kind in ("PLANNER_RESPONSE", "USER_INPUT"))
+            )
+        ):
+            progress = max(progress, when) if progress else when
         if working:
             completion = None
             if when and (last_work is None or when > last_work):
@@ -284,31 +279,59 @@ def native_observations(
                 counts[field] = counts.get(field, 0) + amount
     complete = host == "codex" or not tail_only
     idle = None
+    auth_failure = successful_turn_at = None
     if readable_tail:
         try:
             if host == "codex":
-                root_end = codex_terminal(rows, session, None, now)
-                if root_end and file_version(path) == initial:
-                    if root_end.kind == "task_complete" and not root_end.late_children:
-                        completion = {"kind": root_end.kind, "at": root_end.at.isoformat()}
-                    idle = codex_idle(path, session, root_end, now, read_limit, deadline=deadline)
+                root = codex_rollout(rows, session, None, now)
+                if root and file_version(path) == initial:
+                    progress = root.progress_at
+                    successful_turn_at = root.successful_turn_at
+                    if root.unauthorized_at:
+                        auth_failure = {"kind": "unauthorized", "at": root.unauthorized_at.isoformat()}
+                        completion = None
+                    elif root_end := root.terminal:
+                        if root_end.kind == "task_complete" and not root_end.late_children:
+                            completion = {"kind": root_end.kind, "at": root_end.at.isoformat()}
+                        idle = codex_idle(path, session, root_end, now, read_limit, deadline=deadline)
             elif host == "agy":
                 idle = agy_idle(path, session, latest, now)
             elif host == "claude" and pending_counts_clear and completion:
                 completed_at = stamp(completion["at"])
                 if last_pending is None or (completed_at is not None and completed_at >= last_pending):
                     idle = completion
-            if idle and file_version(path) != initial:
-                idle = None
-            elif host == "codex" and idle and idle["kind"] == "task_complete":
-                completion = {key: idle[key] for key in ("kind", "at")}
         except OSError, ValueError, sqlite3.Error:
             idle = None
+    try:
+        stable = readable_tail and file_version(path) == initial
+    except OSError:
+        stable = False
+    if not stable:
+        idle = auth_failure = progress = successful_turn_at = None
+    if idle:
+        if ended := stamp(idle.get("progress_at", idle["at"])):
+            progress = max(progress, ended) if progress else ended
+        if host == "codex" and idle["kind"] == "task_complete":
+            completion = {key: idle[key] for key in ("kind", "at")}
+    evidence: dict[str, Any] = {}
+    if auth_failure:
+        evidence["auth_failure"] = auth_failure
+    if progress:
+        evidence["progress_at"] = progress.isoformat()
+    if successful_turn_at:
+        evidence["successful_turn_at"] = successful_turn_at.isoformat()
     if deadline is not None:
-        if monotonic() >= deadline or not readable_tail or file_version(path) != initial:
+        if monotonic() >= deadline or not stable:
             return {}
-        working = idle is None and completion is None and last_work is not None and latest is not None and latest <= now
-        return {"idle_completion": idle, "completion": idle, "working": working}
+        working = (
+            not auth_failure
+            and idle is None
+            and completion is None
+            and last_work is not None
+            and latest is not None
+            and latest <= now
+        )
+        return {"idle_completion": idle, "completion": idle, "working": working} | evidence
     return {
         "latest_record": latest.isoformat() if latest else None,
         "last_activity": activity,
@@ -318,7 +341,7 @@ def native_observations(
         "token_scope": ("native session" if complete else "observed tail") if counts else None,
         "tokens": counts or None,
         "metered_records": len(usage) if counts else None,
-    }
+    } | evidence
 
 
 def runtime_and_usage(
@@ -800,12 +823,29 @@ def idle_coverage(
         group = [row for row in sessions if row["host"] == host]
         result = {"host": host, "sessions": sorted(members[host]), "state": "unknown", "source": source["id"]}
         reasons = []
+        progress = []
+        auth_failures = []
+        for row in group:
+            native = row.get("native") or {}
+            when = stamp(native.get("progress_at"))
+            if when is not None and when <= now:
+                progress.append(when)
+            if host == "codex" and row["session"] in owners and (failure := native.get("auth_failure")):
+                auth_failures.append(failure)
+        if progress:
+            result["progress_at"] = max(progress).isoformat()
+        if len(auth_failures) == 1:
+            (result["auth_failure"],) = auth_failures
+            reasons.append("native authorization failure")
         if not group:
             reasons.append("missing registration")
         elif len(group) != 1 or len(members[host]) != 1 or group[0]["session"] not in owners:
             reasons.append("ambiguous registration")
         else:
             (row,) = group
+            native = row.get("native") or {}
+            if host == "codex" and (successful_turn_at := native.get("successful_turn_at")):
+                result["successful_turn_at"] = successful_turn_at
             if host in expected:
                 _, attempt, member = expected[host]
                 sid = row["session"]
@@ -824,15 +864,16 @@ def idle_coverage(
                 reasons.append("delivery pending or unknown")
             if row.get("pending_children") != []:
                 reasons.append("delegated child pending or unknown")
-            completion = (row.get("native") or {}).get("idle_completion")
-            end = stamp(completion.get("at")) if completion else None
-            began = stamp(source.get("created_at"))
-            if not end:
-                reasons.append("native idle boundary unavailable")
-            elif not began or not began < end <= now:
-                reasons.append("no idle boundary after input")
-            else:
-                result["completion"] = completion
+            if not auth_failures:
+                completion = native.get("idle_completion")
+                end = stamp(completion.get("at")) if completion else None
+                began = stamp(source.get("created_at"))
+                if not end:
+                    reasons.append("native idle boundary unavailable")
+                elif not began or not began < end <= now:
+                    reasons.append("no idle boundary after input")
+                else:
+                    result["completion"] = completion
         if reasons:
             result["reasons"] = reasons
         else:
@@ -888,7 +929,7 @@ def health_question_records(thread: dict[str, Any]) -> tuple[dict[str, Any], lis
 
 def stall_evidence(thread: dict[str, Any], now: datetime) -> dict[str, Any]:
     """Read affirmative idle and delivery evidence using the supervisor's explicit-stop policy."""
-    thread, _ = health_question_records(thread)
+    thread, unknown_questions = health_question_records(thread)
     sessions = runtime_and_usage(thread, now)
     owners = registered_by_session(native_owner(row["host"], row["session"]) for row in sessions)
     handoffs = project_handoffs(thread["messages"], registered_sessions=owners)
@@ -905,6 +946,11 @@ def stall_evidence(thread: dict[str, Any], now: datetime) -> dict[str, Any]:
     )
     if activity["state"] == "active":
         activity.update(idle_coverage(thread, activity, sessions, handoffs, now))
+        activity["person_wait"] = bool(unknown_questions) or any(
+            QUESTION_STATES.get(card["state"], UNKNOWN_QUESTION_STATE)[2]
+            for post in thread["messages"]
+            for card in post.get("questions") or ()
+        )
     return activity
 
 
