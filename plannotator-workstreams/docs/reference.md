@@ -135,7 +135,7 @@ The supervisor can also send the person an Inbox advisory without waking any age
 
 - A verified authentication failure on the registered Codex session can notify the person on the next valid sample, including when the full launch roster is unknown. Repeated failures on that session are deduplicated until verified recovery.
 - An active thread with unknown host state or an unanswered confirmed nudge can notify the person after 90 minutes without real Inbox activity, known native progress, or a confirmed nudge. The advisory reports the silence and unknown state.
-- A stopped or stale push watcher on an enabled Codex or Antigravity session makes its idle evidence unknown. A closed pane can therefore lead to one advisory when active work remains and the thread has no explicit stop. `workstream status` checks whether the watcher holds its lock. Full Health sampling can also detect a stale Antigravity connection. Claude delivery is session-managed.
+- A stopped or stale push watcher on an enabled Codex or Antigravity session makes its idle evidence unknown. A closed pane can therefore lead to one advisory when active work remains and the thread has no explicit stop. Bounded status views check whether the watcher holds its lock. Full Health sampling, including `workstream status --json` without `--view`, can also detect a stale Antigravity connection. Claude delivery is session-managed.
 - Each source and outage can trigger at most one advisory. Inbox read failures leave a local degraded diagnostic for status and prevent advisory delivery until the supervisor can verify the window again.
 
 ### On-demand monitoring (`workstream monitor`)
