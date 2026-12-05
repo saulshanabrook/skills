@@ -1,9 +1,9 @@
 class PlannotatorWorkstreams < Formula
   desc "Launch and coordinate local Plannotator Inbox workstreams"
   homepage "https://github.com/saulshanabrook/skills/tree/main/plannotator-workstreams"
-  url "https://github.com/saulshanabrook/skills/archive/refs/tags/workstreams-v1.3.1.tar.gz"
-  version "1.3.1"
-  sha256 "13dce914f41fbde9ef47c0efcc013ac14542430ba77a43712ed7ca15f57bcbe4"
+  url "https://github.com/saulshanabrook/skills/archive/refs/tags/workstreams-v1.3.2.tar.gz"
+  version "1.3.2"
+  sha256 "6fc05c775cb02521ee3ccc65e26cdb45cf4ab9fbf44ec37b2cfddf15db7bef1e"
 
   depends_on :macos
   depends_on "gh"
