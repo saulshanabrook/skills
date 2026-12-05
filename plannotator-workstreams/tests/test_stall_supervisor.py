@@ -910,9 +910,10 @@ def test_worker_logs_error_location_without_the_exception_message(running, monke
     assert "private fake payload" not in detail
 
 
-def test_unknown_coverage_advises_person_once_after_four_hours(running, monkeypatch):
+def test_unknown_coverage_advises_person_once_after_90_minutes(running, monkeypatch):
     worker, root, _, _, window, clock, send, _ = running
     start = datetime.fromisoformat(window["messages"][0]["created_at"])
+    assert timedelta(minutes=90) == stalls.ADVISORY_AFTER
     observation = {
         "state": "active",
         "source": SOURCE,
@@ -938,7 +939,7 @@ def test_unknown_coverage_advises_person_once_after_four_hours(running, monkeypa
     assert stalls.degraded_status(THREAD, root)["reason"] == "Stall supervision cannot verify native idle coverage."
     send.assert_called_once()
     payload = send.call_args.args[0]
-    assert payload["body"].startswith("To: person\n\nWorkstreams could not verify progress")
+    assert payload["body"].startswith("To: person\n\nWorkstreams could not verify progress for at least 90 minutes.")
     assert "native idle boundary unavailable" in payload["body"]
     advisory = event("msg_advisory", body=payload["body"], idempotency_key=payload["idempotency_key"], reply_to=THREAD)
     for host in team.HOSTS:

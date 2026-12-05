@@ -28,7 +28,7 @@ MAX_SAMPLE_GAP = 3 * MIN_SAMPLE_GAP
 MAX_SAMPLE_AGE = timedelta(seconds=15)
 STALL_AFTER = timedelta(seconds=60)
 NUDGE_INTERVAL = timedelta(minutes=15)
-ADVISORY_AFTER = timedelta(hours=4)
+ADVISORY_AFTER = timedelta(minutes=90)
 SAMPLE_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError)
 
 
@@ -362,7 +362,8 @@ class Supervisor:
                 if not dated or not (unknown or attempt.get("receipt")) or sampled_at - last_progress < ADVISORY_AFTER:
                     return
                 reasons = sorted({reason for row in hosts for reason in row.get("reasons", ())})
-                text = "Workstreams could not verify progress for at least four hours."
+                minutes = ADVISORY_AFTER // timedelta(minutes=1)
+                text = f"Workstreams could not verify progress for at least {minutes} minutes."
                 if reasons:
                     text += f" Observed: {', '.join(reasons)}."
 

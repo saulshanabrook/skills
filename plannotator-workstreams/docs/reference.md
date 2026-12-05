@@ -134,7 +134,7 @@ Run `workstream status THREAD --json` for the complete topic board, lane counts 
 The supervisor can also send the person an Inbox advisory without waking any agent. Both advisory paths require an enabled supervisor and active work in a fresh, verified Inbox window. An open person question, uncertain native question state, or an explicit stop suppresses either advisory.
 
 - A verified authentication failure on the registered Codex session can notify the person on the next valid sample, including when the full launch roster is unknown. Repeated failures on that session are deduplicated until verified recovery.
-- An active thread with unknown host state or an unanswered confirmed nudge can notify the person after four hours without real Inbox activity, known native progress, or a confirmed nudge. The advisory reports the silence and unknown state.
+- An active thread with unknown host state or an unanswered confirmed nudge can notify the person after 90 minutes without real Inbox activity, known native progress, or a confirmed nudge. The advisory reports the silence and unknown state.
 - Each source and outage can trigger at most one advisory. Inbox read failures leave a local degraded diagnostic for status and prevent advisory delivery until the supervisor can verify the window again.
 
 ### On-demand monitoring (`workstream monitor`)
