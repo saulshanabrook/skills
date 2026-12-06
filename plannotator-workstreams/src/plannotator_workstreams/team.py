@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -74,10 +75,17 @@ class CursorState(TypedDict):
 
 
 def save(path: Path, data: object) -> None:
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
-        json.dump(data, f)
-        tmp = f.name
-    os.replace(tmp, path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+            temporary = f.name
+            json.dump(data, f)
+        os.replace(temporary, path)
+    except BaseException:
+        if temporary is not None:
+            with contextlib.suppress(OSError):
+                Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 @contextlib.contextmanager
@@ -363,7 +371,8 @@ DELEGATION_DIAGNOSTICS = {
     "effort": f"Set the Delegation effort= to one of {', '.join(EFFORTS)}.",
     "reason": "End the Delegation record with ; reason= followed by the routing reason.",
 }
-RECORD_HEADER = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
+LINK_HEADER_START = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):", re.IGNORECASE)
+RECORD_HEADER = re.compile(LINK_HEADER_START.pattern + r"[ \t]+(.+)", re.IGNORECASE)
 HISTORICAL_HEADER = re.compile(rf"({'|'.join(HISTORICAL_LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
 ROUND_OWNER = rf"(?:{'|'.join(HOSTS)})/[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}"
 ROUND_HEADER = re.compile(rf"(Piece round|Synthesis):[ \t]+({ROUND_OWNER}(?:,[ \t]*{ROUND_OWNER})*)", re.IGNORECASE)
@@ -512,7 +521,11 @@ def message_content(body: str, *, host_label: re.Pattern[str] = HOST_LABEL) -> s
 
 
 def record_headers(
-    body: str, *, historical: bool = True, contiguous: bool = False
+    body: str,
+    *,
+    historical: bool = True,
+    contiguous: bool = False,
+    link_diagnostics: list[str] | None = None,
 ) -> tuple[dict[str, str | list[str]], str, str, str, str]:
     """Read leading headers, including retired markers when replaying saved records."""
     headers: dict[str, str | list[str]] = {}
@@ -534,6 +547,9 @@ def record_headers(
             grammar = ANSWER_REFERENCE if name.lower() == "applies" else MESSAGE_OR_TOPIC
             if all(grammar.fullmatch(ref) or (name.lower() == "topic" and LOCAL_TOPIC.fullmatch(ref)) for ref in refs):
                 refs_for_header.extend(refs)
+            elif link_diagnostics is not None:
+                name = name.capitalize()
+                link_diagnostics.append(f"Use canonical references in {name}: {model.LINK_MARKERS[name][0]}")
         elif match := ROUND_HEADER.fullmatch(line.rstrip()):
             cast("list[str]", headers.setdefault(match[1].lower(), [])).append(match[2])
         elif match := DECISION_LINE.fullmatch(line.rstrip()):
@@ -545,6 +561,10 @@ def record_headers(
         elif "aim" not in headers and (match := AIM_LINE.fullmatch(line.rstrip())):
             headers["aim"] = match[1].strip()
         else:
+            if link_diagnostics is not None and (match := LINK_HEADER_START.match(line)):
+                name = match[1].capitalize()
+                link_diagnostics.append(f"Use canonical references in {name}: {model.LINK_MARKERS[name][0]}")
+                continue
             lines[i] = line
             break
     else:
@@ -667,14 +687,26 @@ def delegation_diagnostics(line: str, host: str | None = None) -> Iterator[str]:
             if host not in (None, "claude"):
                 yield "Only a Claude Code dispatch may use Delegation child=host-redacted."
             return
-        if record.canonical and child and (model_name in CLAUDE_ALIASES or model_name.startswith("claude-")):
+        if not record.canonical or not child:
+            return
+        claude = host == "claude" or (
+            host is None and (model_name in CLAUDE_ALIASES or model_name.startswith("claude-"))
+        )
+        if claude:
             from .native_usage import CLAUDE_AGENT
 
-            if not CLAUDE_AGENT.fullmatch(child):
-                try:
-                    UUID(child)
-                except ValueError:
-                    yield "Use the native Claude agent ID in Delegation child= instead of a task nickname."
+            if CLAUDE_AGENT.fullmatch(child):
+                return
+        try:
+            native_id = UUID(child)
+            if claude or str(native_id) == child:
+                return
+        except ValueError:
+            pass
+        if claude:
+            yield "Use the native Claude agent ID in Delegation child= instead of a task nickname."
+        else:
+            yield "Use the exact native child UUID in Delegation child= instead of a task nickname."
 
 
 def post_lint(body: str, *, delegation_only: bool = False, host: str | None = None) -> list[str]:
@@ -699,7 +731,9 @@ def post_lint(body: str, *, delegation_only: bool = False, host: str | None = No
     if HOST_LABEL.match(content):
         # Keep the text attributed to a second host opaque to lint.
         return diagnostics
-    headers, outcome, closure, _, details = record_headers(content, historical=False)
+    headers, outcome, closure, _, details = record_headers(
+        content, historical=False, link_diagnostics=None if delegation_only else diagnostics
+    )
     if delegation_only:
         return list(
             dict.fromkeys(
@@ -1798,6 +1832,26 @@ def acknowledge(member: Path, token: str | None) -> None:
             save(member / "cursor.json", state)
 
 
+def retry_watcher_state[T](enabled: Path, operation: Callable[[], T]) -> T | None:
+    """Retry only local state operations, never a native host send."""
+    delay = 0.25
+    while True:
+        try:
+            return operation()
+        except OSError as exc:
+            if exc.errno != errno.ENOSPC:
+                raise
+            if delay == 0.25:
+                with contextlib.suppress(OSError):
+                    print("Watcher state storage is full (ENOSPC). Retrying.", file=sys.stderr, flush=True)
+            if not enabled.exists():
+                return None
+            time.sleep(delay)
+            if not enabled.exists():
+                return None
+            delay = min(delay * 2, 2)
+
+
 class AgyWatcher(TypedDict):
     ls_address: str
     pid: int
@@ -2423,8 +2477,9 @@ def main() -> None:
             guard = os.fdopen(a.lock_fd) if a.lock_fd is not None else lock(member / "watch.lock", blocking=False)
             with guard:
                 ready = (lambda: codex_queue_available(session)) if host == "codex" else None
-                while (member / "enabled").exists():
-                    batch = wait_batch(member, ready)
+                enabled = member / "enabled"
+                while enabled.exists():
+                    batch = retry_watcher_state(enabled, lambda: wait_batch(member, ready))
                     if batch:
                         gate = (
                             lock(task.parent / f"codex-{session}.lock")
@@ -2432,13 +2487,17 @@ def main() -> None:
                             else lock(member / "watch-delivery.lock")
                         )
                         with gate:
-                            if not (member / "enabled").exists():
+                            if not enabled.exists():
                                 break
                             if ready is not None and not ready():
                                 continue
                             receipt = deliver(host, session, batch)
-                            print(time.time(), batch["token"], receipt, flush=True)
-                            acknowledge(member, batch["token"])
+                            retry_watcher_state(enabled, lambda token=batch["token"]: acknowledge(member, token))
+                            try:
+                                print(time.time(), batch["token"], receipt, flush=True)
+                            except OSError as exc:
+                                if exc.errno != errno.ENOSPC:
+                                    raise
         except (
             OSError,
             ValueError,

@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import io
 import json
 import os
@@ -17,6 +18,8 @@ from plannotator_workstreams import team
 from plannotator_workstreams.routing_compliance import TABLE_PIN
 from plannotator_workstreams.workstream_health import runtime_and_usage
 from plannotator_workstreams.workstream_queue import registrations
+
+NATIVE_CHILD = "01234567-89ab-cdef-0123-456789abcdef"
 
 
 class PostLintTest(unittest.TestCase):
@@ -38,8 +41,9 @@ class PostLintTest(unittest.TestCase):
             "Implements: msg_decision\nShipped: Reader and tests.\n- **Ref:** commit c0ffee1\nReach: MAIN",
             "To: agy\nImplements: msg_decision\nRef: c0ffee1\nReach: local\nShipped: Complete\nAsks: agy (Check)",
             "Topic: msg_topic/T1\n"
-            "Delegation: child=example leaf=Deep model=gpt-6.2-sol effort=high; reason=Check concurrent commits.",
-            "**Delegation:** leaf=Bounded child=example tier=flash; reason=Check the examples.",
+            f"Delegation: child={NATIVE_CHILD} leaf=Deep model=gpt-6.2-sol effort=high; "
+            "reason=Check concurrent commits.",
+            f"**Delegation:** leaf=Bounded child={NATIVE_CHILD} tier=flash; reason=Check the examples.",
             "Delegation: leaf=Deep model=gpt-6.2-sol; reason=Check the examples.",
             "Delegation: leaf=Bounded tier=inherit; reason=Check the examples.",
             "Delegation skipped: Matching independent evidence already covers the candidate.",
@@ -165,6 +169,19 @@ class PostLintTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(team.post_lint(body), [])
 
+    def test_malformed_leading_link_headers_are_diagnosed_individually(self):
+        body = (
+            "To: person\n\nTopic: msg_capture/T7-stage2\nTopic: msg_good/T1\n"
+            "Resolves: msg_ok/T2, broken\nImplements: \nApplies: msg_card/T3"
+        )
+        self.assertEqual(
+            [line.split()[4].rstrip(":") for line in team.post_lint(body)],
+            ["Topic", "Resolves", "Implements", "Applies"],
+        )
+        self.assertEqual(team.post_lint("Topic: T7\nApplies: msg_card/q-choice\n\nExplanation."), [])
+        self.assertEqual(team.post_lint("Explanation.\n> Topic: Stage 2\n```md\nTopic: Stage 3\n```"), [])
+        self.assertEqual(team.post_lint("Topic: Stage 2", delegation_only=True), [])
+
     def test_retired_marker_lint_stops_at_the_first_body_boundary(self):
         retired = "Checked: pytest passed.\ndropped: Old wording."
         self.assertEqual(
@@ -217,15 +234,27 @@ class PostLintTest(unittest.TestCase):
             "effort": "Set the Delegation effort= to one of",
             "reason": "End the Delegation record",
         }
-        valid = "child=example leaf=Deep model=gpt-6.2-sol effort=high"
+        valid = f"child={NATIVE_CHILD} leaf=Deep model=gpt-6.2-sol effort=high"
         for records, missing in (
             ("Delegation:", ("format",)),
-            ("Delegation: child=example leaf=Deep; reason=Check history.", ("settings",)),
-            ("Delegation: child=example leaf=Deep model=pending; reason=Check history.", ("settings",)),
-            ("Delegation: child=example leaf=Deep tier=not-a-tier; reason=Check history.", ("settings",)),
-            ("Delegation: child=example leaf=Deep model=opus effort=default; reason=Check history.", ("effort",)),
+            (f"Delegation: child={NATIVE_CHILD} leaf=Deep; reason=Check history.", ("settings",)),
+            (
+                f"Delegation: child={NATIVE_CHILD} leaf=Deep model=pending; reason=Check history.",
+                ("settings",),
+            ),
+            (
+                f"Delegation: child={NATIVE_CHILD} leaf=Deep tier=not-a-tier; reason=Check history.",
+                ("settings",),
+            ),
+            (
+                f"Delegation: child={NATIVE_CHILD} leaf=Deep model=opus effort=default; reason=Check history.",
+                ("effort",),
+            ),
             ("Delegation: child=run/agent leaf=Deep tier=pro; reason=Check history.", ("child path",)),
-            ("Delegation: child=example leaf=deep-learning tier=pro; reason=Check history.", ("leaf",)),
+            (
+                f"Delegation: child={NATIVE_CHILD} leaf=deep-learning tier=pro; reason=Check history.",
+                ("leaf",),
+            ),
             ("Delegation: Mechanical because I chose it.", ("format",)),
             (f"Delegation: {valid} leaf=Deep; reason=Check history.", ("shape",)),
             (f"Delegation: {valid}; reason=child=other", ("reason",)),
@@ -272,7 +301,9 @@ class PostLintTest(unittest.TestCase):
         for native in ("a012345678", str(uuid4())):
             self.assertEqual(team.post_lint(dispatch.replace("review-helper", native)), [])
         for settings in ("model=gpt-6.2-sol effort=high", "tier=pro"):
-            self.assertEqual(team.post_lint(dispatch.replace("model=opus effort=high", settings)), [])
+            non_claude = dispatch.replace("model=opus effort=high", settings)
+            self.assertIn("native child UUID", team.post_lint(non_claude)[0])
+            self.assertEqual(team.post_lint(non_claude.replace("review-helper", str(uuid4()))), [])
 
     def test_invalid_delegation_leaf_names_the_choices_and_where_the_role_belongs(self):
         diagnostics = team.post_lint("Delegation: leaf=PrivateReviewer tier=pro; reason=Test routing.")
@@ -288,7 +319,10 @@ class PostLintTest(unittest.TestCase):
             ("T1: " + "a - " * ((line_limit - 4) // 4), ["Use an unindented Tn"]),
             ("T1: " + " " * 230 + " - " + " " * 230 + "→ FIX", []),
             ("Shipped: Report (ref: " + " " * (line_limit - 23) + "x", ["Add a valid leading Implements"]),
-            ("Delegation: child=example leaf=Deep tier=pro; reason=" + "x" * (line_limit - 53), []),
+            (
+                f"Delegation: child={NATIVE_CHILD} leaf=Deep tier=pro; reason=" + "x" * (line_limit - 83),
+                [],
+            ),
         )
         for line, warnings in cases:
             with self.subTest(prefix=line[:24]):
@@ -867,6 +901,71 @@ class SharedThreadTest(unittest.TestCase):
             self.assertRaises(RuntimeError),
         ):
             team.deliver("agy", self.ids["agy"], {"text": "event"})
+
+    def test_failed_state_write_cleans_up_its_tempfile(self):
+        path = self.root / "state.json"
+        team.save(path, {"before": True})
+        for target, method in ((team.json, "dump"), (team.os, "replace")):
+            with (
+                self.subTest(method=method),
+                patch.object(target, method, side_effect=OSError(errno.ENOSPC, "full")),
+                self.assertRaises(OSError),
+            ):
+                prior = set(self.root.iterdir())
+                team.save(path, {"after": True})
+            self.assertEqual(set(self.root.iterdir()), prior)
+            self.assertEqual(json.loads(path.read_text()), {"before": True})
+
+    def test_watcher_retries_enospc_before_and_after_delivery(self):
+        session = self.ids["agy"]
+        member = team.roster_dir(self.thread) / "agy" / session
+        cursor = member / "cursor.json"
+        self.post("msg_deliver")
+        replace = team.os.replace
+        attempts = []
+
+        def replace_cursor(temp, target):
+            if target == cursor:
+                pending = json.loads(Path(temp).read_text()).get("pending")
+                attempts.append(bool(pending))
+                if len(attempts) in (1, 3):
+                    raise OSError(errno.ENOSPC, "full")
+                if not pending:
+                    (member / "enabled").unlink()
+            return replace(temp, target)
+
+        with (
+            patch.object(team.os, "replace", side_effect=replace_cursor),
+            patch.object(team.time, "sleep") as backoff,
+            patch.object(team, "deliver", return_value="accepted") as deliver,
+            contextlib.redirect_stderr(io.StringIO()) as warning,
+        ):
+            self.cli("serve", "--host", "agy", "--session", session)
+        self.assertEqual(attempts, [True, True, False, False])
+        self.assertEqual(backoff.call_count, 2)
+        self.assertEqual(warning.getvalue().count("ENOSPC"), 2)
+        self.assertIsNone(json.loads(cursor.read_text()).get("pending"))
+        deliver.assert_called_once()
+        self.assertEqual(deliver.call_args.args[2]["token"], "msg_deliver")
+
+    def test_disk_full_backoff_caps_and_honors_stop_even_if_warning_fails(self):
+        enabled = self.root / "enabled"
+        enabled.touch()
+        delays = []
+
+        def stop_after_backoff(delay):
+            delays.append(delay)
+            if len(delays) == 5:
+                enabled.unlink()
+
+        error = OSError(errno.ENOSPC, "full")
+        with (
+            patch.object(team.time, "sleep", side_effect=stop_after_backoff),
+            patch("builtins.print", side_effect=error) as warning,
+        ):
+            self.assertIsNone(team.retry_watcher_state(enabled, Mock(side_effect=error)))
+        self.assertEqual(delays, [0.25, 0.5, 1, 2, 2])
+        warning.assert_called_once()
 
     def test_agy_server_failure_preserves_the_batch_for_restart(self):
         session = self.ids["agy"]
