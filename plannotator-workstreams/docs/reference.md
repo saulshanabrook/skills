@@ -199,6 +199,7 @@ Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` â
 - **Creating a missing thread:** Call `send_message` with `thread`, `project_path`, and a stable `idempotency_key` (use the workspace symlink if the canonical project path is rejected; CLI fallback: `plannotator inbox call ACTION -`).
 - **Auto-detection fallback:** Add `--session UUID --log PATH` to `workstream-thread join` only if auto-detection fails.
 - **Stale Antigravity watcher:** A `stale` Antigravity watcher still holds its lock against a changed or unreachable serverâ€”from the current Antigravity session, run `workstream-thread start "$THREAD_ID" --host agy` to replace it while retaining its cursor and any pending batch. After a delivery or CSRF failure, check whether the batch reached the destination before retrying. For an older watcher without server metadata, run `workstream-thread stop "$THREAD_ID" --host agy`, wait for exit, then rejoin and start from the current session.
+- **Disk full:** Push watchers back off and retry local state writes. Stopping disables new sends immediately. If the host already accepted a batch, the watcher keeps its lock until it can save acknowledgement. If the watcher was killed before it could save, check whether the pending batch reached the host before restarting.
 
 ---
 

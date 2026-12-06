@@ -181,6 +181,7 @@ class PostLintTest(unittest.TestCase):
         self.assertEqual(team.post_lint("Topic: T7\nApplies: msg_card/q-choice\n\nExplanation."), [])
         self.assertEqual(team.post_lint("Explanation.\n> Topic: Stage 2\n```md\nTopic: Stage 3\n```"), [])
         self.assertEqual(team.post_lint("Topic: Stage 2", delegation_only=True), [])
+        self.assertEqual(team.post_lint("Supersedes: historical prose"), [])
 
     def test_retired_marker_lint_stops_at_the_first_body_boundary(self):
         retired = "Checked: pytest passed.\ndropped: Old wording."
@@ -922,7 +923,17 @@ class SharedThreadTest(unittest.TestCase):
         cursor = member / "cursor.json"
         self.post("msg_deliver")
         replace = team.os.replace
+        open_path = Path.open
+        log = team.watcher_log
         attempts = []
+        gate_failed = False
+
+        def open_gate(path, *args, **kwargs):
+            nonlocal gate_failed
+            if path == member / "watch-delivery.lock" and not gate_failed:
+                gate_failed = True
+                raise OSError(errno.ENOSPC, "full")
+            return open_path(path, *args, **kwargs)
 
         def replace_cursor(temp, target):
             if target == cursor:
@@ -930,20 +941,35 @@ class SharedThreadTest(unittest.TestCase):
                 attempts.append(bool(pending))
                 if len(attempts) in (1, 3):
                     raise OSError(errno.ENOSPC, "full")
-                if not pending:
-                    (member / "enabled").unlink()
             return replace(temp, target)
 
+        def pause_during_ack(delay):
+            if len(attempts) == 3:
+                self.cli("stop", "--host", "agy", "--session", session)
+                self.assertEqual(team.watcher_status(member, lock_only=True), "running")
+                with self.assertRaises(BlockingIOError), team.lock(member / "watch-delivery.lock", blocking=False):
+                    self.fail("The delivery gate must stay locked until acknowledgement succeeds")
+
+        def write_log(message, stream):
+            if message.endswith("accepted"):
+                self.assertIsNone(json.loads(cursor.read_text()).get("pending"))
+                raise OSError(errno.ENOSPC, "full")
+            log(message, stream)
+
         with (
+            patch.object(Path, "open", open_gate),
             patch.object(team.os, "replace", side_effect=replace_cursor),
-            patch.object(team.time, "sleep") as backoff,
+            patch.object(team.time, "sleep", side_effect=pause_during_ack) as backoff,
+            patch.object(team, "watcher_log", side_effect=write_log),
             patch.object(team, "deliver", return_value="accepted") as deliver,
             contextlib.redirect_stderr(io.StringIO()) as warning,
         ):
             self.cli("serve", "--host", "agy", "--session", session)
         self.assertEqual(attempts, [True, True, False, False])
-        self.assertEqual(backoff.call_count, 2)
-        self.assertEqual(warning.getvalue().count("ENOSPC"), 2)
+        self.assertTrue(gate_failed)
+        self.assertEqual(backoff.call_count, 3)
+        self.assertEqual(warning.getvalue().count("ENOSPC"), 4)
+        self.assertFalse((member / "enabled").exists())
         self.assertIsNone(json.loads(cursor.read_text()).get("pending"))
         deliver.assert_called_once()
         self.assertEqual(deliver.call_args.args[2]["token"], "msg_deliver")
@@ -961,9 +987,9 @@ class SharedThreadTest(unittest.TestCase):
         error = OSError(errno.ENOSPC, "full")
         with (
             patch.object(team.time, "sleep", side_effect=stop_after_backoff),
-            patch("builtins.print", side_effect=error) as warning,
+            patch.object(team, "watcher_log", side_effect=error) as warning,
         ):
-            self.assertIsNone(team.retry_watcher_state(enabled, Mock(side_effect=error)))
+            self.assertIsNone(team.retry_watcher_state(Mock(side_effect=error), enabled=enabled))
         self.assertEqual(delays, [0.25, 0.5, 1, 2, 2])
         warning.assert_called_once()
 

@@ -5,6 +5,7 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
@@ -24,7 +25,7 @@ from http.client import HTTPConnection, HTTPException
 from itertools import chain
 from pathlib import Path
 from textwrap import indent
-from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, NotRequired, TextIO, TypedDict, cast
 from uuid import UUID
 
 from cyclopts import App, Parameter
@@ -89,10 +90,10 @@ def save(path: Path, data: object) -> None:
 
 
 @contextlib.contextmanager
-def lock(path: Path, blocking: bool = True) -> Generator[None]:
+def lock(path: Path, blocking: bool = True) -> Generator[TextIO]:
     with path.open("a+") as f:
         fcntl.flock(f, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        yield
+        yield f
 
 
 def workstreams_state_dir() -> Path:
@@ -547,7 +548,7 @@ def record_headers(
             grammar = ANSWER_REFERENCE if name.lower() == "applies" else MESSAGE_OR_TOPIC
             if all(grammar.fullmatch(ref) or (name.lower() == "topic" and LOCAL_TOPIC.fullmatch(ref)) for ref in refs):
                 refs_for_header.extend(refs)
-            elif link_diagnostics is not None:
+            elif link_diagnostics is not None and name.lower() != "supersedes":
                 name = name.capitalize()
                 link_diagnostics.append(f"Use canonical references in {name}: {model.LINK_MARKERS[name][0]}")
         elif match := ROUND_HEADER.fullmatch(line.rstrip()):
@@ -561,7 +562,11 @@ def record_headers(
         elif "aim" not in headers and (match := AIM_LINE.fullmatch(line.rstrip())):
             headers["aim"] = match[1].strip()
         else:
-            if link_diagnostics is not None and (match := LINK_HEADER_START.match(line)):
+            if (
+                link_diagnostics is not None
+                and (match := LINK_HEADER_START.match(line))
+                and match[1].lower() != "supersedes"
+            ):
                 name = match[1].capitalize()
                 link_diagnostics.append(f"Use canonical references in {name}: {model.LINK_MARKERS[name][0]}")
                 continue
@@ -1832,7 +1837,17 @@ def acknowledge(member: Path, token: str | None) -> None:
             save(member / "cursor.json", state)
 
 
-def retry_watcher_state[T](enabled: Path, operation: Callable[[], T]) -> T | None:
+def watcher_log(message: str, stream: TextIO) -> None:
+    """Write without leaving a Python buffer to retry during watcher shutdown."""
+    try:
+        fd = stream.fileno()
+    except io.UnsupportedOperation:
+        print(message, file=stream, flush=True)
+    else:
+        os.write(fd, (message + "\n").encode(encoding="utf-8"))
+
+
+def retry_watcher_state[T](operation: Callable[[], T], *, enabled: Path | None = None) -> T | None:
     """Retry only local state operations, never a native host send."""
     delay = 0.25
     while True:
@@ -1843,11 +1858,11 @@ def retry_watcher_state[T](enabled: Path, operation: Callable[[], T]) -> T | Non
                 raise
             if delay == 0.25:
                 with contextlib.suppress(OSError):
-                    print("Watcher state storage is full (ENOSPC). Retrying.", file=sys.stderr, flush=True)
-            if not enabled.exists():
+                    watcher_log("Watcher state storage is full (ENOSPC). Retrying.", sys.stderr)
+            if enabled is not None and not enabled.exists():
                 return None
             time.sleep(delay)
-            if not enabled.exists():
+            if enabled is not None and not enabled.exists():
                 return None
             delay = min(delay * 2, 2)
 
@@ -2474,30 +2489,45 @@ def main() -> None:
             print(f"Watcher PID {proc.pid}. Delivery log: {member / 'delivery.log'}")
             return
         try:
-            guard = os.fdopen(a.lock_fd) if a.lock_fd is not None else lock(member / "watch.lock", blocking=False)
-            with guard:
+            enabled = member / "enabled"
+            with contextlib.ExitStack() as watcher:
+                if a.lock_fd is not None:
+                    watcher.enter_context(os.fdopen(a.lock_fd))
+                elif (
+                    retry_watcher_state(
+                        lambda: watcher.enter_context(lock(member / "watch.lock", blocking=False)), enabled=enabled
+                    )
+                    is None
+                ):
+                    return
                 ready = (lambda: codex_queue_available(session)) if host == "codex" else None
-                enabled = member / "enabled"
+                gate = task.parent / f"codex-{session}.lock" if ready else member / "watch-delivery.lock"
+                log_full = False
                 while enabled.exists():
-                    batch = retry_watcher_state(enabled, lambda: wait_batch(member, ready))
+                    batch = retry_watcher_state(lambda: wait_batch(member, ready), enabled=enabled)
                     if batch:
-                        gate = (
-                            lock(task.parent / f"codex-{session}.lock")
-                            if ready
-                            else lock(member / "watch-delivery.lock")
-                        )
-                        with gate:
+                        with contextlib.ExitStack() as delivery:
+                            if retry_watcher_state(lambda: delivery.enter_context(lock(gate)), enabled=enabled) is None:
+                                break
                             if not enabled.exists():
                                 break
                             if ready is not None and not ready():
                                 continue
                             receipt = deliver(host, session, batch)
-                            retry_watcher_state(enabled, lambda token=batch["token"]: acknowledge(member, token))
+                            # A pause disables new sends but must not release the locks
+                            # before an already accepted wake is recorded on disk.
+                            retry_watcher_state(lambda token=batch["token"]: acknowledge(member, token))
                             try:
-                                print(time.time(), batch["token"], receipt, flush=True)
+                                watcher_log(f"{time.time()} {batch['token']} {receipt}", sys.stdout)
                             except OSError as exc:
                                 if exc.errno != errno.ENOSPC:
                                     raise
+                                if not log_full:
+                                    log_full = True
+                                    with contextlib.suppress(OSError):
+                                        watcher_log("Watcher delivery log storage is full (ENOSPC).", sys.stderr)
+                            else:
+                                log_full = False
         except (
             OSError,
             ValueError,
