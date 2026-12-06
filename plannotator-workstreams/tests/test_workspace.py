@@ -117,16 +117,24 @@ class WorkspaceTest(unittest.TestCase):
 
         self.assertEqual(config("get", "orchestration"), "ask")
         self.assertEqual(config("set", "orchestration", "allow"), "allow")
-        for _, command in self.plan("start", dry_run=True):
-            self.assertTrue(shlex.split(command)[-1].endswith(workspace.ORCHESTRATION_PROMPT))
-        self.register("agy", self.root)
-        panes = self.plan("resume", host=["agy"], dry_run=True)
-        self.assertIn("--prompt-interactive", shlex.split(panes[0][1]))
-        self.assertIn(workspace.ORCHESTRATION_PROMPT, shlex.split(panes[0][1]))
-        self.assertEqual(config("set", "orchestration", "ask"), "ask")
-        self.assertNotIn(
-            workspace.ORCHESTRATION_PROMPT, shlex.split(self.plan("resume", host=["agy"], dry_run=True)[0][1])
+        hosts = list(workspace.team.HOSTS)
+        grant = (
+            "The person allows multi-agent orchestration (Workflow, Swarm) "
+            "for this launch, within host approval limits."
         )
+        started = self.plan("start", host=hosts, dry_run=True)
+        for host in hosts:
+            self.register(host, self.root)
+        resumed = self.plan("resume", host=hosts, dry_run=True)
+        for action, panes in (("start", started), ("resume", resumed)):
+            for host, (_, command) in zip(hosts, panes, strict=True):
+                with self.subTest(action=action, host=host):
+                    if host == "claude":
+                        self.assertTrue(shlex.split(command)[-1].endswith(grant))
+                    else:
+                        self.assertNotIn(grant, command)
+        self.assertEqual(config("set", "orchestration", "ask"), "ask")
+        self.assertNotIn(grant, self.plan("resume", host=["claude"], dry_run=True)[0][1])
 
     def test_orchestration_offer_only_on_first_interactive_start(self):
         setting = workspace.team.workstreams_state_dir() / "orchestration.json"

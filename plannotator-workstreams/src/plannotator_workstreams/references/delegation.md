@@ -23,6 +23,7 @@ Delegation: leaf=Deep model=<alias-or-id> effort=high child=<exact-native-ID>; r
 - `leaf=` must be `Mechanical`, `Bounded`, `Deep`, or `Frontier`.
 - **`child=` MUST be the exact native child ID** (no slashes or nicknames) so `workstream-thread audit` joins it. If dispatch returns only a symbolic path or nickname, report the dispatch in prose first and emit one canonical `Delegation:` line once the native ID is known.
 - When Claude Code withholds a child ID, use `child=host-redacted` with explicit `leaf=`, `model=`, `effort=` and `reason=`. Audit reports the declaration without a native join and lists observed child settings separately. Leave missing native settings unverified and keep withheld IDs out of Inbox posts.
+- For Claude Code scratch cleanup, use explicit literal paths or Python's `pathlib`/`shutil`. Passing a shell variable plus a glob to `rm` can leave a background child waiting for an interactive safety prompt even in bypass mode.
 - `workstream-thread post`/`piece` auto-stamp a missing `route-table` pin. `post` rejects malformed lines unless `--force` is set. `piece` warns.
 - Use `Delegation skipped: <assignment, prior independent evidence or limit, work outstanding>` only for equivalent prior evidence on the same candidate or a real capacity/permission limit. A coordinator's own probe cannot fill a required independent role.
 - Stay open to collect running children; avoid unrelated peer wakes while waiting on a child.
@@ -42,4 +43,4 @@ Reject material findings only with checkable evidence. For unresolved intra-host
 
 ## Gated orchestration authorization
 
-Single children use normal host delegation. Before gated multi-agent orchestration (Swarm, Workflow), run `workstream config get orchestration` (global setting, no `--project`; see `--help`). Only the person sets `allow`. On `ask`, route one `:::question` through `agy` and continue unblocked work. Even `allow` respects native approval and capacity limits.
+Single children use normal host delegation. For gated multi-agent orchestration (Swarm, Workflow), the grant in a Claude session's current launch prompt is sufficient, including on resume. Without a grant for the current launch, including when joining manually, run `workstream config get orchestration` (global setting, no `--project`; see `--help`). Only the person sets `allow`. On `ask`, route one `:::question` through `agy` and continue unblocked work. Even `allow` respects native approval and capacity limits.

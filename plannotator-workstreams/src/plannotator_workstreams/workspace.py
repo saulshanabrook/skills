@@ -344,11 +344,7 @@ def selected_members(
 
 
 ORCHESTRATION_PROMPT = (
-    "The person has granted standing authorization for this Workstreams installation to use "
-    "host-native multi-agent coordination where warranted for high-impact or parallel pieces, "
-    "choosing the smallest group worth its time and cost and logging each child's model, effort and available cost. "
-    "Before relying on this standing authorization, check that workstream config get orchestration "
-    "still returns allow. Follow any approval requirements enforced by your host."
+    "The person allows multi-agent orchestration (Workflow, Swarm) for this launch, within host approval limits."
 )
 
 
@@ -570,7 +566,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
         if host == task_host and task_message:
             task_prompt = f"Read and triage the person's Inbox task {task_message} addressed to {host}."
             prompt = f"{prompt} {task_prompt}" if prompt else task_prompt
-        if orchestration == "allow":
+        if orchestration == "allow" and host == "claude":
             prompt = f"{prompt} {ORCHESTRATION_PROMPT}" if prompt else ORCHESTRATION_PROMPT
         if prompt:
             if host == "agy":
