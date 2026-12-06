@@ -23,6 +23,7 @@ class PlannotatorWorkstreams < Formula
       #!/bin/sh
       export PATH="#{uv_bin}:#{Formula["gh"].opt_bin}:$PATH"
       export PLANNOTATOR_WORKSTREAMS_SKILL_DIR="#{opt_pkgshare}"
+      export PLANNOTATOR_WORKSTREAMS_BIN="#{opt_bin}"
       export UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/Library/Caches}/plannotator-workstreams/homebrew/#{pkg_version}"
       exec "#{uv_bin}/uv" run --project "#{pkgshare}" --locked --no-default-groups \\
         --no-editable --managed-python --python "#{python_version}" -- "${0##*/}" "$@"
