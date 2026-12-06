@@ -42,10 +42,13 @@ Agree on disjoint write sets before parallel edits.
 - **In-domain / cross-domain:** Owner acts in domain; reversible cross-domain policy actions need line-1 `To: <owner>` and revert on reasoned objection. Irreversible ones need explicit owner yes (unreachable → person). New cross-domain assignments transfer only on explicit acceptance or agreed handoff.
 - **Shared policy:** Needs **explicit consent from every active, non-paused host** on the adopted proposal (silence, offline watchers, and reviews are not consent). Only that host or the person authorizes pausing.
 - **Person's decision:** Verify from the native person reply; never record an agent post as person consent.
+- **Durable feedback:** When the person gives one host reusable feedback, relay it to the affected hosts with the native reply ID and record it at the level it governs. Put workflow and communication guidance in the owning skill and project-specific technical rules in the repo's instructions or governing design doc. Reserve private notes for context specific to the person's setup. If recording requires approval, name the intended destination and owner in the handoff. Tell the person where the feedback was recorded.
 
 ## Change discipline
 
 Treat reports and examples as evidence, not the rule: diagnose the shared cause, check a nearby case and counterexample, and generalize only as far as causal evidence supports. Encode each fact once at the highest governing level: (1) remove by design; (2) types, `--help`, errors, or tests; (3) share/generate from code; (4) one doc, others link; (5) inline copy only for a distinct contract. Challenge copies/bloat even when prescribed; bounded owning-repo sweep when tightening a grep-able rule.
+
+For a replacement, name the old path in the acceptance criteria and delete it in the same change that makes the new path usable. Review the deletion alongside behavior; a green parity suite can still exercise the old path. A local prototype can report intentional behavior changes and their failing tests. Bring an API obstacle to the person before keeping an adapter. Keep a temporary fallback only for an explicitly approved production transition, with a condition for removing it.
 
 Minimize surface, not approved scope. Before anyone relies on, spends budget on, or cannot easily undo a result, check approved scope (including later person replies): finish work that could change it or force rework, or get explicit person narrowing.
 
