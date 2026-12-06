@@ -5,6 +5,8 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import importlib
+import importlib.metadata
 import io
 import json
 import os
@@ -17,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from collections import deque
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, make_dataclass, replace
@@ -66,6 +69,7 @@ type JournalRows = dict[str, tuple[int, InboxMessage]]
 class WakeBatch(TypedDict):
     text: str
     token: NotRequired[str | None]
+    skill_sha256: NotRequired[str]
 
 
 class CursorState(TypedDict):
@@ -73,6 +77,165 @@ class CursorState(TypedDict):
     seen: list[str]
     inode: NotRequired[int]
     pending: NotRequired[WakeBatch | None]
+    skill_sha256: NotRequired[str]
+
+
+RELOAD_POLL_SECONDS = 60
+RELOAD_RETRY_SECONDS = 600
+RELOAD_MODULES = {"team", "stall_supervisor"}
+type ReleaseStamp = tuple[Path, str]
+
+
+def skill_root() -> Path:
+    configured = os.environ.get("PLANNOTATOR_WORKSTREAMS_SKILL_DIR")
+    return Path(configured).expanduser().absolute() if configured else Path(__file__).resolve().parents[2]
+
+
+def skill_digest(path: Path) -> str | None:
+    with contextlib.suppress(OSError):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    return None
+
+
+def release_stamp() -> ReleaseStamp | None:
+    try:
+        root = skill_root().resolve(strict=True)
+        with (root / "pyproject.toml").open("rb") as stream:
+            version = tomllib.load(stream)["project"]["version"]
+        if isinstance(version, str) and version:
+            return root, version
+    except OSError, ValueError, KeyError, TypeError:
+        pass
+    return None
+
+
+def reload_preflight(module: str) -> None:
+    if module not in RELOAD_MODULES:
+        raise ValueError("Unknown Workstreams reload module")
+    stamp = release_stamp()
+    if stamp is None:
+        raise ValueError("Could not identify the Workstreams installation")
+    root, version = stamp
+    imported = importlib.import_module(f"plannotator_workstreams.{module}")
+    environment = os.getenv("UV_PROJECT_ENVIRONMENT")
+    if os.getenv("PLANNOTATOR_WORKSTREAMS_BIN") and importlib.metadata.version("plannotator-workstreams") != version:
+        raise ValueError("Installed Workstreams package does not match the release")
+    print(
+        json.dumps(
+            {
+                "root": str(root),
+                "version": version,
+                "python": str(Path(sys.prefix) / "bin" / "python"),
+                "module": imported.__file__,
+                "environment": environment,
+            }
+        )
+    )
+
+
+class ReleaseReload:
+    """Replace a long-lived worker only after a stable release passes offline preflight."""
+
+    def __init__(
+        self, module: str, argv: list[str], active: Callable[[], str | bool | None], lock_fd: int | None = None
+    ) -> None:
+        self.module = module
+        self.argv = argv
+        self.active = active
+        self.lock_fd = lock_fd
+        self.loaded = release_stamp()
+        self.observed: ReleaseStamp | None = None
+        self.next_poll = time.monotonic() + RELOAD_POLL_SECONDS
+        self.failed: dict[ReleaseStamp, float] = {}
+
+    def poll(self) -> None:
+        now = time.monotonic()
+        if now < self.next_poll:
+            return
+        self.next_poll = now + RELOAD_POLL_SECONDS
+        stamp = release_stamp()
+        previous = self.observed
+        self.observed = stamp
+        if self.loaded is None:
+            self.loaded = stamp
+        if stamp is None or stamp == self.loaded or stamp != previous or now < self.failed.get(stamp, 0):
+            return
+        try:
+            self.replace(stamp)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+            if stamp not in self.failed:
+                with contextlib.suppress(OSError):
+                    watcher_log(
+                        f"Workstreams reload {stamp[1]} failed ({type(exc).__name__}); retrying in 10m.", sys.stderr
+                    )
+            self.failed[stamp] = time.monotonic() + RELOAD_RETRY_SECONDS
+
+    def replace(self, stamp: ReleaseStamp) -> None:
+        active = self.active()
+        if not active:
+            return
+        root, version = stamp
+        daemon_env = os.environ.copy()
+        preflight_env = {
+            name: value
+            for name, value in daemon_env.items()
+            if not any(
+                part in name.upper() for part in ("TOKEN", "KEY", "PASSWORD", "SECRET", "CREDENTIAL", "COOKIE", "AUTH")
+            )
+        }
+        preflight_env["UV_OFFLINE"] = "1"
+        brew_bin = daemon_env.get("PLANNOTATOR_WORKSTREAMS_BIN")
+        if brew_bin:
+            command = [str(Path(brew_bin) / "workstream-thread")]
+        else:
+            command = [sys.executable, "-I", "-B", "-m", "plannotator_workstreams.team"]
+        result = subprocess.run(
+            [*command, "_preflight", self.module],
+            env=preflight_env,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        info = json.loads(result.stdout)
+        if not isinstance(info, dict) or info.get("root") != str(root) or info.get("version") != version:
+            raise ValueError("Reload preflight returned another release")
+        python = Path(info["python"])
+        module_path = Path(info["module"]).resolve(strict=True)
+        if module_path.parts[-2:] != ("plannotator_workstreams", f"{self.module}.py"):
+            raise ValueError("Reload preflight returned another module")
+        if not python.is_absolute() or python.name != "python" or python.parent.name != "bin" or not python.is_file():
+            raise ValueError("Reload preflight returned an invalid interpreter")
+        if brew_bin:
+            environment = Path(info["environment"])
+            if not environment.is_absolute():
+                raise ValueError("Reload preflight returned another Homebrew environment")
+            prefix = environment.resolve(strict=True)
+            if prefix != python.parent.parent.resolve(strict=True) or not module_path.is_relative_to(prefix):
+                raise ValueError("Reload preflight returned another Homebrew environment")
+            daemon_env["UV_PROJECT_ENVIRONMENT"] = str(environment)
+        elif python.parent.parent.resolve(strict=True) != Path(sys.prefix).resolve(
+            strict=True
+        ) or not module_path.is_relative_to(root / "src" / "plannotator_workstreams"):
+            raise ValueError("Reload preflight returned another editable environment")
+        if release_stamp() != stamp:
+            self.observed = None
+            return
+        if self.active() != active:
+            return
+        fd = self.lock_fd
+        inheritable = os.get_inheritable(fd) if fd is not None else False
+        try:
+            if fd is not None:
+                os.set_inheritable(fd, True)
+            os.execve(
+                python,
+                [str(python), "-I", "-B", "-m", f"plannotator_workstreams.{self.module}", *self.argv],
+                daemon_env,
+            )
+        finally:
+            if fd is not None:
+                os.set_inheritable(fd, inheritable)
 
 
 def save(path: Path, data: object) -> None:
@@ -1746,7 +1909,9 @@ def notices(
     return "\n\n".join(parts), token
 
 
-def wait_batch(member: Path, ready: Callable[[], bool] | None = None) -> WakeBatch | None:
+def wait_batch(
+    member: Path, ready: Callable[[], bool] | None = None, *, should_reload: Callable[[], None] | None = None
+) -> WakeBatch | None:
     """Subscribe before draining to close the check/sleep race."""
     from .workstream_queue import registrations
 
@@ -1775,6 +1940,8 @@ def wait_batch(member: Path, ready: Callable[[], bool] | None = None) -> WakeBat
         )
         kq.control(events, 0, 0)
         while (member / "enabled").exists():
+            if should_reload is not None:
+                should_reload()
             if ready is not None and not ready():
                 # The host queue changes independently of the Inbox journal.
                 observed = kq.control(None, 2, 1)
@@ -1809,7 +1976,7 @@ def wait_batch(member: Path, ready: Callable[[], bool] | None = None) -> WakeBat
                     registered=owners,
                 )
                 if body:
-                    state["pending"] = {
+                    batch: WakeBatch = {
                         "token": token,
                         "text": (
                             f"Shared Inbox {reg['thread']}. Read the thread for decisions or marked previews. "
@@ -1817,13 +1984,18 @@ def wait_batch(member: Path, ready: Callable[[], bool] | None = None) -> WakeBat
                             "Resume any unfinished in-flight work; if none remains, stop.\n\n" + body
                         ),
                     }
+                    skill = skill_root() / "SKILL.md"
+                    if (digest := skill_digest(skill)) is not None and digest != state.get("skill_sha256"):
+                        batch["text"] += f"\n\nWorkstreams SKILL.md changed on disk. Re-read {skill} before acting."
+                        batch["skill_sha256"] = digest
+                    state["pending"] = batch
                 if body or old != (state["offset"], state["inode"]):
                     save(member / "cursor.json", state)
                 if body:
                     return state["pending"]
                 if posts:
                     continue
-            observed = kq.control(None, 2, None)
+            observed = kq.control(None, 2, RELOAD_POLL_SECONDS if should_reload is not None else None)
             if any(ev.fflags & (select.KQ_NOTE_RENAME | select.KQ_NOTE_DELETE) for ev in observed):
                 break
     return None
@@ -1832,7 +2004,9 @@ def wait_batch(member: Path, ready: Callable[[], bool] | None = None) -> WakeBat
 def acknowledge(member: Path, token: str | None) -> None:
     with lock(member / "cursor.lock"):
         state = json.loads((member / "cursor.json").read_text())
-        if (state.get("pending") or {}).get("token") == token:
+        if (pending := state.get("pending")) and pending.get("token") == token:
+            if "skill_sha256" in pending:
+                state["skill_sha256"] = pending["skill_sha256"]
             del state["pending"]
             save(member / "cursor.json", state)
 
@@ -2135,6 +2309,9 @@ app = command_app()
 
 def main() -> None:
     tokens = sys.argv[1:]
+    if len(tokens) == 2 and tokens[0] == "_preflight" and tokens[1] in RELOAD_MODULES:
+        reload_preflight(tokens[1])
+        return
     if not tokens:
         usage_error("Supply a command. See workstream-thread --help.")
     command, bound, _ = app.parse_args(tokens, console=HelpConsole())
@@ -2342,6 +2519,8 @@ def main() -> None:
                 scan(journal, state, a.thread, initial=True)
                 if not state["seen"]:
                     raise ValueError("Thread was not found in this project's journal")
+                if (digest := skill_digest(skill_root() / "SKILL.md")) is not None:
+                    state["skill_sha256"] = digest
                 save(statefile, state)
             save(
                 registration,
@@ -2422,10 +2601,12 @@ def main() -> None:
         if a.await_join:
             while not (member / "registration.json").exists():
                 time.sleep(1)
-        while (member / "enabled").exists():
-            batch = wait_batch(member)
+        enabled = member / "enabled"
+        reload = ReleaseReload("team", tokens, enabled.is_file)
+        while enabled.exists():
+            batch = wait_batch(member, should_reload=reload.poll)
             if batch:
-                print(json.dumps(batch))
+                print(json.dumps({"token": batch.get("token"), "text": batch["text"]}))
                 return
     elif a.action in ("start", "serve"):
         if host == "claude":
@@ -2492,19 +2673,27 @@ def main() -> None:
             enabled = member / "enabled"
             with contextlib.ExitStack() as watcher:
                 if a.lock_fd is not None:
-                    watcher.enter_context(os.fdopen(a.lock_fd))
-                elif (
-                    retry_watcher_state(
+                    guard = watcher.enter_context(os.fdopen(a.lock_fd))
+                else:
+                    guard = retry_watcher_state(
                         lambda: watcher.enter_context(lock(member / "watch.lock", blocking=False)), enabled=enabled
                     )
-                    is None
-                ):
-                    return
+                    if guard is None:
+                        return
+                fd = guard.fileno()
+                reload = ReleaseReload(
+                    "team",
+                    ["serve", a.thread, "--host", host, "--session", session, "--lock-fd", str(fd)],
+                    enabled.is_file,
+                    fd,
+                )
                 ready = (lambda: codex_queue_available(session)) if host == "codex" else None
                 gate = task.parent / f"codex-{session}.lock" if ready else member / "watch-delivery.lock"
                 log_full = False
                 while enabled.exists():
-                    batch = retry_watcher_state(lambda: wait_batch(member, ready), enabled=enabled)
+                    batch = retry_watcher_state(
+                        lambda: wait_batch(member, ready, should_reload=reload.poll), enabled=enabled
+                    )
                     if batch:
                         with contextlib.ExitStack() as delivery:
                             if retry_watcher_state(lambda: delivery.enter_context(lock(gate)), enabled=enabled) is None:

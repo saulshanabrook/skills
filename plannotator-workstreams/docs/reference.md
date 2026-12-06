@@ -192,6 +192,10 @@ workstream config claude-status-line --write --expect REVISION
 
 ## Manual join and watcher recovery
 
+Beginning with 1.3.7, active push watchers, stall supervisors, and Claude's Inbox wait pick up installed releases automatically. They check for a stable installation path and version at quiescent points and validate the replacement offline. An unavailable dependency or failed preflight leaves the old process serving and logs a retry. If the replacement starts and then fails, inspect the delivery or stall log before restarting. Published version bumps drive editable reloads; uncommitted edits alone do not. After upgrading from an older release, stop and restart existing workers once using the controls below to retain their saved cursor.
+
+An active subscription sees a request to re-read `SKILL.md` on its next real wake when the file's contents change. New joins take the current file as their baseline. Older subscriptions receive one such notice when they first wake on the new release.
+
 Only a top-level host joins; start a fresh session for a different audience because registration shares persisted transcripts. From another host, invite a peer with: *"Use plannotator-workstreams to join Inbox thread THREAD in PROJECT. Register your session, subscribe and post a hello."*
 
 Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` → `join` → `start` → `status` → `catch-up` → hello sequence (see [catch-up bookmarks](#catch-up-bookmarks) for bookmark state). Additional manual and recovery cases:

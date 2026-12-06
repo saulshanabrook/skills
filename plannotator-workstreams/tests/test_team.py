@@ -875,6 +875,68 @@ class SharedThreadTest(unittest.TestCase):
             with patch.object(team.select, "kqueue", return_value=watcher):
                 self.assertEqual(team.wait_batch(member)["token"], "after-wait")
 
+    def test_skill_refresh_is_bound_to_the_pending_token_for_each_host(self):
+        root = self.root / "skill"
+        root.mkdir()
+        skill = root / "SKILL.md"
+        for host in team.HOSTS:
+            with self.subTest(host=host), patch.object(team, "skill_root", return_value=root):
+                thread = f"msg_skill{host}"
+                member = team.roster_dir(thread) / host / self.ids[host]
+                skill.write_text("initial")
+                self.post(thread, thread=thread)
+                argv = [
+                    "team",
+                    "join",
+                    thread,
+                    "--host",
+                    host,
+                    "--session",
+                    self.ids[host],
+                    "--log",
+                    str(self.logs[host]),
+                ]
+                with (
+                    patch.object(team, "journal_for", return_value=self.journal),
+                    patch.object(sys, "argv", argv),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    team.main()
+                    skill.write_text("second")
+                    team.main()
+                    skill.write_text("initial")
+                self.post(f"msg_initial{host}", thread=thread)
+                initial = team.wait_batch(member)
+                self.assertNotIn("Re-read", initial["text"])
+                team.acknowledge(member, initial["token"])
+
+                skill.write_text("second")
+                self.post(f"msg_change{host}", thread=thread)
+                batch = team.wait_batch(member)
+                self.assertIn(f"Re-read {skill}", batch["text"])
+                skill.write_text("newer")
+                team.acknowledge(member, "msg_wrong")
+                self.assertEqual(team.wait_batch(member), batch)
+                team.acknowledge(member, batch["token"])
+                self.post(f"msg_newer{host}", thread=thread)
+                newer = team.wait_batch(member)
+                self.assertIn(f"Re-read {skill}", newer["text"])
+                team.acknowledge(member, newer["token"])
+                self.post(f"msg_unchanged{host}", thread=thread)
+                unchanged = team.wait_batch(member)
+                self.assertNotIn("Re-read", unchanged["text"])
+                team.acknowledge(member, unchanged["token"])
+                cursor = member / "cursor.json"
+                legacy = json.loads(cursor.read_text())
+                del legacy["skill_sha256"]
+                team.save(cursor, legacy)
+                self.post(f"msg_legacy{host}", thread=thread)
+                migrated = team.wait_batch(member)
+                self.assertIn(f"Re-read {skill}", migrated["text"])
+                team.acknowledge(member, migrated["token"])
+                self.post(f"msg_migrated{host}", thread=thread)
+                self.assertNotIn("Re-read", team.wait_batch(member)["text"])
+
     def test_partial_append(self):
         state = {"offset": 0, "seen": []}
         team.scan(self.journal, state, self.thread, initial=True)

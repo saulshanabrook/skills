@@ -1,7 +1,6 @@
 """Prepare and inspect a first Workstreams installation."""
 
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,8 +14,7 @@ HOST_TOOLS = {"codex": "codex", "claude": "claude", "agy": "agy"}
 
 def setup(hosts: tuple[str, ...], source: Path | None) -> None:
     """Link the selected hosts without replacing existing skills."""
-    configured = os.environ.get("PLANNOTATOR_WORKSTREAMS_SKILL_DIR")
-    source = (source or (Path(configured) if configured else Path(__file__).parents[2])).expanduser().absolute()
+    source = source.expanduser().absolute() if source is not None else team.skill_root()
     if not (source / "SKILL.md").is_file():
         raise ValueError("Workstreams skill files are missing. Install with Homebrew or pass --skill-dir to setup.")
     hosts = hosts or tuple(host for host, executable in HOST_TOOLS.items() if shutil.which(executable))

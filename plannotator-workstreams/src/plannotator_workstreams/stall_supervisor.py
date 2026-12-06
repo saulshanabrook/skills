@@ -462,9 +462,16 @@ def main() -> None:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         data = Path(subprocess.check_output(["plannotator", "data-dir"], text=True, timeout=2).strip())
         supervisor = Supervisor(thread, Path(project), data)
+        reload = team.ReleaseReload(
+            "stall_supervisor",
+            [thread, project, descriptor],
+            lambda: lease_state(supervisor.path, supervisor.project)["epoch"],
+            guard.fileno(),
+        )
         previous = last_error = None
         while True:
             try:
+                reload.poll()
                 previous, running = supervisor.tick(previous)
             except SAMPLE_ERRORS as exc:
                 frame = extract_tb(exc.__traceback__)[-1]
