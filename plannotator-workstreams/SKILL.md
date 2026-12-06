@@ -39,7 +39,7 @@ Person holds direction; hosts are peers. Children report only through their coor
 - **Claude Code, Proposal Drafter & Independent Reviewer:** shapes minimal-surface proposals, owns `Not included:` cuts, and critiques candidates per review routing.
 
 Agree on disjoint write sets before parallel edits.
-- **In-domain / cross-domain:** Owner acts in domain; reversible cross-domain policy actions need line-1 `To: <owner>` and revert on reasoned objection. Irreversible ones need explicit owner yes (unreachable → person). Cross-domain work transfers only on explicit acceptance or agreed handoff.
+- **In-domain / cross-domain:** Owner acts in domain; reversible cross-domain policy actions need line-1 `To: <owner>` and revert on reasoned objection. Irreversible ones need explicit owner yes (unreachable → person). New cross-domain assignments transfer only on explicit acceptance or agreed handoff.
 - **Shared policy:** Needs **explicit consent from every active, non-paused host** on the adopted proposal (silence, offline watchers, and reviews are not consent). Only that host or the person authorizes pausing.
 - **Person's decision:** Verify from the native person reply; never record an agent post as person consent.
 
@@ -74,5 +74,5 @@ Catch up on wake and before posting. Leave FYIs quiet; wake peers only via line-
 **Open a reference ONLY when triggered:**
 - `EXPLORE` round, blind pieces, or `Aim:` change → [references/intake.md](src/plannotator_workstreams/references/intake.md#idea-intake)
 - Unclear child settings, escalation, disagreement relay, or orchestration opt-in → [references/delegation.md](src/plannotator_workstreams/references/delegation.md) and [references/model-routing.md](src/plannotator_workstreams/references/model-routing.md#candidate-review-routing)
-- Multi-host review, consequential handoff check, pause handoff, or non-`FIX` closeout / `workstream feedback` → [references/review.md](src/plannotator_workstreams/references/review.md#stream-reviews)
+- Multi-host review, consequential handoff check, pause handoff, or substantive non-`FIX` closeout / `workstream feedback` → [references/review.md](src/plannotator_workstreams/references/review.md#stream-reviews)
 - `decision:`/`Supersedes:`/`Handoff:`/queue grammar or MCP pitfalls → [references/thread.md](src/plannotator_workstreams/references/thread.md#decision-records) and [references/lifecycle.md](src/plannotator_workstreams/references/lifecycle.md#executable-lifecycle-model)

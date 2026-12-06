@@ -22,7 +22,7 @@ On unexpected silence, check `workstream status` for pending pieces, `workstream
 
 ## Stream reviews
 
-Run this closing sequence before any consequential handoff under [change discipline](../../../SKILL.md#change-discipline) and at shipment, significant handoff, next wave/eval, review term, or new-round approval:
+Before a consequential handoff, verify delivery and scope (steps 1–2) and reconcile work (step 5) under [change discipline](../../../SKILL.md#change-discipline). Run the full closing sequence at shipment, next wave/eval, review term, or new-round approval:
 
 1. **Verify delivery:** `ready:` cites post-edit HEAD (or patch digest), changed paths, check results, `workstream-thread usage --ready`, and clearance IDs (plus path + SHA-256 for uncommitted deliverables). Link `Partial:`/`Shipped:` with `Implements:`, `Ref:`, `Reach:`, and review qualifiers.
 2. **Check outcome & scope:** Compare evidence against the agreed outcome criterion, review term, `workstream status --view owed`, and later person replies in prose. Keep cleared local slices `Partial:` / `Reach: local` while larger approved work remains (genuine local-only `FIX` stays eligible for `Shipped:` at `Reach: local`).
