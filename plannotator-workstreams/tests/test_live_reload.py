@@ -2,7 +2,7 @@ import json
 import os
 import subprocess
 import sys
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -37,6 +37,21 @@ def test_reload_polls_for_stability_and_rate_limits_failed_stamp(tmp_path, monke
     assert capsys.readouterr().err.count("failed") == 1
 
 
+def test_homebrew_baseline_comes_from_the_running_install_after_opt_switch(tmp_path, monkeypatch):
+    old_root = tmp_path / "pruned-keg"
+    new_root = tmp_path / "new-keg"
+    new_root.mkdir()
+    (new_root / "pyproject.toml").write_text('[project]\nversion = "1.3.8"\n')
+    opt = tmp_path / "opt"
+    opt.symlink_to(new_root)
+    monkeypatch.setenv("PLANNOTATOR_WORKSTREAMS_SKILL_DIR", str(opt))
+    monkeypatch.setenv("PLANNOTATOR_WORKSTREAMS_INSTALLED_ROOT", str(old_root))
+    monkeypatch.setattr(team.importlib.metadata, "version", Mock(return_value="1.3.7"))
+    reload = team.ReleaseReload("team", ["wait"], lambda: True)
+    assert reload.loaded == (old_root, "1.3.7")
+    assert team.release_stamp() == (new_root, "1.3.8")
+
+
 def test_direct_exec_preserves_descriptor_and_checks_install(tmp_path, monkeypatch):
     stable = tmp_path / "opt"
     root = tmp_path / "cellar"
@@ -61,8 +76,11 @@ def test_direct_exec_preserves_descriptor_and_checks_install(tmp_path, monkeypat
         "module": str(module),
         "environment": str(prefix),
     }
-    run = Mock(return_value=Mock(stdout=json.dumps(report)))
-    monkeypatch.setattr(team.subprocess, "run", run)
+    preflight = MagicMock()
+    child = preflight.return_value.__enter__.return_value
+    child.returncode = 0
+    child.communicate.return_value = json.dumps(report), None
+    monkeypatch.setattr(team.subprocess, "Popen", preflight)
 
     with (tmp_path / "lock").open("w") as guard:
 
@@ -81,12 +99,27 @@ def test_direct_exec_preserves_descriptor_and_checks_install(tmp_path, monkeypat
         with pytest.raises(OSError, match="exec failed"):
             reload.replace(stamp)
         assert not os.get_inheritable(guard.fileno())
-        assert run.call_args.args[0] == [str(stable / "bin" / "workstream-thread"), "_preflight", "team"]
-        assert run.call_args.kwargs["env"]["UV_OFFLINE"] == "1"
-        assert "ANTIGRAVITY_CSRF_TOKEN" not in run.call_args.kwargs["env"]
+        assert preflight.call_args.args[0] == [str(stable / "bin" / "workstream-thread"), "_preflight", "team"]
+        assert preflight.call_args.kwargs["env"]["UV_OFFLINE"] == "1"
+        assert "ANTIGRAVITY_CSRF_TOKEN" not in preflight.call_args.kwargs["env"]
         (tmp_path / "wrong").mkdir()
         for key in ("root", "version", "environment"):
-            run.return_value.stdout = json.dumps(report | {key: str(tmp_path / "wrong")})
+            child.communicate.return_value = json.dumps(report | {key: str(tmp_path / "wrong")}), None
             with pytest.raises(ValueError):
                 reload.replace(stamp)
         execute.assert_called_once()
+
+
+def test_preflight_timeout_cleans_up_the_wrapper_child_group(tmp_path, monkeypatch):
+    preflight = MagicMock()
+    child = preflight.return_value.__enter__.return_value
+    child.pid = 123
+    child.communicate.side_effect = subprocess.TimeoutExpired("preflight", 60)
+    monkeypatch.setattr(team.subprocess, "Popen", preflight)
+    kill = Mock()
+    monkeypatch.setattr(team.os, "killpg", kill)
+    reload = team.ReleaseReload("team", ["wait"], lambda: True)
+    with pytest.raises(subprocess.TimeoutExpired):
+        reload.replace((tmp_path, "1.3.7"))
+    assert preflight.call_args.kwargs["start_new_session"] is True
+    kill.assert_called_once_with(child.pid, team.signal.SIGKILL)

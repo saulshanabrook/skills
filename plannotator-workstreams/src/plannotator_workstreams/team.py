@@ -86,8 +86,10 @@ RELOAD_MODULES = {"team", "stall_supervisor"}
 type ReleaseStamp = tuple[Path, str]
 
 
-def skill_root() -> Path:
-    configured = os.environ.get("PLANNOTATOR_WORKSTREAMS_SKILL_DIR")
+def skill_root(*, installed: bool = False) -> Path:
+    configured = (os.environ.get("PLANNOTATOR_WORKSTREAMS_INSTALLED_ROOT") if installed else None) or os.environ.get(
+        "PLANNOTATOR_WORKSTREAMS_SKILL_DIR"
+    )
     return Path(configured).expanduser().absolute() if configured else Path(__file__).resolve().parents[2]
 
 
@@ -97,9 +99,9 @@ def skill_digest(path: Path) -> str | None:
     return None
 
 
-def release_stamp() -> ReleaseStamp | None:
+def release_stamp(*, installed: bool = False) -> ReleaseStamp | None:
     try:
-        root = skill_root().resolve(strict=True)
+        root = skill_root(installed=installed).resolve(strict=True)
         with (root / "pyproject.toml").open("rb") as stream:
             version = tomllib.load(stream)["project"]["version"]
         if isinstance(version, str) and version:
@@ -112,7 +114,7 @@ def release_stamp() -> ReleaseStamp | None:
 def reload_preflight(module: str) -> None:
     if module not in RELOAD_MODULES:
         raise ValueError("Unknown Workstreams reload module")
-    stamp = release_stamp()
+    stamp = release_stamp(installed=True)
     if stamp is None:
         raise ValueError("Could not identify the Workstreams installation")
     root, version = stamp
@@ -143,7 +145,15 @@ class ReleaseReload:
         self.argv = argv
         self.active = active
         self.lock_fd = lock_fd
-        self.loaded = release_stamp()
+        if os.environ.get("PLANNOTATOR_WORKSTREAMS_INSTALLED_ROOT"):
+            # The stable opt link may already point elsewhere when this worker starts.
+            # Its installed wheel and pinned keg identify its actual loaded code.
+            self.loaded: ReleaseStamp | None = (
+                skill_root(installed=True).resolve(),
+                importlib.metadata.version("plannotator-workstreams"),
+            )
+        else:
+            self.loaded = release_stamp()
         self.observed: ReleaseStamp | None = None
         self.next_poll = time.monotonic() + RELOAD_POLL_SECONDS
         self.failed: dict[ReleaseStamp, float] = {}
@@ -189,15 +199,25 @@ class ReleaseReload:
             command = [str(Path(brew_bin) / "workstream-thread")]
         else:
             command = [sys.executable, "-I", "-B", "-m", "plannotator_workstreams.team"]
-        result = subprocess.run(
-            [*command, "_preflight", self.module],
+        command.extend(("_preflight", self.module))
+        with subprocess.Popen(
+            command,
             env=preflight_env,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
-            check=True,
-            timeout=60,
-        )
-        info = json.loads(result.stdout)
+            start_new_session=True,
+        ) as preflight:
+            try:
+                stdout, _ = preflight.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                # The Homebrew wrapper runs uv, which may still own a Python child.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(preflight.pid, signal.SIGKILL)
+                raise
+            if preflight.returncode:
+                raise subprocess.CalledProcessError(preflight.returncode, command)
+        info = json.loads(stdout)
         if not isinstance(info, dict) or info.get("root") != str(root) or info.get("version") != version:
             raise ValueError("Reload preflight returned another release")
         python = Path(info["python"])
@@ -214,6 +234,7 @@ class ReleaseReload:
             if prefix != python.parent.parent.resolve(strict=True) or not module_path.is_relative_to(prefix):
                 raise ValueError("Reload preflight returned another Homebrew environment")
             daemon_env["UV_PROJECT_ENVIRONMENT"] = str(environment)
+            daemon_env["PLANNOTATOR_WORKSTREAMS_INSTALLED_ROOT"] = str(root)
         elif python.parent.parent.resolve(strict=True) != Path(sys.prefix).resolve(
             strict=True
         ) or not module_path.is_relative_to(root / "src" / "plannotator_workstreams"):
