@@ -183,7 +183,7 @@ flowchart TD
     dec -.->|"closed:"| cls["Closed"]
 ```
 
-- **Specialized roles without bureaucracy:** Antigravity facilitates and talks to you; Codex builds, verifies, and holds sole push authority; Claude Code shapes minimal proposals and performs independent review ([standing roles](SKILL.md#authority)).
+- **Specialized roles without bureaucracy:** Antigravity facilitates and talks to you; Codex builds, verifies, and holds sole push authority; Claude Code shapes minimal-surface proposals and performs independent review ([standing roles](SKILL.md#authority)).
 - **Right-sized subagents & independent review:** Coordinators stay lightweight and delegate right-sized children via the [model routing guide](src/plannotator_workstreams/references/model-routing.md); changes clear independent pinned review before release ([review and closeout rules](src/plannotator_workstreams/references/review.md#candidate-review)).
 
 ---
