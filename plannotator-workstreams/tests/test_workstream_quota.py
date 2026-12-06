@@ -525,6 +525,8 @@ def test_quota_cli_matches_codex_ids_uses_only_one_rate_limits_read_and_reaps_ch
         time.sleep(30)
     """,
     )
+    # This test checks protocol and cleanup. The separate deadline test checks timing.
+    monkeypatch.setattr(quota, "PROVIDER_TIMEOUT", 15.0)
     monkeypatch.setattr(sys, "argv", ["workstream", "quota", "--host", "codex", "--json"])
     workspace.main()
     stdout, stderr = capfd.readouterr()
@@ -533,10 +535,11 @@ def test_quota_cli_matches_codex_ids_uses_only_one_rate_limits_read_and_reaps_ch
     data = json.loads(stdout)
     assert list(data["providers"]) == ["codex"]
     sample = data["providers"]["codex"]
-    assert sample["status"] == "ok"
+    assert sample["status"] == "ok", sample["reason"]
     assert sample["windows"][0]["window_minutes"] == 10080
-    assert 0 <= sample["sample_age_seconds"] < 3
-    assert datetime.fromisoformat(sample["captured_at"]) <= datetime.fromisoformat(data["as_of"])
+    age = datetime.fromisoformat(data["as_of"]) - datetime.fromisoformat(sample["captured_at"])
+    assert age >= timedelta(0)
+    assert sample["sample_age_seconds"] == int(age.total_seconds())
     cache = quota.quota_cache_path("codex")
     assert cache.stat().st_mode & 0o777 == 0o600
     assert "secret" not in cache.read_text()
