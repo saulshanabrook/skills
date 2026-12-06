@@ -19,6 +19,7 @@ These anonymized patterns from multi-host sessions and live dogfooding motivate 
 | The person replied to whoever posted an attachment, causing the wrong host to pick up writing work. | Treat a person's reply recipient as who saw it first, not automatically who must execute it; route to the domain/strength owner via `To: <owner>` unless explicitly assigned or trivial in your own file. |
 | Jumping straight to implementation on a tentative idea skipped design critique and added premature state. | Triage open-ended ideas into one Understand → Explore → Decide round before editing files; act on process feedback at both the task and skill levels. |
 | Over-defensive guards and mutation sweeps added code and latency without catching real defects, while silent stalls and missing env preflights caused real outages. | Apply the hardening tradeoff: harden against silent, unrecoverable, data-loss, and privacy/consent failures; accept loud fail-fast errors that surface immediately. |
+| An exploratory rewrite kept both implementations to satisfy parity checks. Reviews repeatedly fixed the same edge-case class before questioning the design boundary. | Test the proposed structure through a representative replacement, including removal of the displaced path. Apply the full correctness and compatibility bar when refining the settled design. |
 
 ## Evidence for model-routing starting choices
 
@@ -51,6 +52,14 @@ These anonymized patterns from multi-host sessions and live dogfooding motivate 
 - **Kevin Lin et al. (2025)**, [*Sleep-time Compute: Beyond Inference Scaling at Test-time*](https://arxiv.org/abs/2504.13171).
 - **Jie Huang et al. (ICLR 2024)**, [*Large Language Models Cannot Self-Correct Reasoning Yet*](https://arxiv.org/abs/2310.01798).
 - **Zidi Xiong et al. (2025)**, [*How Memory Management Impacts LLM Agents*](https://arxiv.org/abs/2505.16067) & **Anthropic**, [*The components of agent memory*](https://www.anthropic.com/research/components-of-agent-memory).
+
+### Cybernetic framing: structuring vs. refining loops
+
+**What the paper proposes.** Wang et al. model code generation as a controller using binary test feedback (§5.1). Their FM-CG2 describes goal drift toward “passing the immediate test” and calls for “outer-loop goal restructuring.” Their automated research example revises hypotheses in response to evidence (§5.3). The framework draws on Ashby's ultrastability and two-level feedback (§2, §3.1 P3, §A.1), monitoring the control loop itself (§3.1 P5, §5.4), evaluator fidelity (§4.3), and the limits imposed by variety and entropy (§3.1 P2/P6). [Wang et al., *The Agent Use of Agent Beings: Agent Cybernetics Is the Missing Science of Foundation Agents*, arXiv:2605.10754v1](https://arxiv.org/pdf/2605.10754v1)
+
+**Workstreams interpretation.** We apply the paper's research-loop example to exploratory code. In *structuring*, the implementation is an experiment and tests help judge the idea. A binary pass vector alone cannot tell us that an old adapter still does the work or that two representations now carry the same state. Those observations can warrant revising the proposed structure. In *refining*, tests enforce the agreed behavior and public contract. This is a maintainer inference from the paper and the observed rewrite, with the operational details in the [review guide](../src/plannotator_workstreams/references/review.md#candidate-review).
+
+Complementary primary works are Argyris and Schön on double-loop learning, Naur on programming as theory building, Beer on operational control and adaptation (Systems 3 and 4), and Conant and Ashby on the relationship between a regulator and its model. [Argyris and Schön, *Organizational Learning* (1978)](https://books.google.com/books?vid=ISBN0201001748) · [Naur, *Programming as Theory Building* (1985)](https://www.sciencedirect.com/science/article/pii/0165607485900328) · Beer, *Brain of the Firm*, 2nd ed. (1981) · [Conant and Ashby, *Every Good Regulator of a System Must Be a Model of That System* (1970)](https://doi.org/10.1080/00207727008920220)
 
 ### Companion skills
 - Feedback-generalization patterns from [`write-pl-related-work`](https://github.com/saulshanabrook/skills/blob/main/write-pl-related-work/SKILL.md) and [`write-research-paper`](https://github.com/saulshanabrook/skills/blob/main/write-research-paper/SKILL.md) in [saulshanabrook/skills](https://github.com/saulshanabrook/skills).
