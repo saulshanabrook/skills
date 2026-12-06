@@ -456,6 +456,7 @@ class Supervisor:
 
 def main() -> None:
     thread, project, descriptor = sys.argv[1:]
+    loaded = team.loaded_release_stamp()
     with os.fdopen(int(descriptor)) as guard:
         if not os.path.samestat(os.fstat(guard.fileno()), (team.roster_dir(thread) / "stall-run.lock").stat()):
             raise ValueError("Stall supervision requires the workspace run lock")
@@ -466,6 +467,7 @@ def main() -> None:
             "stall_supervisor",
             [thread, project, descriptor],
             lambda: lease_state(supervisor.path, supervisor.project)["epoch"],
+            loaded,
             guard.fileno(),
         )
         previous = last_error = None

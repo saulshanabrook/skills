@@ -937,6 +937,14 @@ class SharedThreadTest(unittest.TestCase):
                 self.post(f"msg_migrated{host}", thread=thread)
                 self.assertNotIn("Re-read", team.wait_batch(member)["text"])
 
+    def test_wait_does_not_read_a_batch_after_stop_during_preflight(self):
+        member = team.roster_dir(self.thread) / "claude" / self.ids["claude"]
+        cursor = member / "cursor.json"
+        initial = cursor.read_bytes()
+        self.post("msg_before_stop")
+        self.assertIsNone(team.wait_batch(member, should_reload=(member / "enabled").unlink))
+        self.assertEqual(cursor.read_bytes(), initial)
+
     def test_partial_append(self):
         state = {"offset": 0, "seen": []}
         team.scan(self.journal, state, self.thread, initial=True)

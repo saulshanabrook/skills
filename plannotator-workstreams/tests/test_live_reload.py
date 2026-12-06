@@ -16,7 +16,7 @@ def test_reload_polls_for_stability_and_rate_limits_failed_stamp(tmp_path, monke
     clock = Mock(return_value=0)
     monkeypatch.setattr(team, "release_stamp", observed)
     monkeypatch.setattr(team.time, "monotonic", clock)
-    reload = team.ReleaseReload("team", ["wait"], lambda: True)
+    reload = team.ReleaseReload("team", ["wait"], lambda: True, team.loaded_release_stamp())
     replace = Mock(side_effect=subprocess.TimeoutExpired("preflight", 60))
     monkeypatch.setattr(reload, "replace", replace)
     observed.return_value = candidate
@@ -47,7 +47,7 @@ def test_homebrew_baseline_comes_from_the_running_install_after_opt_switch(tmp_p
     monkeypatch.setenv("PLANNOTATOR_WORKSTREAMS_SKILL_DIR", str(opt))
     monkeypatch.setenv("PLANNOTATOR_WORKSTREAMS_INSTALLED_ROOT", str(old_root))
     monkeypatch.setattr(team.importlib.metadata, "version", Mock(return_value="1.3.7"))
-    reload = team.ReleaseReload("team", ["wait"], lambda: True)
+    reload = team.ReleaseReload("team", ["wait"], lambda: True, team.loaded_release_stamp())
     assert reload.loaded == (old_root, "1.3.7")
     assert team.release_stamp() == (new_root, "1.3.8")
 
@@ -94,7 +94,7 @@ def test_direct_exec_preserves_descriptor_and_checks_install(tmp_path, monkeypat
 
         execute = Mock(side_effect=failed_exec)
         monkeypatch.setattr(team.os, "execve", execute)
-        reload = team.ReleaseReload("team", ["serve"], lambda: True, guard.fileno())
+        reload = team.ReleaseReload("team", ["serve"], lambda: True, team.loaded_release_stamp(), guard.fileno())
         stamp = (root.resolve(), "1.3.7")
         with pytest.raises(OSError, match="exec failed"):
             reload.replace(stamp)
@@ -118,7 +118,7 @@ def test_preflight_timeout_cleans_up_the_wrapper_child_group(tmp_path, monkeypat
     monkeypatch.setattr(team.subprocess, "Popen", preflight)
     kill = Mock()
     monkeypatch.setattr(team.os, "killpg", kill)
-    reload = team.ReleaseReload("team", ["wait"], lambda: True)
+    reload = team.ReleaseReload("team", ["wait"], lambda: True, team.loaded_release_stamp())
     with pytest.raises(subprocess.TimeoutExpired):
         reload.replace((tmp_path, "1.3.7"))
     assert preflight.call_args.kwargs["start_new_session"] is True

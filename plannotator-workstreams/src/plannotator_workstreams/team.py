@@ -111,6 +111,16 @@ def release_stamp(*, installed: bool = False) -> ReleaseStamp | None:
     return None
 
 
+def loaded_release_stamp() -> ReleaseStamp | None:
+    if os.environ.get("PLANNOTATOR_WORKSTREAMS_INSTALLED_ROOT"):
+        # Opt may already point elsewhere when this worker starts.
+        return (
+            skill_root(installed=True).resolve(),
+            importlib.metadata.version("plannotator-workstreams"),
+        )
+    return release_stamp()
+
+
 def reload_preflight(module: str) -> None:
     if module not in RELOAD_MODULES:
         raise ValueError("Unknown Workstreams reload module")
@@ -139,21 +149,18 @@ class ReleaseReload:
     """Replace a long-lived worker only after a stable release passes offline preflight."""
 
     def __init__(
-        self, module: str, argv: list[str], active: Callable[[], str | bool | None], lock_fd: int | None = None
+        self,
+        module: str,
+        argv: list[str],
+        active: Callable[[], str | bool | None],
+        loaded: ReleaseStamp | None,
+        lock_fd: int | None = None,
     ) -> None:
         self.module = module
         self.argv = argv
         self.active = active
         self.lock_fd = lock_fd
-        if os.environ.get("PLANNOTATOR_WORKSTREAMS_INSTALLED_ROOT"):
-            # The stable opt link may already point elsewhere when this worker starts.
-            # Its installed wheel and pinned keg identify its actual loaded code.
-            self.loaded: ReleaseStamp | None = (
-                skill_root(installed=True).resolve(),
-                importlib.metadata.version("plannotator-workstreams"),
-            )
-        else:
-            self.loaded = release_stamp()
+        self.loaded = loaded
         self.observed: ReleaseStamp | None = None
         self.next_poll = time.monotonic() + RELOAD_POLL_SECONDS
         self.failed: dict[ReleaseStamp, float] = {}
@@ -1963,6 +1970,8 @@ def wait_batch(
         while (member / "enabled").exists():
             if should_reload is not None:
                 should_reload()
+                if not (member / "enabled").exists():
+                    break
             if ready is not None and not ready():
                 # The host queue changes independently of the Inbox journal.
                 observed = kq.control(None, 2, 1)
@@ -2335,6 +2344,7 @@ def main() -> None:
         return
     if not tokens:
         usage_error("Supply a command. See workstream-thread --help.")
+    loaded = loaded_release_stamp() if tokens[0] in ("wait", "serve") else None
     command, bound, _ = app.parse_args(tokens, console=HelpConsole())
     if command == app.help_print:
         command(*bound.args, **bound.kwargs)
@@ -2623,7 +2633,7 @@ def main() -> None:
             while not (member / "registration.json").exists():
                 time.sleep(1)
         enabled = member / "enabled"
-        reload = ReleaseReload("team", tokens, enabled.is_file)
+        reload = ReleaseReload("team", tokens, enabled.is_file, loaded)
         while enabled.exists():
             batch = wait_batch(member, should_reload=reload.poll)
             if batch:
@@ -2706,6 +2716,7 @@ def main() -> None:
                     "team",
                     ["serve", a.thread, "--host", host, "--session", session, "--lock-fd", str(fd)],
                     enabled.is_file,
+                    loaded,
                     fd,
                 )
                 ready = (lambda: codex_queue_available(session)) if host == "codex" else None
