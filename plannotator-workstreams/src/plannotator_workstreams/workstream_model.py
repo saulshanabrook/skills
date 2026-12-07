@@ -1,16 +1,13 @@
 """Shared Workstreams lifecycle rules."""
 
-from typing import Any, Literal
+from typing import Any
 
 type InboxQuestion = dict[str, Any]
-type Lane = Literal["decide", "build"]
 
 AGENT_KIND = "agent"
 CAPTURE_CLASSES = ("EXPLORE", "CONSENT", "FIX", "ANSWER", "NOTE")
 TRACKED_CLASSES = frozenset(("EXPLORE", "CONSENT", "FIX"))
 OPERATIONAL_CARDS = frozenset(("action", "run", "secret"))
-QUEUE_WIP_CAP = 2
-DIRECT_TOPIC_LANES: dict[str, Lane] = {"EXPLORE": "decide", "CONSENT": "decide", "FIX": "build"}
 DECISION = "decision"
 SHIPPED = "Shipped"
 PARTIAL = "Partial"
@@ -45,33 +42,6 @@ TRANSITIONS = {
     ),
 }
 
-STAGE_STYLES = {
-    "Captured": "cyan",
-    "Exploring": "cyan",
-    "Reopened": "cyan",
-    "Waiting": "yellow",
-    "Open": "yellow",
-    "Pending": "yellow",
-    "Answered": "green",
-    "Decided": "cyan",
-    "Implementation reported": "cyan",
-    "Shipped": "green",
-    "Recorded": "cyan",
-    "Consented": "cyan",
-    "Live": "green",
-    "Implemented": "green",
-    "Reported (no ref)": "cyan",
-    "Implemented (local)": "green",
-    "Implemented (branch)": "green",
-    "Closed": "dim",
-    "Skipped": "dim",
-    "Superseded": "dim",
-    "Withdrawn": "dim",
-    "Unknown": "dim",
-}
-TEXTUAL_STAGE_STYLES = {
-    stage: f"ansi_bright_{style}" if style != "dim" else style for stage, style in STAGE_STYLES.items()
-}
 COMPLETED_STAGES = frozenset(("Shipped", "Closed", "Superseded", "Withdrawn"))
 # Each value is (stage, display detail, waits on person).
 UNKNOWN_QUESTION_STATE = ("Unknown", "", False)

@@ -5,7 +5,6 @@ from pathlib import Path
 from random import Random
 
 from plannotator_workstreams import team
-from plannotator_workstreams import workstream_model as model
 
 
 class WorkstreamModelTest(unittest.TestCase):
@@ -240,7 +239,6 @@ class WorkstreamModelTest(unittest.TestCase):
                         question["state"] = random.choice(("open", "picked", "sent", "closed", "superseded"))
                 entries = team.decision_entries({**fixture, "messages": messages})
                 for entry in entries:
-                    self.assertIn(entry.stage, model.STAGE_STYLES)
                     if entry.topic:
                         observed.add(entry.stage)
                         if entry.topic.revision == "msg_revise":
