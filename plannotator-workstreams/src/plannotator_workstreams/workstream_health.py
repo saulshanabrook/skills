@@ -539,7 +539,8 @@ def handoff_findings(
             continue
         if row["presence"] != "live":
             continue
-        completion = (row["native"] or {}).get("completion")
+        native = row["native"] or {}
+        completion = native.get("idle_completion") or native.get("completion")
         source = by_id[handoff.obligation_source]
         start = stamp(source.get("created_at"))
         end = stamp(completion["at"]) if completion else None

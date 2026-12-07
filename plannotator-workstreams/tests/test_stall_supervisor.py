@@ -1147,6 +1147,13 @@ def test_recent_agy_native_progress_defers_advisory(running):
     send.assert_not_called()
 
 
+def test_full_health_reports_an_agy_owner_with_verified_idle_evidence(running):
+    _, _, _, _, window, clock, _, _ = running
+    status = observe(window, now=clock.now(), inspect_native=True)
+    assert status["handoff_coverage"]["observed_stopped_owing"] == 1
+    assert any(row["type"] == "stopped_owing" and row["handoff"] == "review" for row in status["findings"])
+
+
 def test_person_attributed_advisory_does_not_change_agent_idle_boundary(running):
     _, _, _, _, window, clock, _, _ = running
     before = workstream_health.stall_evidence(window, clock.now())
