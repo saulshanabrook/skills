@@ -442,7 +442,7 @@ class Supervisor:
                 return
             if owner is not None and (
                 registrations(self.thread, journal, project=self.project).get(owner.session) != owner
-                or not auth_id
+                or not sending_auth
                 and not (self.roster / owner.host / owner.session / "enabled").is_file()
             ):
                 return

@@ -1135,7 +1135,8 @@ def test_known_auth_is_not_suppressed_by_earlier_unknown_silence(running, monkey
 
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
-def test_sent_auth_advisory_does_not_starve_another_owner(running, monkeypatch):
+@pytest.mark.parametrize("pause_during_recheck", [False, True])
+def test_sent_auth_advisory_does_not_starve_another_owner(running, monkeypatch, pause_during_recheck):
     worker, _, member, _, window, clock, send, _ = running
     reviewer = str(UUID(int=7))
     peer = worker.roster / "claude" / reviewer
@@ -1168,7 +1169,19 @@ def test_sent_auth_advisory_does_not_starve_another_owner(running, monkeypatch):
     worker.tick(None)
     assert "Sign in again in Codex" in send.call_args.args[0]["body"]
     clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    if pause_during_recheck:
+        reads = iter([False, True])
+
+        def pause_between_reads(*_):
+            if next(reads):
+                (peer / "enabled").unlink()
+            return window
+
+        team.read_window_decisions.side_effect = pause_between_reads
     worker.tick(None)
+    if pause_during_recheck:
+        send.assert_called_once()
+        return
     assert send.call_count == 2
     assert "Open handoff verify · claude · unknown" in send.call_args.args[0]["body"]
     worker.tick(None)
