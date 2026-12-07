@@ -2,7 +2,7 @@ import unittest
 from datetime import UTC, datetime
 
 from plannotator_workstreams import team
-from plannotator_workstreams.workspace import decision_detail_sections
+from plannotator_workstreams.workspace import status_evidence
 from plannotator_workstreams.workstream_health import flow_and_follow_through
 
 
@@ -70,14 +70,17 @@ class QuestionFollowThroughTest(unittest.TestCase):
         self.assertIn("msg_person", entry.topic.sources)
         self.assertNotIn("msg_closure", entry.topic.sources)
 
-        (detail,) = decision_detail_sections(thread, entries, entries, human=True)
-        _, body, discussion, sources = detail
-        self.assertIn("Answered (in reply)\n\nPending follow-through\n\n**Answer**\n\nKeep retries local.", body)
-        self.assertIn("**Selected:** Yes", body)
-        self.assertNotIn("Hidden draft", body)
-        self.assertNotIn("More context here", body)
-        self.assertIn("msg_person", [message_id for _, _, message_id in discussion])
-        self.assertEqual([mid for label, mid in sources if label == "Reply"], ["msg_sent", "msg_person", "msg_person"])
+        _, evidence = status_evidence(messages, cards_available=True, owners={})
+        self.assertEqual(
+            [(row["reply"], [card["id"] for card in row["cards"]]) for row in evidence["owed"]],
+            [("msg_sent", ["msg_card/q-sent"]), ("msg_person", ["msg_card/q-policy", "msg_card/q-limit"])],
+        )
+        self.assertEqual(
+            [(card["id"], card["state"]) for card in evidence["open_questions"]],
+            [("msg_card/q-open", "open"), ("msg_card/q-picked", "picked")],
+        )
+        self.assertNotIn("Hidden draft", str(evidence))
+        self.assertNotIn("More context here", str(evidence))
 
         messages.extend(
             (
