@@ -58,7 +58,7 @@ Route clear bugs, prescribed edits, and factual questions to their owner. Acknow
 - Formatting, non-behavioral lint, typo: owner runs checks and reads diff, without child/worktree.
 - Bug or in-domain judgment (`FIX`): capture `T1: Title — Need → FIX`, follow Lean `FIX` (domain ownership settles authority).
 - Formed shared proposal (`CONSENT`): get active-host consent before editing.
-- Open design with 2+ user-visible outcomes (`EXPLORE`): see `references/intake.md`; await `decision:` before editing.
+- Open design with 2+ user-visible outcomes (`EXPLORE`): run `references/intake.md` (`Driver → Dimensions → blind pieces → shape → host consent → person card only if user-facing → decision:`) before editing.
 
 ### Lean `FIX` path (skip extra guides unless triggered)
 
