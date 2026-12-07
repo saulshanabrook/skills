@@ -1,6 +1,6 @@
 # User & CLI Reference
 
-Complete operational reference for `workstream` (human launcher, Hub, and live status board) and `workstream-thread` (agent registration, subscriptions, posting, usage, and audit). For installation and the quickstart workflow, see [README.md](../README.md).
+Complete operational reference for `workstream` (human launcher, compact status diagnostics, and quota) and `workstream-thread` (agent registration, subscriptions, posting, usage, and audit). For installation and the quickstart workflow, see [README.md](../README.md).
 
 Run `workstream --help` or `workstream-thread --help` (and `<subcommand> --help`) for live option lists.
 
@@ -38,12 +38,9 @@ The launcher labels panes `Thread (host)`, uses lightweight coordinator defaults
 
 `workstream config get` and `workstream config set` read and write shared settings (`orchestration.json`, `feedback.json`) across projects in `${XDG_STATE_HOME:-$HOME/.local/state}/plannotator-workstreams/` (no `--project`; see `workstream config get --help`).
 
-### Workstreams Hub (`workstream`)
+### Listing streams (`workstream`)
 
-Running bare `workstream` opens the interactive Workstreams Hub when stdin and stdout are interactive (otherwise it prints the stream list).
-
-- Highlight a registered stream and press `p` to pause or `u` to review and confirm a resume in iTerm2 (both use CLI defaults).
-- Press `Esc` to cancel a resume or `r` to refresh the Hub.
+Running bare `workstream` prints the active stream list (`workstream list`), sorted by latest Inbox post (`--all` includes archived streams).
 
 ### First-run prompts and permission settings
 
@@ -80,41 +77,24 @@ By default, direct messages to **Antigravity (`agy`)** in Plannotator Inbox and 
 
 ---
 
-## Status board, lanes, and JSON output
+## Compact status and JSON output
 
-### Interactive TUI (`workstream status`)
+### Terminal summary (`workstream status`)
 
-Run `workstream` to choose a stream, or `workstream status` (optionally with `THREAD`) to open its live index:
+Run `workstream status` (optionally with `THREAD`) for a compact 1-screen terminal summary of registered hosts, watcher and turn state, cached quota badges, pending blind pieces, unanswered person replies (`owed`), open handoffs, and tracked topics:
 
-- **Index shortcuts:** starts grouped by lane; `g` toggles recent-first order, `h` toggles Done in grouped view, `w` toggles Warnings, `↑`/`↓` or `k`/`j` moves selection, `Enter` opens the focused topic reader, `a` shows the full Aim.
-- **Reader shortcuts:** `PgUp`/`PgDn` scrolls, `[` or `p` / `]` or `n` moves to previous/next topic, `d` opens discussion, `Enter` or click expands a source, drag-select + `Ctrl+C` copies (or `c` copies the selection or current Markdown).
-- **Live refresh:** refreshes automatically while preserving selection and scroll; `r` reloads, `Esc` returns to the index, `q` quits.
-
-The table's `#` follows capture order and stays fixed as rows move with activity. When the cursor-bounded project journal matches the window, numbering also survives edits to earlier captures.
-
-### Plain text, scripts, and `--view` lanes
-
-- Pipe `workstream status 'My task thread' | cat` for the plain-text table, or `workstream status 'My task thread' <ROW_OR_ID> | cat` for Markdown with full message IDs.
-- Use `workstream status --plain` (or `--no-tui`) for text from an interactive terminal, and `workstream status --aim` for just the current aim.
-- Run `workstream status THREAD --view <lane>` to list the exact counted rows for one lane (add `--json` for the same lane in the v2 `rows` array):
-  - `you`: open native questions and picks awaiting submission.
-  - `doing`: current claims and accepted, undelivered handoffs.
-  - `queued`: explicit offers available to pull, with counts for decide and build work.
-  - `done`: topics and decisions with explicit terminal evidence.
-  - `owed`: unapplied native replies, claims needing release, and available coordination findings.
-  - `warnings`: every observed rejected record, showing its source, any known owner, and the next action.
-
-Each text row starts with its exact ID. In the interactive index, lane-only records use their kind and ID together, such as `question:msg_card/q-choice`.
+- Pass `workstream status --aim` to print only the current thread aim.
+- Pass `workstream status THREAD --json` for machine-readable output.
 
 ### Status JSON and native observation budget
 
-Run `workstream status THREAD --json` for the complete topic board, lane counts and rows under `projection`, and fuller observations under `observation`:
+Run `workstream status THREAD --json` for the bumped-schema diagnostic payload (`owed` unapplied person answers, `topics`, and fuller observations under `observation`):
 
-- Active blind-piece rounds show pending hosts, round age, and time since the last verified progress. JSON carries the timing and host names under `observation.pending_pieces`.
-- A `null` count marks incomplete evidence (such as missing native cards or unverified queue history).
-- A `null` `projection.journal_cursor` means numbering used the current window because journal history was unavailable.
-- Status lanes use a shared 25 ms native-read budget. The screen shows observed working/idle state, presence, delivery pause, and Inbox quiet time, omitting turn state when evidence is missing or the budget expires.
-- The plain overview and TUI show a degraded Inbox sampling period and any verified Codex authentication failure with its timestamp. Full JSON exposes these as `observation.stall_supervisor` (`first_at` and `reason`) and `observation.sessions[].auth_failure` (`kind` and `at`). If the Inbox window read fails and local degradation is recorded, status shows that diagnostic alongside the refresh error. JSON exits with status 1 and provides `error` and the local observation without a topic board.
+- `owed` lists the exact unapplied native person answer message IDs, while unknown question-card coverage is surfaced explicitly rather than reported as clear.
+- Active blind-piece rounds show pending hosts, round age, and time since the last verified progress under `observation.pending_pieces`.
+- A `null` count marks incomplete evidence (such as missing native question records).
+- Status shows observed working/idle state, presence, delivery pause, and Inbox quiet time, omitting turn state when evidence is missing or the native-read budget expires.
+- Terminal output shows any degraded Inbox sampling period and verified Codex authentication failure with its timestamp. JSON exposes these as `observation.stall_supervisor` (`first_at` and `reason`) and `observation.sessions[].auth_failure` (`kind` and `at`). If the Inbox window read fails while local degradation is recorded, status shows that diagnostic alongside the refresh error; JSON exits with status 1 and provides `error` plus the local observation.
 
 ---
 
@@ -135,7 +115,7 @@ The supervisor can also send the person an Inbox advisory without waking any age
 
 - A verified authentication failure on the registered Codex session can notify the person on the next valid sample, including when the full launch roster is unknown. Repeated failures on that session are deduplicated until verified recovery.
 - An active thread with unknown host state or an unanswered confirmed nudge can notify the person after 90 minutes without real Inbox activity, known native progress, or a confirmed nudge. The advisory reports the silence and unknown state.
-- A stopped or stale push watcher on an enabled Codex or Antigravity session makes its idle evidence unknown. A closed pane can therefore lead to one advisory when active work remains and the thread has no explicit stop. Bounded status views check whether the watcher holds its lock. Full Health sampling, including `workstream status --json` without `--view`, can also detect a stale Antigravity connection. Claude delivery is session-managed.
+- A stopped or stale push watcher on an enabled Codex or Antigravity session makes its idle evidence unknown. A closed pane can therefore lead to one advisory when active work remains and the thread has no explicit stop. Bounded status checks whether the watcher holds its lock; full Health sampling (`workstream status --json`) can also detect a stale Antigravity connection. Claude delivery is session-managed.
 - Each source and outage can trigger at most one advisory. Inbox read failures leave a local degraded diagnostic for status and prevent advisory delivery until the supervisor can verify the window again.
 
 ### On-demand monitoring (`workstream monitor`)
@@ -218,7 +198,6 @@ Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` �
   - `workstream-thread usage THREAD --project DIR` prints scoped token and child counts; add `--child CHILD_ID` (Codex/`agy` UUID or Claude agent ID) to inspect one child.
   - `workstream-thread audit THREAD --project DIR` generates the repeatable closing dossier and routing-compliance check. Both accept `--topic`, `--after`, `--until`, and `--journal` (for archived runs). Matching sibling question journals verify the count awaiting the person at the same append cutoff.
 - **Export review evidence:** `workstream-thread export THREAD` outputs a portable Markdown packet (or `--json`). Supports `--journal saved-messages.jsonl`, `--topic REF`, `--after MSG_ID`, and `--until MSG_ID`, containing source IDs, typed lifecycle facts, and verified question state when available.
-- **Explicit work queue (`pull` / `release`):** Claim and return queued items via `workstream-thread pull` and `workstream-thread release` (see [explicit queue rules](../src/plannotator_workstreams/references/lifecycle.md#explicit-queue) and `--help`).
 
 ---
 
@@ -238,7 +217,6 @@ uv run pytest -n 0
 uv run ty check
 uv run ruff check
 uv run ruff format --check
-uv run python -B -m plannotator_workstreams.workstream_model --check
 ```
 
 For branch coverage:

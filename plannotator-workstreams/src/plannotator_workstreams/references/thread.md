@@ -1,37 +1,48 @@
 # Thread Hygiene, Decision Records, and Handoffs
 
-*Read when recording `decision:`/`Supersedes:`/`Handoff:`, settling prose answers, or handling MCP/isolated-run quirks.*
+*Read when recording `decision:`/`Supersedes:`/`Handoff:`, checking active markers, settling prose answers, or handling MCP/isolated-run quirks.*
 
 ## High-signal thread hygiene
 
-- **Addressing & wakes.** Person native replies/tags wake targeted hosts; unaddressed fresh person posts wake everyone. Peer posts wake only hosts on line-1 `To:` (`codex`, `claude`, `claude code`, `agy`, `antigravity`, or `all`). Catch up (`read_thread` or `workstream-thread catch-up`) on wake and before posting (after freezing blind pieces). Previews truncate at 900 chars; open the thread for decisions, `[truncated]`, or `[attachments]`. Skip replies to FYIs or handled IDs; combine person replies + peer wakes in one turn when related.
-- **Message framing.** For a peer wake, put `To: <host>` on line one, naming the intended peers. Lead person-facing prose with the outcome and needed action in plain words. Omit unnecessary headers and keep task labels, message IDs and commit names in required leading records. Use native `:::question` for decisions. Quote forwarded text so its metadata remains inert. Native sender names and icons are set by Inbox; earlier messages can still show their original sender name. If a post retry after an upgrade reports `idempotency_key_reused`, check the thread for the original post and use its receipt if present. Use a new key only for a separate message.
-- **Steering & questions.** Record actionable items on their topic or capture a new `Tn:`. Restate private-pane scope changes in Inbox. For reusable feedback given in a pane or directly, relay the person's exact words to affected peers within the authorized audience and blind fences. Link the native Inbox reply when available. Otherwise record the pane and source context in the owning thread. Follow [Person feedback](../../../SKILL.md#authority) for recording. Hand repo-level rules to the owner when writing requires their authority. Consolidate questions through `agy` (`To: agy`); post directly only if `agy` is unavailable. Check code/docs before asking the person; keep doing unblocked work while waiting. For any API or design card with a non-obvious trade-off, describe a concrete caller or user story showing how the feature is used today, compare each option side by side with minimal code, wire, or before/after examples, and state what changes for users and maintainers before listing the choices.
-- **Clearance, shared tools & group `/goal`.** Act on gated steps only after posted clearance. Send `To: all` before mutating shared PATH binaries during concurrent work. For a group `/goal`, active hosts consent on done condition, human-blocker exit, limits, and `Goal: <done>/<next>`, then send one `Topic:`-linked `:::action` to the person.
-
-`workstream-thread post` rejects lint findings before sending. Fix the reported markers or use `--force` when the exact text is intentional. Use `history --tail N` for the newest matches in chronological order; `--limit N` starts at the oldest match.
+- **Addressing & wakes.** Person replies/tags wake targeted hosts; unaddressed person posts wake all. Peer posts wake only line-1 `To:` (`codex`, `claude`, `claude code`, `agy`, `antigravity`, `all`). Previews truncate at 900 chars — open the thread for decisions, `[truncated]`, or `[attachments]`. Skip handled IDs; combine related replies/wakes.
+- **Framing & retries.** Quote forwarded text so metadata stays inert. Inbox sets native sender names/icons (older posts keep original names). `workstream-thread post` rejects lint findings unless `--force` is used for intentional exact text. If a post-upgrade retry returns `idempotency_key_reused`, reuse the original receipt; use a new key only for a separate message.
+- **Steering & questions.** Restate private-pane scope changes in Inbox. When reusable feedback arrives outside Inbox without a native reply ID, relay the person's exact words within authorized audience and blind fences, recording pane/source context in the owning thread (record per [authority](../../../SKILL.md#authority); hand repo rules to the owner when writing requires authority). Consolidate questions via `agy` (`To: agy`; direct only if unavailable) after checking code/docs, while continuing unblocked work. For non-obvious API/design trade-offs, show a concrete caller story, side-by-side comparison (minimal code, wire, or before/after), and user/maintainer impact before choices.
+- **Clearance, shared tools & group `/goal`.** Act on gated steps only after posted clearance. Send `To: all` before mutating shared PATH binaries during concurrent work. For group `/goal`, active hosts consent on done condition, human-blocker exit, limits, and `Goal: <done>/<next>`, then send one `Topic:`-linked `:::action`.
 
 ## Private artifacts
 
-Put deliverables in the repo and private non-repo evidence (snapshots, patches, research archives, benchmark fixtures) in `.workstreams/<stream-slug>/` with `.workstreams/.gitignore` containing `*` (outside published skill folders). Pushing private artifacts always requires explicit person approval. Never cite ephemeral scratch as durable evidence.
+Keep deliverables in the repo and private evidence (snapshots, patches, research archives, fixtures) in `.workstreams/<stream-slug>/` with `.workstreams/.gitignore` containing `*` (outside published skill folders). Pushing private artifacts needs explicit person approval. Never cite scratch as durable evidence.
 
 ## Decision records
 
-Keep Inbox as the **single store**—no separate decision ledgers. See [references/lifecycle.md](lifecycle.md#executable-lifecycle-model) for exact marker grammar and stage precedence.
+Inbox is the **single store** — no separate decision ledgers. Active topic/decision markers (checked by `post_lint` and pinned bidirectionally to the parser):
 
-- **In-domain / one-off choices:** Stay in Inbox out of `workstream status`. Topic-linked `:::question` cards close via `Resolves: msg_<capture>/Tn` + `decision:` (or `Implements:` + `Shipped:` for a `FIX`).
-- **Consent decisions:** Start (after optional `To:`) with `decision: <one-line outcome>` (or `closed:` when declining/deferring), `Resolves: msg_<capture>/Tn`, optional `Supersedes: msg_…` immediately below the outcome, and `Sources: msg_…, …` footer. Keep `ready:` handoffs in separate posts.
-- **Proposal-formed decisions (intake close):** Include compact labels: `What changes:` (2–4 bullets), `Need:`, `Dimensions:`, `Pieces:` (1 line/member), `Why:`, `Not included:` (rejected alternatives or out-of-scope cuts + reasons, or `none`; required with `Pieces:`), `Objections:`, and `Sources:`. Note consent evidence, outcome criterion, abandon threshold, review term, and `Implementation: none` if rule-only.
-- **Applying person answers:** Link follow-through to the topic with leading `Applies: msg_<answer>` (full reply) or `Applies: msg_<question>/q-<key>` (single card). `workstream status THREAD --view owed` lists unapplied answers.
-- **Questions settled in prose:** Quote decisive words, cite `Applies: msg_<person>`, and list settled card IDs. For your own open cards, read the reply with `read_thread` then send `answered_in_reply: [{"question":"<msg>/<key>","quote":"<exact words>","reply":"<person msg>"}]` (via `plannotator inbox call --session "$SESSION" send_message -` if MCP omits it). Use `send_message.supersedes` only to withdraw your own moot open/picked card.
-- **Delivery & order:** Put `Implements:` in the leading headers of each `Partial:` or `Shipped:` report, even when `Topic:` is present ([lifecycle.md](lifecycle.md#executable-lifecycle-model)). Keep `Partial:` until all deliverables/clearances land; cite exact `Ref:` and `Reach:`. Marker order: optional `To:`, leading headers/`decision:`, unindented `Tn: Title — Need → CLASS` captures (include `— Need`), `Asks:` after structured headers. Post `Shipped:` and `Handoff: … deliver` separately. Backfill missed markers at stream review.
+| Marker | Effect |
+| --- | --- |
+| `T1: Fix cache — avoid stale results → FIX` | Captures a topic (`EXPLORE`, `CONSENT`, `FIX`, `ANSWER`, `NOTE`; tracked: `EXPLORE`, `CONSENT`, `FIX`). |
+| `Topic: msg_capture/T1` | Links work or a `:::question` to a topic (`Topic: T1` for same-message capture; restated `Tn:` reclassifies). |
+| `Applies: msg_answer` | Records follow-through on a native reply (`msg_<answer>`) or single card (`msg_<question>/q-<key>`). |
+| `Resolves: msg_capture/T1` | Links a `decision:` or `closed:` record to its topics. |
+| `Supersedes: msg_old` | Replaces an earlier decision or `Aim:` revision. |
+| `decision: Outcome` | Records a decision revision. |
+| `closed: Reason` | Closes topics named in `Resolves:`. |
+| `Implements: msg_decision` | Links delivery evidence to decisions or direct `FIX` topics. |
+| `Partial: Summary` | Records a delivered slice (keep `Partial:` until all deliverables/clearances land). |
+| `Shipped: Summary` | Attests full completion for all `Implements:` targets (never pair with `Partial:`). |
+
+Companion metadata headers: `Aim: Statement` (revisions add `Supersedes:` and `Review date:`), `Implementation: none` (rule-only decision with no deliverable), `Ref: Reference` (commit, PR, URL, card), and `Reach: local` (`local`, `branch`, `main`, `released`).
+
+- **Consent & proposal-formed decisions:** Place `Supersedes: msg_…` immediately below `decision:`/`closed:`, end with `Sources: msg_…, …`, keep `ready:` separate. Proposal-formed closes include `What changes:` (2–4 bullets), `Need:`, `Dimensions:`, `Pieces:` (1 line/member), `Why:`, `Not included:` (rejected cuts + reasons, or `none`; required with `Pieces:`), `Objections:`, `Sources:`, consent evidence, `Stage`, `Outcome criterion`, `Abandon threshold`, `Review term`, and `Implementation: none` if rule-only.
+- **Linking cards & person answers:** Put `Topic:` above `:::question` (or after line 1 inside mixed-topic card context); unlinked operational/one-off cards stay in Inbox, while an unlinked question in a single-capture post attaches to that topic. Check `workstream status --json` (`owed`) for unapplied answers.
+- **Prose-settled questions:** Quote decisive words, cite `Applies: msg_<person>`, list card IDs. For your own open cards, read via `read_thread` then send `answered_in_reply: [{"question":"<msg>/<key>","quote":"<exact words>","reply":"<person msg>"}]` (`plannotator inbox call --session "$SESSION" send_message -` if MCP omits it). Use `send_message.supersedes` only to withdraw your own moot open/picked card.
+- **Delivery & order:** Put `Implements:` in leading headers of `Partial:`/`Shipped:` even when `Topic:` is present. Order: optional `To:`, leading headers/`decision:`, unindented `Tn: Title — Need → CLASS`, `Asks:` after headers. Post `Shipped:` and `Handoff: … deliver` separately; backfill missed markers at stream review.
 - **MCP & isolated-run pitfalls:**
-  - `steps`: `thread_id` + `steps: [{"step","status":"todo|doing|done|waiting|dropped","note"}]` (`<=80` chars each, single-line, max 12).
+  - `steps`: `thread_id` + `steps: [{"step","status":"todo|doing|done|waiting|dropped","note"}]` (`<=80` chars, single-line, max 12).
   - `send_message`: `body`, `reply_to`, `attachments: ["/abs/path"]` (never `message`/`to`/`thread_id`). `read_thread`: `thread_id`.
-  - If an Inbox MCP tool such as `thread_pulls` returns `not_in_thread` after `workstream-thread` registration, pass the registered native ID as `agent_session`. For `plannotator inbox call`, use `--session` instead.
-  - If MCP rejects a symlinked project path, retry with canonical path + exact `thread_id`. Put `Topic:` above `:::question` (or after line 1 inside mixed-topic cards).
-  - In isolated `PLANNOTATOR_DATA_DIR` runs, Codex's global stdio MCP writes to `~/.plannotator/inbox`; use `workstream-thread` or `plannotator inbox call` instead.
+  - If MCP (e.g. `thread_pulls`) returns `not_in_thread`, pass native ID as `agent_session` (`--session` for `plannotator inbox call`).
+  - If MCP rejects a symlinked path, retry with canonical path + `thread_id`.
+  - In isolated `PLANNOTATOR_DATA_DIR` runs, Codex's global stdio MCP writes to `~/.plannotator/inbox`; use `workstream-thread` or `plannotator inbox call`.
 
 ## Accepted handoffs
 
-`Asks: <host> (<result>)` requests a response; reply with `--reply-to msg_<ask>` (non-root) or leading `Applies: msg_<ask>` (required for root asks). For consequential results owed to the thread, accept with leading `Handoff: <id> accept <result>` (unique ID per thread) and close with `Handoff: <id> deliver` plus the result in the same post. Name external dependencies in `Asks:`.
+`Asks: <host> (<result>)` requests a reply via `--reply-to msg_<ask>` (non-root) or leading `Applies: msg_<ask>` (root asks). Accept consequential deliverables with leading `Handoff: <id> accept <result>` (unique ID per thread) and close with `Handoff: <id> deliver` plus result in the same post. Name external dependencies in `Asks:`.
