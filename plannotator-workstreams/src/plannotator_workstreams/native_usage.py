@@ -5,6 +5,7 @@ import math
 import re
 import sqlite3
 from collections import Counter, deque
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from itertools import islice
 from pathlib import Path
@@ -892,6 +893,70 @@ def project_root(
     return selected_nodes()
 
 
+def registration_log(entry: Path, host: str, sid: str, thread: str) -> Path:
+    registration = json.loads(entry.read_text(encoding="utf-8"))
+    if (registration["host"], registration["session"], registration["thread"]) != (host, sid, thread):
+        raise ValueError()
+    path = Path(registration["log"]).expanduser()
+    if not path.is_absolute():
+        raise ValueError()
+    return path
+
+
+def codex_direct_child_evidence(
+    thread: str,
+    candidates: Iterable[tuple[str, str]],
+    *,
+    cutoff: datetime,
+    after: datetime | None,
+    historical: bool,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Verify explicit Codex dispatches outside the capped session inventory."""
+    targets: dict[str, set[str]] = {}
+    for root, child in candidates:
+        host, _, sid = root.partition(":")
+        if host != "codex" or sid == child:
+            continue
+        owner = native_owner(host, sid)
+        native_child = native_owner(host, child)
+        if owner and owner.session == sid and native_child and native_child.session == child:
+            children = targets.setdefault(sid, set())
+            if len(children) < NODE_LIMIT:
+                children.add(child)
+    matches = {}
+    for sid, children in targets.items():
+        if not children:
+            continue
+        root = f"codex:{sid}"
+        try:
+            entry = team.roster_dir(thread) / "codex" / sid / "registration.json"
+            log = registration_log(entry, "codex", sid, thread)
+            home = session_root("codex", sid, log)
+            with native_database(home / "state_5.sqlite") as db:
+                placeholders = ", ".join("?" for _ in children)
+                rows = db.execute(
+                    f"""
+                    SELECT e.child_thread_id, t.rollout_path FROM thread_spawn_edges e
+                    JOIN threads t ON t.id=e.child_thread_id
+                    WHERE e.parent_thread_id=? AND e.child_thread_id IN ({placeholders})
+                    """,
+                    (sid, *sorted(children)),
+                ).fetchall()
+        except READ_ERRORS:
+            continue
+        counts = Counter(child for child, _ in rows)
+        for child, log in rows:
+            if counts[child] != 1 or not isinstance(log, str) or not (path := Path(log)).is_absolute():
+                continue
+            node = new_node("codex", child, root, root)
+            try:
+                if read_node(node, path, sid, cutoff, after, historical) is not None:
+                    matches[root, child] = node
+            except READ_ERRORS:
+                continue
+    return matches
+
+
 def usage_snapshot(
     thread: dict[str, Any], *, as_of: datetime, after: datetime | None = None, until: datetime | None = None
 ) -> dict[str, Any]:
@@ -930,16 +995,7 @@ def usage_snapshot(
                     continue
                 reasons.add("invalid_registration")
                 continue
-            registration = json.loads(entry.read_text(encoding="utf-8"))
-            if (registration["host"], registration["session"], registration["thread"]) != (
-                host,
-                sid,
-                thread["thread_id"],
-            ):
-                raise ValueError()
-            path = Path(registration["log"]).expanduser()
-            if not path.is_absolute():
-                raise ValueError()
+            path = registration_log(entry, host, sid, thread["thread_id"])
             tree, undisplayed, gaps = project_root(
                 host, sid, path, cutoff, after, historical, claude_requests, (host, sid) in witnesses
             )

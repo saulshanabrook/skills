@@ -3,15 +3,16 @@
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from . import team
 from .handoffs import HANDOFF_ID, Owner, message_owner, native_owner, project_handoffs, registered_by_session
 from .native_idle import stamp
-from .native_usage import select_child_usage, usage_snapshot
+from .native_usage import codex_direct_child_evidence, select_child_usage, usage_snapshot
 from .routing_compliance import HOST_REDACTED_CHILD, LEAVES, RouteClassification, classify_route, parse_delegation
 from .workstream_health import health_question_records, health_snapshot, runtime_and_usage
 from .workstream_model import QUESTION_STATES
@@ -203,7 +204,11 @@ def dispatch_timing(
 
 
 def delegation_records(
-    messages: Iterable[team.InboxMessage], owners: Mapping[str, Owner], nodes: Iterable[dict[str, Any]]
+    messages: Iterable[team.InboxMessage],
+    owners: Mapping[str, Owner],
+    nodes: Iterable[dict[str, Any]],
+    *,
+    recover: Callable[[Iterable[tuple[str, str]]], dict[tuple[str, str], dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Match explicitly linked children inside the author's registered native tree."""
     children = {}
@@ -215,9 +220,8 @@ def delegation_records(
             children.setdefault((node["root_id"], node["session"]), []).append(node)
         elif "invalid_registration" not in node.get("reasons", ()):
             roots.add(node["id"])
-    links = {}
+    declarations = {}
     preferred = {}
-    matched = set()
     for ordinal, post in enumerate(messages):
         if post["author"]["kind"] != "agent":
             continue
@@ -228,40 +232,59 @@ def delegation_records(
             record = parse_delegation(line) if line is not None else None
             if record is None:
                 continue
-            explicit = record.fields
-            child = explicit.get("child") if not record.skipped else None
-            redacted = (
-                child == HOST_REDACTED_CHILD and record.canonical and owner is not None and owner.host == "claude"
-            )
+            child = record.fields.get("child") if not record.skipped else None
             position = ordinal, line_number
-            key = (root, child) if root in roots and child not in (None, HOST_REDACTED_CHILD) else None
+            key = (
+                (root, child)
+                if root is not None and root in roots and child is not None and child != HOST_REDACTED_CHILD
+                else None
+            )
             if key is not None:
                 # Prefer canonical evidence and use the latest record of the same kind.
                 previous = preferred.get(key)
                 if previous is not None:
-                    if links[previous]["evidence"] == "canonical" and not record.canonical:
+                    previous_position, previous_canonical = previous
+                    if previous_canonical and not record.canonical:
                         continue
-                    del links[previous]
-                preferred[key] = position
-            leaf = explicit.get("leaf", "").casefold()
-            leaf = leaf if leaf in LEAVES else None
-            tokens = explicit.get("tokens", "")
-            claimed = int(tokens) if tokens.isascii() and tokens.isdecimal() and len(tokens) <= 15 else None
-            candidates = children.get(key, [])
-            native = candidates[0] if len(candidates) == 1 else None
-            if native:
-                matched.add(native["id"])
-            route = classify_route(
-                owner.host if owner else None,
-                leaf,
-                native,
-                table_pin=explicit.get("route-table"),
-                parent_settings=node_settings.get(native["parent_id"]) if native else None,
-            )
-            if redacted:
-                route["verdict"] = "unknown"
-                route["reason"] = "host_redacted"
-            links[position] = {
+                    del declarations[previous_position]
+                preferred[key] = position, record.canonical
+            declarations[position] = post, owner, root, key, record
+    recovered = (
+        recover(
+            key
+            for _, _, _, key, record in reversed(declarations.values())
+            if record.canonical and key is not None and key not in children
+        )
+        if recover is not None
+        else {}
+    )
+    links = []
+    matched = set()
+    for post, owner, root, key, record in declarations.values():
+        explicit = record.fields
+        child = explicit.get("child") if not record.skipped else None
+        redacted = child == HOST_REDACTED_CHILD and record.canonical and owner is not None and owner.host == "claude"
+        leaf = explicit.get("leaf", "").casefold()
+        leaf = leaf if leaf in LEAVES else None
+        tokens = explicit.get("tokens", "")
+        claimed = int(tokens) if tokens.isascii() and tokens.isdecimal() and len(tokens) <= 15 else None
+        candidates = children.get(key, []) if key is not None else []
+        exact = recovered.get(key) if key is not None else None
+        native = candidates[0] if len(candidates) == 1 else exact
+        if native:
+            matched.add(native["id"])
+        route = classify_route(
+            owner.host if owner else None,
+            leaf,
+            native,
+            table_pin=explicit.get("route-table"),
+            parent_settings=node_settings.get(native["parent_id"]) if native else None,
+        )
+        if redacted:
+            route["verdict"] = "unknown"
+            route["reason"] = "host_redacted"
+        links.append(
+            {
                 "source": post["id"],
                 "owner": root,
                 "skipped": record.skipped,
@@ -272,9 +295,11 @@ def delegation_records(
                 "leaf": leaf,
                 "claimed_tokens": claimed,
                 "routing": dispatch_timing(route, post, native),
+                **({"native_evidence": "codex_spawn_edge_and_rollout"} if exact else {}),
             }
+        )
     return {
-        "records": list(links.values()),
+        "records": links,
         "unmatched_native_children": sorted(
             node["id"] for group in children.values() for node in group if node["id"] not in matched
         ),
@@ -357,7 +382,21 @@ def report(
         )
     roots = [node for node in usage["nodes"] if node["parent_id"] is None]
     owners = registered_by_session(native_owner(node["host"], node["session"]) for node in roots)
-    delegation = delegation_records(selected, owners, usage["nodes"])
+    inventory_capped = "node_limit" in usage.get("reasons", ())
+    recover = (
+        partial(
+            codex_direct_child_evidence,
+            thread["thread_id"],
+            cutoff=min(as_of, upper) if upper else as_of,
+            after=lower,
+            historical=historical,
+        )
+        if inventory_capped
+        else None
+    )
+    delegation = delegation_records(selected, owners, usage["nodes"], recover=recover)
+    if inventory_capped:
+        delegation["native_inventory_complete"] = False
     if audit and topic is not None:
         interval["native_attribution"] = (
             "Native totals are session-level evidence. The topic selects Inbox records and delegation links."
@@ -508,6 +547,8 @@ def report_markdown(report: dict[str, Any]) -> str:
         topic_filtered = links.get("unmatched_native_children_scope") == "native_session"
         if topic_filtered:
             lines.append(interval["native_attribution"])
+        if links.get("native_inventory_complete") is False:
+            lines.append("Unmatched counts cover the displayed native inventory, which reached the session node cap.")
         join_label = "exact topic-linked delegation joins" if topic_filtered else "exact delegation joins"
         unmatched_label = "unmatched native session children" if topic_filtered else "unmatched native children"
         lines.extend(

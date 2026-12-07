@@ -5,12 +5,12 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from plannotator_workstreams import team, workspace
+from plannotator_workstreams import native_usage, team, workspace
 from plannotator_workstreams import workstream_audit as audit
 from plannotator_workstreams import workstream_health as health
 from plannotator_workstreams.handoffs import Owner
@@ -644,6 +644,66 @@ class WorkstreamAuditTest(unittest.TestCase):
                 self.assertIn("exact topic-linked delegation joins", markdown)
                 self.assertIn("unmatched native session children", markdown)
                 self.assertIn("| codex | 100 | 50 |", markdown)
+
+    def test_topic_audit_recovers_exact_codex_children_beyond_the_usage_cap(self):
+        root = f"codex:{ROOT}"
+        unrelated = "290f282e-2446-4f92-8cbf-78c0273151d8"
+        wrong_parent = "905092c8-658b-491b-8ae1-f1b9875173dd"
+        wrong_header = "eb842a1e-9945-4c19-9404-5ab02702d065"
+        earlier = [f"00000000-0000-4000-8000-{index:012d}" for index in range(4)]
+        children = [CHILD, LATER, wrong_parent, wrong_header]
+        self.thread["messages"][2]["body"] = "Topic: msg_first/T1\n\n" + "\n".join(
+            f"Delegation: child={child} leaf=Deep model=gpt-6.2-sol effort=high; reason=Review." for child in children
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            roster = home / "roster"
+            entry = roster / "codex" / ROOT / "registration.json"
+            entry.parent.mkdir(parents=True)
+            sessions = home / "sessions/2026/12/01"
+            sessions.mkdir(parents=True)
+            with closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
+                db.executescript(
+                    "CREATE TABLE threads(id, rollout_path);"
+                    "CREATE TABLE thread_spawn_edges(parent_thread_id, child_thread_id);"
+                )
+                for sid in [ROOT, *earlier, *children]:
+                    path = sessions / f"rollout-{sid}.jsonl"
+                    if sid == ROOT:
+                        entry.write_text(
+                            json.dumps({"host": "codex", "session": ROOT, "thread": THREAD, "log": str(path)})
+                        )
+                        source = "cli"
+                    else:
+                        edge = unrelated if sid == wrong_parent else ROOT
+                        parent = unrelated if sid in (wrong_parent, wrong_header) else ROOT
+                        db.execute("INSERT INTO thread_spawn_edges VALUES (?,?)", (edge, sid))
+                        source = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}
+                    db.execute("INSERT INTO threads VALUES (?,?)", (sid, str(path)))
+                    header = {
+                        "type": "session_meta",
+                        "timestamp": "2026-12-01T04:30:00Z" if sid == LATER else "2026-12-01T02:00:00Z",
+                        "payload": {"id": sid, "source": source},
+                    }
+                    path.write_text(json.dumps(header) + "\n")
+
+            with (
+                patch.object(team, "roster_dir", return_value=roster),
+                patch.object(native_usage, "NODE_LIMIT", 4),
+            ):
+                result = audit.report(self.thread, topic="msg_first/T1", as_of=OBSERVED, audit=True, offline=True)
+                usage = native_usage.usage_snapshot(
+                    self.thread, as_of=OBSERVED, until=datetime(2026, 12, 1, 4, tzinfo=UTC)
+                )
+        self.assertEqual(result["usage"], usage)
+        self.assertEqual([row["session"] for row in usage["nodes"]], [ROOT, *earlier[:3]])
+        native_links = result["delegation"]
+        self.assertFalse(native_links["native_inventory_complete"])
+        self.assertEqual(native_links["unmatched_native_children"], [f"codex:{sid}" for sid in earlier[:3]])
+        self.assertEqual([row["native_id"] for row in native_links["records"]], [f"codex:{CHILD}", None, None, None])
+        self.assertEqual(native_links["records"][0]["native_evidence"], "codex_spawn_edge_and_rollout")
+        self.assertEqual(native_links["records"][0]["owner"], root)
+        self.assertIn("Unmatched counts cover the displayed native inventory", audit.report_markdown(result))
 
     def test_ready_labels_provider_fields_cutoff_and_coverage(self):
         example = {
