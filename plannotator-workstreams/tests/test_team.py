@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from plannotator_workstreams import team
 from plannotator_workstreams.handoffs import Owner, registrations
+from plannotator_workstreams.question_archive import archived_questions
 from plannotator_workstreams.routing_compliance import TABLE_PIN
 from plannotator_workstreams.workstream_health import runtime_and_usage
 
@@ -400,7 +401,7 @@ class PostLintTest(unittest.TestCase):
             team.main()
         self.assertEqual(err.getvalue(), "")
 
-    def test_lint_rejects_explicit_project(self):
+    def test_lint_rejects_project_without_thread(self):
         with (
             patch.object(sys, "argv", ["workstream-thread", "lint", "--project", str(Path.cwd())]),
             patch.object(sys, "stdin", io.StringIO("A draft.")),
@@ -409,7 +410,7 @@ class PostLintTest(unittest.TestCase):
         ):
             team.main()
         self.assertEqual(raised.exception.code, 2)
-        self.assertIn("Unknown option: --project", err.getvalue())
+        self.assertIn("Use --project with a thread ID", err.getvalue())
 
 
 class ThreadCLIEntrypointTest(unittest.TestCase):
@@ -504,8 +505,11 @@ class SharedThreadTest(unittest.TestCase):
             team.main()
         return output.getvalue().strip()
 
-    def post(self, mid, host=None, thread=None, *, body=None, **routing):
-        author = {"kind": "person"} if host is None else {"kind": "agent", "name": host, "session": self.ids[host]}
+    def post(self, mid, host=None, thread=None, *, body=None, author=None, **routing):
+        if author is None:
+            author = {"kind": "person"} if host is None else {"kind": "agent", "name": host, "session": self.ids[host]}
+        routing.setdefault("created_at", "2026-12-01T00:00:00Z")
+        routing.setdefault("project_id", "fixture")
         record = dict(
             id=mid, thread_id=thread or self.thread, body=mid if body is None else body, author=author, **routing
         )
@@ -739,6 +743,78 @@ class SharedThreadTest(unittest.TestCase):
                 self.assertNotIn("multi from", notice)
             else:
                 self.assertIn("multi from person (person) to Claude Code, agy", notice)
+
+    def test_orphaned_person_reply_wakes_subscribers_once_and_respects_native_targets(self):
+        for mid, host in (("msg_hostless", None), ("msg_unregistered", "claude-code")):
+            self.post(mid, author={"kind": "agent", "host": host, "session": str(uuid4())})
+        self.post("msg_orphan", reply_to="msg_hostless")
+        self.post("msg_orphan", reply_to="msg_hostless")
+        self.post("msg_orphan2", reply_to="msg_unregistered")
+        self.post("msg_tagged", reply_to="msg_hostless", tags=[{"session": self.ids["claude"], "label": "Claude Code"}])
+        self.post("msg_native_tag", reply_to="msg_hostless", tags=[{"session": self.ids["claude"], "wakes": True}])
+        self.post("msg_delivered", reply_to="msg_hostless")
+        self.post(
+            "msg_delivered",
+            reply_to="msg_hostless",
+            delivery={"state": "delivered", "session": self.ids["agy"], "host": "antigravity"},
+        )
+        self.post("msg_self", reply_to="msg_hostless", author={"kind": "person", "session": self.ids["agy"]})
+        self.post("msg_registered", "agy")
+        self.post("msg_exact", reply_to="msg_registered")
+        paused_session = str(uuid4())
+        roster = team.roster_dir(self.thread)
+        paused = roster / "agy" / paused_session / "registration.json"
+        paused.parent.mkdir()
+        member = roster / "agy" / self.ids["agy"]
+        team.save(paused, json.loads((member / "registration.json").read_text()) | {"session": paused_session})
+        self.post("msg_paused", author={"kind": "agent", "session": paused_session})
+        self.post("msg_still_targeted", reply_to="msg_paused")
+        ambiguous_session = str(uuid4())
+        for host in ("agy", "claude"):
+            path = roster / host / ambiguous_session / "registration.json"
+            path.parent.mkdir()
+            team.save(path, json.loads(paused.read_text()) | {"host": host, "session": ambiguous_session})
+        self.post("msg_ambiguous", author={"kind": "agent", "session": ambiguous_session})
+        self.post("msg_ambiguous_reply", reply_to="msg_ambiguous")
+        self.post("msg_broadcast")
+        for host, session in self.ids.items():
+            with self.subTest(host=host):
+                member = team.roster_dir(self.thread) / host / session
+                batch = team.wait_batch(member)
+                notice = batch["text"]
+                self.assertEqual(batch["token"], "msg_broadcast")
+                self.assertEqual(notice.count("msg_orphan from person (person) to all subscribers"), 1)
+                self.assertIn("msg_orphan2 from person (person) to all subscribers", notice)
+                self.assertEqual("msg_tagged from" in notice, host == "claude")
+                self.assertNotIn("msg_native_tag from", notice)
+                self.assertNotIn("msg_delivered from", notice)
+                self.assertEqual("msg_self from" in notice, host != "agy")
+                self.assertEqual("msg_exact from" in notice, host == "agy")
+                self.assertNotIn("msg_still_targeted from", notice)
+                self.assertNotIn("msg_ambiguous_reply from", notice)
+                team.acknowledge(member, batch["token"])
+                cursor = json.loads((member / "cursor.json").read_text())
+                self.assertEqual(team.scan(self.journal, cursor, self.thread), [])
+
+    def test_orphaned_person_reply_requires_an_earlier_same_thread_parent_and_registered_watcher(self):
+        session = self.ids["agy"]
+        parent = {"thread_id": self.thread, "author": {"kind": "agent", "session": str(uuid4())}}
+        reply = {
+            "id": "msg_answer",
+            "thread_id": self.thread,
+            "reply_to": "msg_old",
+            "author": {"kind": "person"},
+            "body": "Continue.",
+        }
+        owners = {session: Owner("agy", session)}
+        for history, registered in (
+            ({"msg_old": (3, parent), "msg_answer": (2, reply)}, owners),
+            ({"msg_old": (1, parent | {"thread_id": "msg_foreign"}), "msg_answer": (2, reply)}, owners),
+            ({"msg_old": (1, parent), "msg_answer": (2, reply)}, {}),
+            ({"msg_old": (1, parent), "msg_answer": (2, reply)}, {session: Owner("codex", session)}),
+        ):
+            with self.subTest(history=history, registered=registered):
+                self.assertEqual(team.notices([reply], session, "agy", history, registered=registered), ("", None))
 
     def test_reply_to_launcher_opener_wakes_subscribers_or_tagged_hosts(self):
         opener = "75b26f10-b586-5cb5-86af-b4980f28b913"
@@ -1665,6 +1741,127 @@ class SharedThreadTest(unittest.TestCase):
                 "idempotency_key": f"team/{session}/lint",
             },
         )
+
+    def test_contextual_lint_points_delivery_to_current_decision_and_preserves_direct_fix(self):
+        self.post(
+            "msg_capture",
+            "agy",
+            body="T1: Selected work — Decide how → EXPLORE\nT2: Direct work — Repair it → FIX",
+        )
+        self.post("msg_old", "agy", body="Resolves: msg_capture/T1\ndecision: First option")
+        self.post("msg_new", "agy", body="Resolves: msg_capture/T1\nSupersedes: msg_old\ndecision: Replacement")
+        self.post("msg_unrelated", "agy", thread="msg_other", body="Resolves: msg_capture/T1\ndecision: Unrelated")
+        partial = "Implements: msg_capture/T1, msg_capture/T2\nPartial: Ready for review."
+        shipped = "Implements: msg_capture/T1\nShipped: Complete.\nRef: abc1234\nReach: local"
+        diagnostic = "Implements cites msg_capture/T1. Use the recorded decision ID msg_new."
+        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread})
+        flags = ("--host", "agy", "--session", self.ids["agy"], "--key", "draft")
+        for draft in (partial, shipped):
+            with (
+                self.subTest(action="lint", draft=draft),
+                patch.object(team, "journal_for", return_value=self.journal),
+                patch.object(sys, "stdin", io.StringIO(draft)),
+                patch.object(subprocess, "run") as send,
+                contextlib.redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as raised,
+            ):
+                self.cli("lint")
+            self.assertEqual(raised.exception.code, 1)
+            self.assertEqual(err.getvalue().strip(), f"workstream-thread lint: {diagnostic}")
+            send.assert_not_called()
+            with (
+                self.subTest(action="post", draft=draft),
+                patch.object(sys, "stdin", io.StringIO(draft)),
+                patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(self.cli("post", *flags), receipt)
+            self.assertEqual(err.getvalue().strip(), f"workstream-thread post: warning: {diagnostic}")
+            self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], draft)
+        context = (self.journal, self.thread)
+        self.assertEqual(team.post_lint(partial.replace("msg_capture/T1", "msg_new"), context=context), [])
+        self.assertEqual(team.post_lint(shipped.replace("msg_capture/T1", "msg_capture/T2"), context=context), [])
+        self.assertEqual(team.post_lint(partial), [])
+        self.assertEqual(team.post_lint(partial, context=(self.root / "missing.jsonl", self.thread)), [])
+        with (
+            patch.object(sys, "stdin", io.StringIO(partial)),
+            patch.object(team, "project_history") as history,
+            patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+        ):
+            self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "forced", "--force")
+        history.assert_not_called()
+        self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], partial)
+
+    def test_contextual_lint_requires_exact_card_and_uses_its_own_topic(self):
+        self.post("msg_capture", "agy", body="T1: First — Decide → EXPLORE\nT2: Second — Decide → EXPLORE")
+        self.post(
+            "msg_ask",
+            "agy",
+            body="Topic: msg_capture/T2\n\n:::question\nFirst?\n:::\n\n:::question\nSecond?\n:::",
+        )
+        self.post("msg_answer", reply_to="msg_ask")
+        self.post("msg_unrelated", "agy", body=":::question\nUnavailable old card?\n:::")
+        sidecar = self.journal.with_name("questions.jsonl")
+        with sidecar.open("w") as stream:
+            for position, (key, context) in enumerate((("q-first", "Topic: msg_capture/T1"), ("q-second", None))):
+                mid = f"msg_ask/{key}"
+                record = {
+                    "id": mid,
+                    "project_id": "fixture",
+                    "message_id": "msg_ask",
+                    "key": key,
+                    "kind": "single",
+                    "position": position,
+                    "prompt": f"Question {position}",
+                    "revision": 1,
+                    "sent_revision": 1,
+                    "sent_reply_id": "msg_answer",
+                    "parsed": {"context": context},
+                }
+                self.seq += 1
+                stream.write(json.dumps({"seq": self.seq, "kind": "question", "id": mid, "record": record}) + "\n")
+        draft = "Topic: msg_capture/T2\nApplies: msg_ask/q-first, msg_ask/q-second\n\nFollow up."
+        corrected = draft.replace("msg_capture/T2", "msg_capture/T1, msg_capture/T2")
+        warning = "Applies cites msg_ask/q-first, which belongs to msg_capture/T1. Include msg_capture/T1 in Topic."
+        with (
+            patch.object(team, "journal_for", return_value=self.journal) as lookup,
+            patch.object(sys, "stdin", io.StringIO(draft)),
+            patch.object(subprocess, "run") as send,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            self.cli("lint", "--project", str(self.root))
+        lookup.assert_called_once_with(self.root.resolve())
+        send.assert_not_called()
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(err.getvalue().strip(), f"workstream-thread lint: {warning}")
+        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread})
+        with (
+            patch.object(sys, "stdin", io.StringIO(draft)),
+            patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            posted = self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "applies")
+        self.assertEqual(posted, receipt)
+        self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], draft)
+        self.assertEqual(err.getvalue().strip(), f"workstream-thread post: warning: {warning}")
+        context = (self.journal, self.thread)
+        self.assertEqual(team.post_lint(corrected, context=context), [])
+        self.assertEqual(team.post_lint(draft.replace("msg_ask/q-first", "msg_answer"), context=context), [])
+        self.assertEqual(team.post_lint(draft.replace("msg_ask/q-first", "msg_ask/q-unknown"), context=context), [])
+        questions = archived_questions(*context, None, references={"msg_ask/q-first", "msg_ask/q-second"})
+        posts = [
+            post | {"questions": questions.get(post["id"], [])} for _, post in team.project_history(*context).values()
+        ]
+        recorded = {"id": "msg_followup", "author": {"kind": "agent"}, "body": draft}
+        first, second = team.decision_entries({"messages": [*posts, recorded]})
+        self.assertEqual([card.question_key for card in first.topic.pending_questions], ["q-first"])
+        self.assertFalse(second.topic.pending_questions)
+        first, second = team.decision_entries({"messages": [*posts, recorded | {"body": corrected}]})
+        self.assertFalse(first.topic.pending_questions)
+        self.assertFalse(second.topic.pending_questions)
+        sidecar.unlink()
+        self.assertEqual(team.post_lint(draft, context=context), [])
 
     def test_post_does_not_send_unaddressed_asks(self):
         with (

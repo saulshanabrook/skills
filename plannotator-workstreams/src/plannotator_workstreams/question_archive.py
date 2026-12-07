@@ -14,9 +14,14 @@ QUESTION_START = re.compile(r" {0,3}:::[ \t]*question\b")
 
 
 def archived_questions(
-    journal: Path, thread: str, until: int | None, *, expected_posts: list[dict] | None = None
+    journal: Path,
+    thread: str,
+    until: int | None,
+    *,
+    expected_posts: list[dict] | None = None,
+    references: set[str] | None = None,
 ) -> dict[str, list[dict]] | None:
-    """Return verified card records only when coverage extends to the requested bound."""
+    """Verify selected cards or require full thread coverage through the requested bound."""
     if not journal.name.endswith("messages.jsonl"):
         return None
     sidecar = journal.with_name(journal.name.removesuffix("messages.jsonl") + "questions.jsonl")
@@ -80,7 +85,9 @@ def archived_questions(
     cards: dict[str, list[dict]] = {}
     positions = set()
     active_positions = set()
-    for record in current.values():
+    for card_id, record in current.items():
+        if references is not None and card_id not in references:
+            continue
         mid, key = record["message_id"], record["key"]
         if mid not in posts or key.startswith("a-") or record.get("kind") in OPERATIONAL_CARDS:
             continue
@@ -88,6 +95,8 @@ def archived_questions(
             return None
         card = question_state(record, posts, current, person_replies)
         if card is None:
+            if references is not None:
+                continue
             return None
         cards.setdefault(mid, []).append(card)
         position = mid, record["position"]
@@ -99,6 +108,8 @@ def archived_questions(
         if reply := card.get("sent_reply_id") or (card.get("answered_in_reply") or {}).get("reply_id"):
             recorded_replies.add(reply)
 
+    if references is not None:
+        return cards
     position_counts = Counter(mid for mid, _ in positions)
     for mid, post in posts.items():
         expected = sum(
@@ -130,6 +141,8 @@ def question_state(record: dict, posts: dict, records: dict, person_replies: dic
     ):
         return None
     card = {"key": record["key"], "prompt": prompt}
+    if isinstance(parsed := record.get("parsed"), dict) and isinstance(context := parsed.get("context"), str):
+        card["context"] = context
     superseded = record.get("superseded_by")
     reply = record.get("sent_reply_id")
     answer = record.get("answer")

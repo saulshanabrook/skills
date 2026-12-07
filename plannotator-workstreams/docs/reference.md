@@ -81,7 +81,7 @@ By default, direct messages to **Antigravity (`agy`)** in Plannotator Inbox and 
 
 ### Terminal summary (`workstream status`)
 
-Run `workstream status` (optionally with `THREAD`) for a compact 1-screen terminal summary of registered hosts, watcher and turn state, cached quota badges, pending blind pieces, unanswered person replies (`owed`), open handoffs, and tracked topics:
+Run `workstream status` (optionally with `THREAD`) for a compact 1-screen terminal summary of registered hosts, watcher and turn state, cached quota badges, pending blind pieces, unapplied person replies (`owed`), open handoffs, and tracked topics:
 
 - Pass `workstream status --aim` to print only the current thread aim.
 - Pass `workstream status THREAD --json` for machine-readable output.

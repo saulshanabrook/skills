@@ -51,7 +51,9 @@ def registered_by_session(owners: Iterable[Owner | None]) -> dict[str, Owner]:
     return {session: next(iter(group)) for session, group in matches.items() if len(group) == 1}
 
 
-def registrations(thread: str, journal: Path, *, project: Path | None = None) -> dict[str, Owner]:
+def registrations(
+    thread: str, journal: Path, *, project: Path | None = None, known_sessions: set[str] | None = None
+) -> dict[str, Owner]:
     """Match identities to the exact thread, journal, and optionally the canonical project."""
     owners: list[Owner] = []
     for file in team.roster_dir(thread).glob("*/*/registration.json"):
@@ -73,6 +75,8 @@ def registrations(thread: str, journal: Path, *, project: Path | None = None) ->
             owners.append(owner)
         except OSError, ValueError, KeyError, TypeError:
             continue
+    if known_sessions is not None:
+        known_sessions.update(owner.session for owner in owners)
     return registered_by_session(owners)
 
 

@@ -922,7 +922,14 @@ def delegation_diagnostics(line: str, host: str | None = None) -> Iterator[str]:
             yield "Use the exact native child UUID in Delegation child= instead of a task nickname."
 
 
-def post_lint(body: str, *, delegation_only: bool = False, host: str | None = None) -> list[str]:
+def post_lint(
+    body: str,
+    *,
+    delegation_only: bool = False,
+    host: str | None = None,
+    context: tuple[Path, str] | None = None,
+    advisories: list[str] | None = None,
+) -> list[str]:
     """Advise on explicit record syntax in a post after its host label is applied."""
     from .handoffs import ACTIONS as HANDOFF_ACTIONS
     from .handoffs import MARKER as HANDOFF_MARKER
@@ -1131,7 +1138,59 @@ def post_lint(body: str, *, delegation_only: bool = False, host: str | None = No
             diagnostics.append("Add a Reach to a Shipped report.")
         if partial:
             diagnostics.append("Use only one of Shipped and Partial in a report.")
+    if context:
+        implements = headers.get("implements", ()) if summary else ()
+        links = set(headers.get("topic", ())) if details or outcome or closure else set()
+        if outcome or closure:
+            links.update(headers.get("resolves", ()))
+        links.update(implements)
+        findings = contextual_post_lint(*context, implements, links, headers.get("applies", ()))
+        (diagnostics if advisories is None else advisories).extend(findings)
     return list(dict.fromkeys(diagnostics))
+
+
+def contextual_post_lint(
+    journal: Path, thread: str, implements: Iterable[str], links: set[str], applies: Iterable[str]
+) -> Iterator[str]:
+    """Check draft references against the same topic projection as status."""
+    from .question_archive import archived_questions
+
+    slots = {ref for ref in implements if "/" in ref}
+    cards = {ref for ref in applies if "/q-" in ref} if links else set()
+    if not slots and not cards:
+        return
+    try:
+        rows = project_history(journal, thread)
+        if thread not in rows:
+            return
+        posts = [post for _, post in rows.values()]
+        if (
+            cards
+            and (questions := archived_questions(journal, thread, None, expected_posts=posts, references=cards))
+            is not None
+        ):
+            posts = [post | {"questions": questions.get(post["id"], [])} for post in posts]
+        entries = decision_entries({"messages": posts})
+    except OSError, ValueError, AttributeError, KeyError, TypeError:
+        return  # Unavailable contextual evidence never blocks a post.
+
+    topics = {entry.topic.key: entry.topic for entry in entries if entry.topic is not None}
+    for slot in sorted(slots):
+        if (
+            (topic := topics.get(slot)) is not None
+            and (revision := entries.revisions.get(topic.revision)) is not None
+            and revision.stage not in ("Superseded", "Withdrawn")
+        ):
+            yield f"Implements cites {slot}. Use the recorded decision ID {topic.revision}."
+    scopes = {topic.key for topic in topics.values() if topic.key in links or topic.revision in links}
+    if scopes and cards:
+        for topic in topics.values():
+            if topic.key in scopes:
+                continue
+            for question in topic.questions:
+                card_id = f"{question.message_id}/{question.question_key}"
+                if card_id in cards:
+                    yield f"Applies cites {card_id}, which belongs to {topic.key}. Include {topic.key} in Topic."
 
 
 def warn_piece_lint(body: str) -> None:
@@ -1863,6 +1922,7 @@ def notices(
     history: JournalRows | None = None,
     preview_limit: int | None = None,
     registered: Mapping[str, Owner] | None = None,
+    known_sessions: set[str] | None = None,
 ) -> tuple[str, str | None]:
     aliases = ADDRESS_ALIASES[host] | {"all"}
     parts = []
@@ -1915,16 +1975,36 @@ def notices(
             prior = parent[1] if parent else {}
             target = prior.get("author", {})
             target_session = target.get("session") if target.get("kind") == "agent" else None
+            delivery = m.get("delivery") or {}
             # Older launcher openers used a synthetic session that cannot receive a wake.
             if target_session and prior.get("idempotency_key") == f"workstream-start/{target_session}":
                 target_session = None
+            elif (
+                isinstance(target_session, str)
+                and target_session
+                and registered is not None
+                and target_session not in (registered if known_sessions is None else known_sessions)
+                and (watcher := registered.get(session)) is not None
+                and watcher.host == host
+                and parent is not None
+                and history is not None
+                and (current := history.get(m["id"])) is not None
+                and parent[0] < current[0]
+                and m.get("thread_id")
+                and prior.get("thread_id") == current[1].get("thread_id") == m["thread_id"]
+            ):
+                # An earlier same-thread parent identifies the orphaned addressee.
+                # Native mentions and confirmed delivery still take priority.
+                target_session = None
+                latest_delivery = current[1].get("delivery") or {}
+                if delivery.get("state") != "delivered" and latest_delivery.get("state") == "delivered":
+                    delivery = latest_delivery
             tags = [tag for tag in (m.get("tags") or []) if tag.get("session")]
             recipients = {
                 tag["session"]: tag.get("label") or tag.get("name") or tag.get("host") or "agent" for tag in tags
             }
             if target_session:
                 recipients.setdefault(target_session, target.get("name") or target.get("host") or "agent")
-            delivery = m.get("delivery") or {}
             if delivery.get("state") == "delivered" and delivery.get("session"):
                 recipients.setdefault(delivery["session"], delivery.get("host") or "agent")
             if recipients and session not in recipients:
@@ -2007,13 +2087,16 @@ def wait_batch(
                     and post.get("reply_to") not in (None, reg["thread"])
                     for post in posts
                 )
-                history = owners = None
-                if needs_ask_history or any(
+                needs_person_history = any(
                     post["author"]["kind"] == "person" and post.get("reply_to") for post in posts
-                ):
+                )
+                history = owners = None
+                known_sessions: set[str] = set()
+                if needs_ask_history or needs_person_history:
                     history = project_history(journal, reg["thread"])
-                if needs_ask_history:
-                    owners = registrations(reg["thread"], journal, project=Path(reg["project"]).resolve())
+                    owners = registrations(
+                        reg["thread"], journal, project=Path(reg["project"]).resolve(), known_sessions=known_sessions
+                    )
                 body, token = notices(
                     posts,
                     reg["session"],
@@ -2021,6 +2104,7 @@ def wait_batch(
                     history,
                     preview_limit=16 if ready else None,
                     registered=owners,
+                    known_sessions=known_sessions,
                 )
                 if body:
                     batch: WakeBatch = {
@@ -2313,7 +2397,7 @@ def command_app() -> App:
             f"{SESSION_FLAGS} project topic round frozen body_file json",
             "Post a frozen piece with a summary from stdin or --body-file.",
         ),
-        ("lint", "", "body_file", "Check a draft from stdin or a file."),
+        ("lint", "[THREAD]", "body_file project", "Check a draft, optionally against a local thread."),
         ("threads", "[THREAD]", "project json", "List project threads as newline-delimited JSON."),
         ("history", "[THREAD]", f"{HISTORY_FLAGS} compact tail", "Print thread or project history."),
         ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
@@ -2367,9 +2451,17 @@ def main() -> None:
         usage_error("Use --mark-read without a value to save the bookmark")
     a = argparse.Namespace(**vars(ThreadOptions(tokens[0], **bound.arguments)))
     if a.action == "lint":
+        context = None
+        if a.thread is not None:
+            if not THREAD_ID.fullmatch(a.thread):
+                usage_error("Supply a valid Inbox thread ID")
+            journal = journal_for((a.project or Path.cwd()).expanduser().resolve(strict=True))
+            context = journal, a.thread
+        elif a.project is not None:
+            usage_error("Use --project with a thread ID")
         source = a.body_file.expanduser().open(encoding="utf-8") if a.body_file else contextlib.nullcontext(sys.stdin)
         with source as stream:
-            diagnostics = post_lint(stream.read(POST_LINT_BODY_LIMIT + 1))
+            diagnostics = post_lint(stream.read(POST_LINT_BODY_LIMIT + 1), context=context)
         if diagnostics:
             cli_error("\n".join(f"workstream-thread lint: {diagnostic}" for diagnostic in diagnostics))
         return
@@ -2571,15 +2663,14 @@ def main() -> None:
         reg = json.loads((member / "registration.json").read_text())
         if (reg.get("thread"), reg.get("host"), reg.get("session")) != (a.thread, host, session):
             raise ValueError("Register the selected native session in this thread before posting")
+        journal = reg.get("journal")
         reply_to = a.thread if a.reply_to is None else a.reply_to
-        if a.reply_to is not None:
-            journal = reg.get("journal")
-            if (
-                not journal
-                or not THREAD_ID.fullmatch(reply_to)
-                or not any(record["id"] == reply_to for _, record in journal_messages(Path(journal), a.thread))
-            ):
-                raise ValueError("Use --reply-to with an Inbox message ID in the registered thread")
+        if a.reply_to is not None and (
+            not journal
+            or not THREAD_ID.fullmatch(reply_to)
+            or not any(record["id"] == reply_to for _, record in journal_messages(Path(journal), a.thread))
+        ):
+            raise ValueError("Use --reply-to with an Inbox message ID in the registered thread")
         source = (a.body_file.expanduser().read_text(encoding="utf-8") if a.body_file else sys.stdin.read()).strip()
         label = f"**{host}:**"
         own_label = re.compile(rf"^[\r\n]*{re.escape(label)}(?:[ \t]+|\r?\n|$)", re.IGNORECASE)
@@ -2594,13 +2685,20 @@ def main() -> None:
         # A forwarded attribution is quoted text, not the registered sender's records.
         content = indent(body, "> ") if HOST_LABEL.match(body) else stamp_delegation_pins(body)
         body = "\n\n".join(part for part in (address, content) if part)
-        if not a.force and (diagnostics := post_lint(body, host=host)):
-            cli_error(
-                "\n".join(
-                    f"workstream-thread post: {line}"
-                    for line in [*diagnostics, "Fix the diagnostics or use --force to send anyway."]
+        context = (Path(journal), a.thread) if journal else None
+        if not a.force:
+            advisories: list[str] = []
+            diagnostics = post_lint(body, host=host, context=context, advisories=advisories)
+            with contextlib.suppress(OSError, ValueError):
+                for warning in advisories:
+                    print(f"workstream-thread post: warning: {warning}", file=sys.stderr)
+            if diagnostics:
+                cli_error(
+                    "\n".join(
+                        f"workstream-thread post: {line}"
+                        for line in [*diagnostics, "Fix the diagnostics or use --force to send anyway."]
+                    )
                 )
-            )
         payload = {
             "project_path": reg["project"],
             "reply_to": reply_to,
