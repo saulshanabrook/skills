@@ -68,6 +68,9 @@ def registrations(
                 or Path(registration["journal"]).resolve() != journal.resolve()
             ):
                 continue
+            # Exact delivery spans worktrees registered in this same Inbox journal.
+            if known_sessions is not None:
+                known_sessions.add(owner.session)
             if project is not None:
                 peer_project = Path(registration["project"])
                 if not peer_project.is_absolute() or peer_project.resolve(strict=True) != project:
@@ -75,8 +78,6 @@ def registrations(
             owners.append(owner)
         except OSError, ValueError, KeyError, TypeError:
             continue
-    if known_sessions is not None:
-        known_sessions.update(owner.session for owner in owners)
     return registered_by_session(owners)
 
 

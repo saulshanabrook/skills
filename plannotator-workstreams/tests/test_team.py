@@ -796,6 +796,29 @@ class SharedThreadTest(unittest.TestCase):
                 cursor = json.loads((member / "cursor.json").read_text())
                 self.assertEqual(team.scan(self.journal, cursor, self.thread), [])
 
+    def test_person_reply_keeps_exact_target_across_registered_worktrees(self):
+        roster = team.roster_dir(self.thread)
+        other_session = str(uuid4())
+        other_project = self.root / "other-worktree"
+        other_project.mkdir()
+        other = roster / "agy" / other_session
+        other.mkdir()
+        registration = json.loads((roster / "agy" / self.ids["agy"] / "registration.json").read_text())
+        team.save(other / "registration.json", registration | {"project": str(other_project), "session": other_session})
+        team.save(other / "cursor.json", {"offset": 0, "seen": []})
+        (other / "enabled").touch()
+        self.post("msg_other", author={"kind": "agent", "session": other_session})
+        self.post("msg_other_reply", reply_to="msg_other")
+        self.post("msg_broadcast")
+
+        for host, session in self.ids.items():
+            with self.subTest(host=host):
+                batch = team.wait_batch(roster / host / session)
+                self.assertEqual(batch["token"], "msg_broadcast")
+                self.assertNotIn("msg_other_reply from", batch["text"])
+        targeted = team.wait_batch(other)
+        self.assertIn("msg_other_reply from", targeted["text"])
+
     def test_orphaned_person_reply_requires_an_earlier_same_thread_parent_and_registered_watcher(self):
         session = self.ids["agy"]
         parent = {"thread_id": self.thread, "author": {"kind": "agent", "session": str(uuid4())}}
