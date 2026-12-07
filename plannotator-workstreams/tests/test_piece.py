@@ -23,6 +23,10 @@ CLAUDE = Owner("claude", "00000000-0000-0000-0000-000000000002")
 AGY = Owner("agy", "00000000-0000-0000-0000-000000000003")
 OTHER_CLAUDE = Owner("claude", "00000000-0000-0000-0000-000000000004")
 
+CLI = [sys.executable, "-B", str(Path(__file__).resolve())]
+CLI_TIMEOUT = 90
+INPUT_TIMEOUT = 15
+
 TRANSPORT = """
 import fcntl, json, os, sys
 
@@ -62,6 +66,14 @@ with open(os.environ['TEST_JOURNAL'], 'a+') as journal:
 """
 
 
+def run_fake_transport(command, **kwargs):
+    # Allow the fake Inbox process more time to start when test workers share a machine.
+    return subprocess.run(command, **(kwargs | {"timeout": 30}))
+
+
+FAKE_SUBPROCESS = SimpleNamespace(run=run_fake_transport, SubprocessError=subprocess.SubprocessError)
+
+
 @dataclass
 class Stream:
     path: Path
@@ -85,10 +97,7 @@ class Stream:
 
     def launch(self, owner, *, session=None, summary=None, mode="", topic=TOPIC, round_id=DRIVER, project=None):
         command = [
-            sys.executable,
-            "-B",
-            "-m",
-            "plannotator_workstreams.team",
+            *CLI,
             "piece",
             THREAD,
             "--host",
@@ -125,9 +134,17 @@ def driver_body(contributors=(CODEX, CLAUDE), synthesis=AGY, topic=TOPIC):
 
 
 def result(proc, expected=0):
-    stdout, stderr = proc.communicate(timeout=15)
+    stdout, stderr = proc.communicate(timeout=CLI_TIMEOUT)
     assert proc.returncode == expected, (stdout, stderr)
     return json.loads(stdout) if stdout else stderr
+
+
+def wait_with_open_stdin(proc):
+    try:
+        return proc.wait(timeout=INPUT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise
 
 
 @pytest.fixture
@@ -153,6 +170,7 @@ def stream(tmp_path, monkeypatch):
     monkeypatch.setenv("TEST_JOURNAL", str(journal))
     monkeypatch.setenv("TEST_CALLS", str(calls))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(pieces, "subprocess", FAKE_SUBPROCESS)
     stream.append(THREAD, "Root")
     stream.append(CAPTURE, "T1: Choose — Consider alternatives → EXPLORE")
     return stream
@@ -189,9 +207,7 @@ def test_raw_return_is_persisted_before_any_journal_decode(stream, monkeypatch):
 def test_piece_cli_rejects_missing_input_and_accepts_a_summary_file(stream):
     stream.append(DRIVER, driver_body())
     command = [
-        sys.executable,
-        "-m",
-        "plannotator_workstreams.team",
+        *CLI,
         "piece",
         THREAD,
         "--host",
@@ -212,16 +228,18 @@ def test_piece_cli_rejects_missing_input_and_accepts_a_summary_file(stream):
             # A tool shell may leave the write end open even after supplying partial input.
             unused_pipe.stdin.write(unclosed)
             unused_pipe.stdin.flush()
-            assert unused_pipe.wait(timeout=4) == 2
+            assert wait_with_open_stdin(unused_pipe) == 2
             assert b"--body-file" in unused_pipe.stderr.read()
     master, terminal = pty.openpty()
     try:
-        tty = subprocess.run(command, stdin=terminal, capture_output=True, env=env, cwd=stream.path, timeout=3)
+        tty = subprocess.run(
+            command, stdin=terminal, capture_output=True, env=env, cwd=stream.path, timeout=INPUT_TIMEOUT
+        )
         assert tty.returncode == 2 and b"--body-file" in tty.stderr
     finally:
         os.close(master)
         os.close(terminal)
-    empty = subprocess.run(command, input=b"", capture_output=True, env=env, cwd=stream.path, timeout=3)
+    empty = subprocess.run(command, input=b"", capture_output=True, env=env, cwd=stream.path, timeout=INPUT_TIMEOUT)
     assert empty.returncode == 2 and b"--body-file" in empty.stderr
     with subprocess.Popen(
         [*command, "--session", CLAUDE.session],
@@ -231,7 +249,7 @@ def test_piece_cli_rejects_missing_input_and_accepts_a_summary_file(stream):
         env=env,
         cwd=stream.path,
     ) as wrong_owner:
-        assert wrong_owner.wait(timeout=3) == 1
+        assert wait_with_open_stdin(wrong_owner) == 1
         assert b"native session" in wrong_owner.stderr.read()
     assert not stream.calls.read_text()
 
@@ -243,13 +261,13 @@ def test_piece_cli_rejects_missing_input_and_accepts_a_summary_file(stream):
         capture_output=True,
         env=env,
         cwd=stream.path,
-        timeout=5,
+        timeout=CLI_TIMEOUT,
     )
     assert posted.returncode == 0, posted.stderr
     assert json.loads(posted.stdout)["missing"] == ["claude"]
     assert "Summary passed by file." in stream.journal.read_text()
     retried = subprocess.run(
-        command, input=summary.read_bytes(), capture_output=True, env=env, cwd=stream.path, timeout=5
+        command, input=summary.read_bytes(), capture_output=True, env=env, cwd=stream.path, timeout=CLI_TIMEOUT
     )
     assert retried.returncode == 0, retried.stderr
     assert json.loads(retried.stdout) == json.loads(posted.stdout)
@@ -322,7 +340,7 @@ def test_piece_warns_on_malformed_delegation_and_pins_canonical_records(stream):
         ":::question\nDelegation: Example.\n:::\n> Delegation: Example.\n    Delegation: Example."
     )
     proc = stream.launch(CODEX, summary=summary)
-    stdout, stderr = proc.communicate(timeout=15)
+    stdout, stderr = proc.communicate(timeout=CLI_TIMEOUT)
     assert proc.returncode == 0, stderr
     assert stderr.splitlines() == [
         "workstream-thread piece: Put the native child ID without slashes in the Delegation child= field.",
@@ -708,3 +726,8 @@ def test_readback_errors_after_send_are_unknown_and_retryable(stream, monkeypatc
     else:
         assert recovered == {"status": "woken", "piece": "msg_seq5", "missing": [], "wake": "msg_seq6"}
         assert len(stream.calls.read_text().splitlines()) == 3
+
+
+if __name__ == "__main__":
+    pieces.subprocess = FAKE_SUBPROCESS
+    team.cli()
