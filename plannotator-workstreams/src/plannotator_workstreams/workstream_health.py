@@ -223,6 +223,7 @@ def native_observations(
             if row.get("isSidechain") is False:
                 working = working or kind in ("user", "assistant", "progress")
                 if kind == "system" and row.get("subtype") == "turn_duration":
+                    # A pending count can survive a failed child. It does not establish running work.
                     if when and (last_claude_boundary is None or when > last_claude_boundary):
                         last_claude_boundary = when
                     # Claude emits this boundary even while its background agents are pending.

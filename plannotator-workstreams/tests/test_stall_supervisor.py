@@ -1031,6 +1031,54 @@ def test_multiple_open_handoffs_have_distinct_advisory_receipts(running):
     assert len(stalls.lease_state(worker.path, root)["advisories"]) == 3
 
 
+def test_unrelated_open_handoff_does_not_mask_generic_unknown_advisory(running, monkeypatch):
+    worker, _, member, _, window, clock, send, _ = running
+    (member / "enabled").unlink()
+    window["messages"].append(event("msg_unrelated", body="Other work with missing native evidence."))
+    observation = {"state": "active", "source": "msg_unrelated", "idle": "unknown", "hosts": []}
+    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
+    clock.now.return_value += stalls.ADVISORY_AFTER
+    worker.tick(None)
+    send.assert_called_once()
+    body = send.call_args.args[0]["body"]
+    assert "could not verify progress" in body
+    assert "Open handoff" not in body
+
+
+def test_verified_progress_resets_generic_advisory_before_the_next_deadline(running, monkeypatch):
+    worker, root, _, _, window, clock, send, _ = running
+    window["messages"][0]["body"] = "Other work with missing native evidence."
+    host = {"host": "agy"}
+    observation = {"state": "active", "source": SOURCE, "idle": "unknown", "hosts": [host]}
+    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
+    clock.now.return_value += stalls.ADVISORY_AFTER
+    worker.tick(None)
+    send.assert_called_once()
+    clock.now.return_value += timedelta(minutes=1)
+    host["progress_at"] = clock.now().isoformat()
+    worker.tick(None)
+    assert SOURCE not in stalls.lease_state(worker.path, root)["advisories"]
+    send.assert_called_once()
+
+
+def test_owner_nudge_retries_before_a_handoff_advisory(running):
+    worker, root, _, _, _, clock, send, _ = running
+    previous, _ = worker.tick(None)
+    send.side_effect = OSError("unconfirmed")
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    with pytest.raises(OSError, match="unconfirmed"):
+        worker.tick(previous)
+    pending = stalls.lease_state(worker.path, root)["attempts"][SOURCE]
+    send.reset_mock(side_effect=True)
+    clock.now.return_value += stalls.ADVISORY_AFTER
+    sample, _ = worker.tick(None)
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    worker.tick(sample)
+    send.assert_called_once()
+    assert send.call_args.args[0]["idempotency_key"] == pending["key"]
+    assert send.call_args.args[0]["body"].startswith("To: agy")
+
+
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
 def test_auth_advisory_rechecks_window_and_survives_repeated_failed_wakes(running, monkeypatch):
     worker, _, _, _, window, clock, send, _ = running
@@ -1083,6 +1131,47 @@ def test_known_auth_is_not_suppressed_by_earlier_unknown_silence(running, monkey
     codex["auth_failures"] = [{"kind": "unauthorized", "at": NOW.isoformat(), "session": SID}]
     worker.tick(None)
     assert "Sign in again in Codex" in send.call_args.args[0]["body"]
+    assert send.call_count == 2
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_sent_auth_advisory_does_not_starve_another_owner(running, monkeypatch):
+    worker, _, member, _, window, clock, send, _ = running
+    reviewer = str(UUID(int=7))
+    peer = worker.roster / "claude" / reviewer
+    peer.mkdir(parents=True)
+    registration = json.loads((member / "registration.json").read_text())
+    team.save(peer / "registration.json", registration | {"host": "claude", "session": reviewer})
+    (peer / "enabled").touch()
+    window["messages"].append(
+        event(
+            "msg_claude",
+            author={"kind": "agent", "host": "claude", "session": reviewer},
+            body="Handoff: verify accept Review the findings",
+        )
+    )
+    observation = {
+        "state": "active",
+        "source": SOURCE,
+        "idle": "unknown",
+        "hosts": [
+            {
+                "host": "codex",
+                "auth_failures": [
+                    {"kind": "unauthorized", "at": NOW.isoformat(), "session": SID},
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
+    clock.now.return_value += stalls.ADVISORY_AFTER
+    worker.tick(None)
+    assert "Sign in again in Codex" in send.call_args.args[0]["body"]
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    worker.tick(None)
+    assert send.call_count == 2
+    assert "Open handoff verify · claude · unknown" in send.call_args.args[0]["body"]
+    worker.tick(None)
     assert send.call_count == 2
 
 

@@ -53,6 +53,21 @@ def thread_fingerprint(thread: team.InboxThread) -> str:
     return hashlib.sha256(json.dumps(scoped, sort_keys=True).encode()).hexdigest()
 
 
+def scoped_handoffs(
+    posts: dict[str, team.InboxMessage], source: str, basis: object, handoffs: dict[str, Handoff]
+) -> list[Handoff]:
+    scope = {source, *topic_refs(posts[source], include_implements=True)}
+    if isinstance(basis, str) and team.MESSAGE_OR_TOPIC.fullmatch(basis):
+        scope.add(basis)
+    return [
+        handoff
+        for handoff in handoffs.values()
+        if handoff.state == "open"
+        and (obligation := handoff.obligation_source) is not None
+        and (obligation == source or scope & topic_refs(posts[obligation], include_implements=True))
+    ]
+
+
 def candidate_for(
     thread: team.InboxThread, observation: dict[str, Any], registered: dict[str, Owner]
 ) -> Candidate | None:
@@ -78,18 +93,7 @@ def candidate_for(
     last_progress = max(value for value in progress if value is not None)
     basis = observation["basis"]
     handoffs = project_handoffs(thread["messages"], registered_sessions=registered)
-    scope = {source, *topic_refs(posts[source], include_implements=True)}
-    if isinstance(basis, str) and team.MESSAGE_OR_TOPIC.fullmatch(basis):
-        scope.add(basis)
-    assigned = {
-        handoff.owner
-        for handoff in handoffs.values()
-        if handoff.state == "open"
-        and (
-            handoff.obligation_source == source
-            or scope & topic_refs(posts[handoff.obligation_source], include_implements=True)
-        )
-    }
+    assigned = {handoff.owner for handoff in scoped_handoffs(posts, source, basis, handoffs)}
     if not assigned:
         if not isinstance(basis, str) or basis.startswith("handoff "):
             return None
@@ -281,7 +285,7 @@ class Supervisor:
         registered: dict[str, Owner],
         advisories: dict[str, Any],
         sampled_at: datetime,
-        nudge_pending: Owner | None,
+        already_routed: set[Owner],
     ) -> tuple[str, Owner, str] | None:
         """Select one undelivered advisory from exact open acceptances in this sample."""
         posts = {post["id"]: post for post in thread["messages"]}
@@ -293,7 +297,7 @@ class Supervisor:
                 or acceptance is None
                 or registered.get(owner.session) != owner
                 or not (self.roster / owner.host / owner.session / "enabled").is_file()
-                or owner == nudge_pending
+                or owner in already_routed
             ):
                 continue
             row = hosts.get(owner.host, {})
@@ -379,31 +383,44 @@ class Supervisor:
                 ):
                     del advisories[session]
                     team.save(self.path, state)
-            scope = auth_id or source
-            owner = Owner("codex", auth_id) if auth_id else None
-            if auth_id:
+            auth_owner = Owner("codex", auth_id) if auth_id else None
+            sending_auth = bool(auth_id and not advisories.get(auth_id, {}).get("receipt"))
+            scope = auth_id if sending_auth else source
+            owner = auth_owner if sending_auth else None
+            if sending_auth:
                 text = "Codex authentication failed. Sign in again in Codex, then resume this workstream."
             else:
+                generic = advisories.get(source)
+                if generic and (began := stamp(generic["at"])) is not None and last_progress > began:
+                    del advisories[source]
+                    team.save(self.path, state)
                 if not dated or sampled_at - last_progress < ADVISORY_AFTER:
                     return
                 idle = observation.get("idle")
                 unknown = idle == "unknown"
-                nudge_pending = None
-                if idle == "all_idle" and not attempt and (candidate := candidate_for(thread, observation, registered)):
+                already_routed = {auth_owner} if auth_owner is not None else set()
+                if idle == "all_idle" and (candidate := candidate_for(thread, observation, registered)):
                     target = candidate.owner
-                    if team.watcher_status(self.roster / target.host / target.session) == "running":
-                        nudge_pending = target
+                    target_key = f"{team.STALL_KEY_PREFIX}{self.thread}/{source}/{target.host}/{target.session}"
+                    if (
+                        not attempt or attempt["key"] == target_key and not attempt.get("receipt")
+                    ) and team.watcher_status(self.roster / target.host / target.session) == "running":
+                        already_routed.add(target)
                 handoffs = project_handoffs(thread["messages"], registered_sessions=registered)
                 advisement = self.handoff_advisory(
-                    thread, observation, handoffs, registered, advisories, sampled_at, nudge_pending
+                    thread, observation, handoffs, registered, advisories, sampled_at, already_routed
                 )
                 if advisement and (unknown or idle == "all_idle"):
                     scope, owner, detail = advisement
-                elif any(handoff.state == "open" for handoff in handoffs.values()) or not (
-                    unknown or attempt.get("receipt")
-                ):
-                    return
                 else:
+                    posts = {post["id"]: post for post in thread["messages"]}
+                    if (
+                        auth_owner is not None
+                        or not (unknown or attempt.get("receipt"))
+                        or source not in posts
+                        or scoped_handoffs(posts, source, observation.get("basis"), handoffs)
+                    ):
+                        return
                     detail = ""
                 reasons = sorted({reason for row in hosts for reason in row.get("reasons", ())})
                 minutes = ADVISORY_AFTER // timedelta(minutes=1)
@@ -414,10 +431,6 @@ class Supervisor:
                     text += f" Observed: {', '.join(reasons)}."
 
             previous = advisories.get(scope)
-            if scope == source and previous and (began := stamp(previous["at"])) is not None and last_progress > began:
-                del advisories[scope]
-                team.save(self.path, state)
-                previous = None
             if previous and previous.get("receipt"):
                 return
             current = team.read_window_decisions(self.inbox, self.thread, self.project)
@@ -435,7 +448,7 @@ class Supervisor:
                 return
             if previous is None:
                 previous = {
-                    "at": (failed_at if auth_id and failed_at is not None else sampled_at).isoformat(),
+                    "at": (failed_at if sending_auth else sampled_at).isoformat(),
                     "key": f"{team.STALL_KEY_PREFIX}{self.thread}/{source}{team.STALL_ADVISORY_SEGMENT}{uuid4()}",
                     "body": f"To: person\n\n{text}",
                 }
