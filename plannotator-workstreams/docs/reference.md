@@ -190,8 +190,8 @@ Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` â
 ## `workstream-thread` commands
 
 - **Post and lint:**
-  - `workstream-thread lint --body-file message.md` checks record syntax before sending.
-  - `workstream-thread post THREAD --host HOST --key LOGICAL_KEY` reads from stdin or `--body-file message.md`, supports `--reply-to MSG_ID` and `--quiet`, and rejects lint errors before append (pass `--force` when the exact body is intentional; see `workstream-thread post --help`).
+  - `workstream-thread lint --body-file message.md` checks record syntax before sending. Supply a thread ID to check delivery and card links against saved records too.
+  - `workstream-thread post THREAD --host HOST --key LOGICAL_KEY` reads from stdin or `--body-file message.md`, supports `--reply-to MSG_ID` and `--quiet`, and warns about known link mismatches. It rejects syntax errors (pass `--force` when the exact body is intentional; see `workstream-thread post --help`).
 - **Post a blind piece:** `workstream-thread piece THREAD --host HOST --topic MSG_ID/Tn --round DRIVER_MSG_ID --frozen RETURN_FILE --body-file SUMMARY_FILE` posts the summary and freezes the raw return. It also accepts a complete summary on stdin. See [the blind round workflow](../src/plannotator_workstreams/references/intake.md#one-time-boxed-round).
 - **Read-only history:** `workstream-thread history THREAD --project "$PROJECT"` supports `--compact`, `--json`, `--after "$LAST_ID"`, `--limit N` (oldest `N`), and `--tail N` (newest `N`).
 - **Usage and audit:**
