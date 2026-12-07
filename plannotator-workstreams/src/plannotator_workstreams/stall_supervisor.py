@@ -15,9 +15,9 @@ from typing import Any
 from uuid import uuid4
 
 from . import team
-from .handoffs import Owner, project_handoffs, registrations
+from .handoffs import Handoff, Owner, project_handoffs, registrations
 from .native_idle import stamp
-from .workstream_health import stall_evidence, topic_refs
+from .workstream_health import age, stall_evidence, topic_refs
 from .workstream_quota import refresh_quota
 
 SAMPLE_INTERVAL = 30
@@ -273,6 +273,43 @@ class Supervisor:
                     state["degraded"] = degraded
                     team.save(self.path, state)
 
+    def handoff_advisory(
+        self,
+        thread: team.InboxThread,
+        observation: dict[str, Any],
+        handoffs: dict[str, Handoff],
+        registered: dict[str, Owner],
+        advisories: dict[str, Any],
+        sampled_at: datetime,
+        nudge_pending: Owner | None,
+    ) -> tuple[str, Owner, str] | None:
+        """Select one undelivered advisory from exact open acceptances in this sample."""
+        posts = {post["id"]: post for post in thread["messages"]}
+        hosts = {row["host"]: row for row in observation.get("hosts", ())}
+        for handoff_id, handoff in handoffs.items():
+            owner, acceptance = handoff.owner, handoff.acceptance_source
+            if (
+                handoff.state != "open"
+                or acceptance is None
+                or registered.get(owner.session) != owner
+                or not (self.roster / owner.host / owner.session / "enabled").is_file()
+                or owner == nudge_pending
+            ):
+                continue
+            row = hosts.get(owner.host, {})
+            if owner.session in row.get("working_sessions", ()):
+                continue
+            scope = f"handoff/{acceptance}/{owner.host}/{owner.session}"
+            if advisories.get(scope, {}).get("receipt"):
+                continue
+            accepted_at = stamp(posts[acceptance].get("created_at"))
+            if accepted_at is None or not timedelta(0) <= sampled_at - accepted_at:
+                continue
+            observed = "idle" if row.get("sessions") == [owner.session] and row.get("state") == "idle" else "unknown"
+            elapsed = age((sampled_at - accepted_at).total_seconds())
+            return scope, owner, f"Open handoff {handoff_id} · {owner.host} · {observed} · accepted {elapsed} ago."
+        return None
+
     def advise(
         self, thread: team.InboxThread, journal: Path, observation: dict[str, Any], epoch: str, sampled_at: datetime
     ) -> None:
@@ -319,7 +356,7 @@ class Supervisor:
 
             failures = codex.get("auth_failures", ())
             successful = codex.get("successful_turns", {})
-            registered = registrations(self.thread, journal, project=self.project) if failures or successful else {}
+            registered = registrations(self.thread, journal, project=self.project)
             auth_candidates = [
                 (at, session)
                 for failure in failures
@@ -343,24 +380,44 @@ class Supervisor:
                     del advisories[session]
                     team.save(self.path, state)
             scope = auth_id or source
-            previous = advisories.get(scope)
-            if not auth_id and previous and (began := stamp(previous["at"])) is not None and last_progress > began:
-                del advisories[scope]
-                team.save(self.path, state)
-                previous = None
-
+            owner = Owner("codex", auth_id) if auth_id else None
             if auth_id:
                 text = "Codex authentication failed. Sign in again in Codex, then resume this workstream."
             else:
-                unknown = observation.get("idle") == "unknown"
-                if not dated or not (unknown or attempt.get("receipt")) or sampled_at - last_progress < ADVISORY_AFTER:
+                if not dated or sampled_at - last_progress < ADVISORY_AFTER:
                     return
+                idle = observation.get("idle")
+                unknown = idle == "unknown"
+                nudge_pending = None
+                if idle == "all_idle" and not attempt and (candidate := candidate_for(thread, observation, registered)):
+                    target = candidate.owner
+                    if team.watcher_status(self.roster / target.host / target.session) == "running":
+                        nudge_pending = target
+                handoffs = project_handoffs(thread["messages"], registered_sessions=registered)
+                advisement = self.handoff_advisory(
+                    thread, observation, handoffs, registered, advisories, sampled_at, nudge_pending
+                )
+                if advisement and (unknown or idle == "all_idle"):
+                    scope, owner, detail = advisement
+                elif any(handoff.state == "open" for handoff in handoffs.values()) or not (
+                    unknown or attempt.get("receipt")
+                ):
+                    return
+                else:
+                    detail = ""
                 reasons = sorted({reason for row in hosts for reason in row.get("reasons", ())})
                 minutes = ADVISORY_AFTER // timedelta(minutes=1)
                 text = f"Workstreams could not verify progress for at least {minutes} minutes."
+                if detail:
+                    text += f" {detail}"
                 if reasons:
                     text += f" Observed: {', '.join(reasons)}."
 
+            previous = advisories.get(scope)
+            if scope == source and previous and (began := stamp(previous["at"])) is not None and last_progress > began:
+                del advisories[scope]
+                team.save(self.path, state)
+                previous = None
             if previous and previous.get("receipt"):
                 return
             current = team.read_window_decisions(self.inbox, self.thread, self.project)
@@ -370,8 +427,10 @@ class Supervisor:
                 or not timedelta(0) <= datetime.now(UTC) - sampled_at <= MAX_SAMPLE_AGE
             ):
                 return
-            if auth_id and registrations(self.thread, journal, project=self.project).get(auth_id) != Owner(
-                "codex", auth_id
+            if owner is not None and (
+                registrations(self.thread, journal, project=self.project).get(owner.session) != owner
+                or not auth_id
+                and not (self.roster / owner.host / owner.session / "enabled").is_file()
             ):
                 return
             if previous is None:

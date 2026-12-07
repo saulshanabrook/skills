@@ -916,6 +916,10 @@ def print_status(record: team.InboxThread, observation: dict[str, Any], evidence
     )
     if coverage == "unknown":
         print("Question coverage unknown · counts may be incomplete")
+    for handoff in handoffs:
+        elapsed = handoff["age_seconds"]
+        duration = age(elapsed) if elapsed is not None else "age unknown"
+        print(f"Open handoff · {handoff['id']} · {handoff['owner']['host']} · {duration} · {handoff['observed_state']}")
     if owed:
         print("Unapplied replies · " + ", ".join(dict.fromkeys(row["reply"] for row in owed)))
     for finding in observation.get("findings", ())[:3]:
@@ -1178,6 +1182,20 @@ def status_command(
         observation["stall_supervisor"] = degraded
     now = stamp(observation["as_of"])
     observation["quota"] = cached_quota(now) if now is not None else {}
+    posts = {post["id"]: post for post in messages}
+    sessions = {(row["host"], row["session"]): row for row in observation["sessions"]}
+    for handoff in evidence["handoffs"]:
+        accepted = stamp(posts[handoff["acceptance_source"]].get("created_at"))
+        session = sessions.get((handoff["owner"]["host"], handoff["owner"]["session"]))
+        handoff["age_seconds"] = (now - accepted).total_seconds() if now and accepted and accepted <= now else None
+        if session is None:
+            handoff["observed_state"] = "unknown"
+        elif not session["delivery_enabled"]:
+            handoff["observed_state"] = "paused"
+        elif session["presence"] == "offline":
+            handoff["observed_state"] = "offline"
+        else:
+            handoff["observed_state"] = session["idle"]
     topics = []
     for entry in sorted(
         reversed(entries), key=lambda entry: datetime.fromisoformat(entry.activity or entry.date), reverse=True

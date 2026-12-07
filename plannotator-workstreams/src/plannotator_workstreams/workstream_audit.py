@@ -101,7 +101,7 @@ def observe(
         boundary = visible.get(key, {})
         post = latest.get(key)
         state = boundary.get("state", "unknown")
-        if bounded_native and row["presence"] == "live" and (row["native"] or {}).get("working"):
+        if state != "idle" and row["presence"] == "live" and (row["native"] or {}).get("working"):
             state = "working"
         reason = None
         if state == "unknown":

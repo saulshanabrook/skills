@@ -174,7 +174,7 @@ def native_observations(
     active_turn = None
     usage = {}
     pending_counts_clear = False
-    last_pending = None
+    last_pending = last_claude_boundary = None
     initial = file_version(path)
     rows, tail_only, readable_tail = log_records(path, host, read_limit)
     top_level = False
@@ -223,6 +223,8 @@ def native_observations(
             if row.get("isSidechain") is False:
                 working = working or kind in ("user", "assistant", "progress")
                 if kind == "system" and row.get("subtype") == "turn_duration":
+                    if when and (last_claude_boundary is None or when > last_claude_boundary):
+                        last_claude_boundary = when
                     # Claude emits this boundary even while its background agents are pending.
                     # An absent count is the native no-pending form. Only a known idle
                     # boundary can establish a completion for the handoff comparison.
@@ -287,6 +289,7 @@ def native_observations(
     complete = host == "codex" or not tail_only
     idle = None
     auth_failure = successful_turn_at = None
+    confirmed_working = False
     if readable_tail:
         try:
             if host == "codex":
@@ -294,6 +297,7 @@ def native_observations(
                 if root and file_version(path) == initial:
                     progress = root.progress_at
                     successful_turn_at = root.successful_turn_at
+                    confirmed_working = root.terminal is None and active_turn is not None
                     if root.unauthorized_at:
                         auth_failure = {"kind": "unauthorized", "at": root.unauthorized_at.isoformat()}
                         completion = None
@@ -305,6 +309,7 @@ def native_observations(
                 observed = agy_idle(path, session, latest, now, observe_working=True)
                 if observed and observed["kind"] == "CASCADE_RUN_STATUS_RUNNING":
                     progress = stamp(observed["at"])
+                    confirmed_working = True
                 else:
                     idle = observed
             elif host == "claude" and pending_counts_clear and completion:
@@ -313,6 +318,7 @@ def native_observations(
                     idle = completion
         except OSError, ValueError, sqlite3.Error:
             idle = None
+            confirmed_working = False
     try:
         stable = readable_tail and file_version(path) == initial
     except OSError:
@@ -331,6 +337,21 @@ def native_observations(
         evidence["progress_at"] = progress.isoformat()
     if successful_turn_at:
         evidence["successful_turn_at"] = successful_turn_at.isoformat()
+    if (
+        stable
+        and confirm_idle
+        and not auth_failure
+        and idle is None
+        and latest is not None
+        and latest <= now
+        and (
+            confirmed_working
+            or host == "claude"
+            and last_work is not None
+            and (last_claude_boundary is None or last_work > last_claude_boundary)
+        )
+    ):
+        evidence["working"] = True
     if deadline is not None:
         if monotonic() >= deadline or not stable:
             return {}
@@ -878,16 +899,21 @@ def idle_coverage(
         progress = []
         auth_failures = []
         successful_turns = {}
+        working_sessions = []
         for row in group:
             native = row.get("native") or {}
             when = stamp(native.get("progress_at"))
             if when is not None and when <= now:
                 progress.append(when)
+            if native.get("working") and row["presence"] == "live":
+                working_sessions.append(row["session"])
             if host == "codex" and row["session"] in owners:
                 if failure := native.get("auth_failure"):
                     auth_failures.append(failure | {"session": row["session"]})
                 if successful_turn_at := native.get("successful_turn_at"):
                     successful_turns[row["session"]] = successful_turn_at
+        if working_sessions:
+            result["working_sessions"] = working_sessions
         if successful_turns:
             result["successful_turns"] = successful_turns
         if progress:

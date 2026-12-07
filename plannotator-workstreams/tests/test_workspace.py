@@ -1262,6 +1262,47 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(payload["observation"]["findings"][0]["source"], "msg_fix")
         self.assertEqual(payload["observation"]["quota"]["codex"]["reason"], "cache file missing")
 
+    def test_status_renders_the_same_open_handoff_as_v3_json(self):
+        session = str(uuid4())
+        record = {
+            "thread_id": self.thread,
+            "messages": [
+                {
+                    "id": "msg_accept",
+                    "created_at": "2026-11-28T01:00:00Z",
+                    "author": {"kind": "agent", "host": "claude", "session": session},
+                    "body": "Handoff: review accept Read the candidate",
+                }
+            ],
+        }
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        self.patch(workspace.team, "read_window_decisions", return_value=record)
+        self.patch(
+            workspace,
+            "observe",
+            return_value={
+                "as_of": "2026-11-28T02:30:00Z",
+                "idle": "all_idle",
+                "sessions": [
+                    {"host": "claude", "session": session, "presence": "live", "delivery_enabled": True, "idle": "idle"}
+                ],
+            },
+        )
+        args = ["workspace", "status", self.thread]
+        with patch.object(sys, "argv", [*args, "--json"]), contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace.main()
+        payload = json.loads(output.getvalue())
+        self.assertEqual(payload["version"], 3)
+        (row,) = payload["handoffs"]
+        self.assertEqual(row["id"], "review")
+        self.assertEqual(row["owner"], {"host": "claude", "session": session})
+        self.assertEqual(row["acceptance_source"], "msg_accept")
+        self.assertEqual(row["age_seconds"], 5400)
+        self.assertEqual(row["observed_state"], "idle")
+        with patch.object(sys, "argv", args), contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace.main()
+        self.assertIn("Open handoff · review · claude · 1.5h · idle", output.getvalue())
+
     def test_status_reports_local_stall_and_native_authentication_diagnostics(self):
         at = "2026-11-28T01:00:00+00:00"
         degraded = {"first_at": at, "reason": "Inbox window unavailable"}

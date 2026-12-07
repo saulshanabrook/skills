@@ -6,6 +6,7 @@ import sys
 import threading
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -928,6 +929,106 @@ def test_unknown_coverage_advises_person_once_after_90_minutes(running, monkeypa
     clock.now.return_value += timedelta(hours=8)
     stalls.Supervisor(THREAD, root, root).tick(None)
     send.assert_called_once()
+
+
+@pytest.mark.parametrize("running", ["claude"], indirect=True)
+def test_open_handoff_advisory_survives_coverage_change_and_restart(running):
+    worker, root, member, _, window, clock, send, _ = running
+    clock.now.return_value = datetime.fromisoformat("2026-11-30T12:10:00Z") + timedelta(minutes=89)
+    assert workstream_health.stall_evidence(window, clock.now())["idle"] == "all_idle"
+    worker.tick(None)
+    send.assert_not_called()
+
+    clock.now.return_value += timedelta(minutes=1)
+    worker.tick(None)
+    send.assert_called_once()
+    payload = send.call_args.args[0]
+    assert payload["body"].startswith("To: person\n")
+    assert "Open handoff review · claude · idle" in payload["body"]
+    assert team.STALL_ADVISORY_SEGMENT in payload["idempotency_key"]
+
+    (member / "cursor.json").unlink()
+    assert workstream_health.stall_evidence(window, clock.now())["idle"] == "unknown"
+    stalls.Supervisor(THREAD, root, root).tick(None)
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("running", ["claude"], indirect=True)
+@pytest.mark.parametrize("blocker", ["working", "paused", "closed", "reassigned", "person_wait", "recent_post"])
+def test_handoff_advisory_respects_new_evidence(running, blocker, monkeypatch):
+    worker, _, member, _, window, clock, send, _ = running
+    worker.tick(None)
+    clock.now.return_value += timedelta(hours=3)
+    now = clock.now()
+    if blocker == "working":
+        log = Path(json.loads((member / "registration.json").read_text())["log"])
+        with log.open("a") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "sessionId": SID,
+                        "isSidechain": False,
+                        "timestamp": (now - timedelta(hours=2)).isoformat(),
+                    }
+                )
+                + "\n"
+            )
+        coverage = workstream_health.stall_evidence(window, now)
+        assert coverage["idle"] == "unknown"
+        assert coverage["hosts"][0]["working_sessions"] == [SID]
+    elif blocker == "paused":
+        (member / "enabled").unlink()
+    elif blocker == "closed":
+        window["messages"].append(
+            event(
+                "msg_delivered",
+                now.isoformat(),
+                author=window["messages"][0]["author"],
+                body="Handoff: review deliver\nVerdict ready.",
+            )
+        )
+    elif blocker == "reassigned":
+        changed = dict(
+            window,
+            messages=[
+                window["messages"][0]
+                | {
+                    "author": {
+                        "kind": "agent",
+                        "host": "claude",
+                        "session": str(UUID(int=7)),
+                    }
+                }
+            ],
+        )
+        team.read_window_decisions.side_effect = [window, changed]
+    elif blocker == "person_wait":
+        observation = workstream_health.stall_evidence(window, now) | {"person_wait": True}
+        monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
+    else:
+        window["messages"].append(event("msg_progress", now.isoformat(), author={"kind": "person"}, body="Update"))
+    worker.tick(None)
+    send.assert_not_called()
+
+
+def test_multiple_open_handoffs_have_distinct_advisory_receipts(running):
+    worker, root, member, journal, window, clock, send, _ = running
+    for mid, name in (("msg_second", "second"), ("msg_third", "third")):
+        post = event(mid, body=f"Handoff: {name} accept Verify the candidate")
+        window["messages"].append(post)
+    replace_fixture_posts(window, journal, (member,), window["messages"])
+    clock.now.return_value += stalls.ADVISORY_AFTER
+    (worker.roster / "agy" / str(UUID(int=7))).mkdir()
+    assert workstream_health.stall_evidence(window, clock.now())["idle"] == "unknown"
+    for _ in range(4):
+        worker.tick(None)
+        clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    bodies = [call.args[0]["body"] for call in send.call_args_list]
+    assert len(bodies) == 3
+    for name, body in zip(("review", "second", "third"), bodies, strict=True):
+        assert f"Open handoff {name} · agy · unknown" in body
+    assert len(stalls.lease_state(worker.path, root)["advisories"]) == 3
 
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
