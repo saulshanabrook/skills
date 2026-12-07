@@ -3,8 +3,8 @@
 **Run Codex, Claude Code, and Antigravity together on one task.** Workstreams builds on iTerm2, [Plannotator](https://plannotator.ai), and each agent's native CLI to add three lightweight pieces:
 
 - **Quiet, targeted peer wakes** across resumable local sessions (`To:`)
-- **Lightweight decision and delivery headers** projected directly from Plannotator Inbox—no separate ledger files
-- **A live terminal status board** (`workstream status`) showing host activity, quota pace, and every topic's decision and implementation state
+- **Lightweight decision and delivery headers** read directly from Plannotator Inbox—no separate ledger files
+- **A compact terminal diagnostic** (`workstream status`) showing host activity, quota pace, unanswered replies, and open topics
 
 | Split iTerm2 workspace (`agy`, `codex`, `claude`) | Shared Plannotator Inbox thread (questions, `To:` wakes & live checklist) |
 | --- | --- |
@@ -55,7 +55,7 @@ From your project directory:
 workstream start 'My task thread' --task 'Describe the goal or issue...'
 ```
 
-This creates a shared Inbox thread, opens labeled iTerm2 split panes for your installed CLIs, opens the live `workstream status` window and Plannotator Inbox thread automatically, focuses **Antigravity (`agy`)** (or the first launched host), and sends `--task` to that host.
+This creates a shared Inbox thread, opens labeled iTerm2 split panes for your installed CLIs, opens the Plannotator Inbox thread automatically, focuses **Antigravity (`agy`)** (or the first launched host), and sends `--task` to that host.
 
 > **First-run prompts:** `workstream start` and `resume` pass permission-bypass flags so panes do not stall on prompts—run with `--dry-run` first to preview commands (or launch manually outside iTerm2). On first launch, approve macOS Automation for iTerm2, folder trust, and Claude's one-time permission warning ([details](docs/reference.md#first-run-prompts-and-permission-settings)). Antigravity defaults to `gemini-4-neon-high`; pass `--agy-model default` to use your account default.
 
@@ -67,15 +67,12 @@ You do not need to manage which agent does what. Reply to or tag **Antigravity**
 
 If your stream has no Antigravity session, reply to a participating agent. For direct routing, see [Optional direct host tagging](docs/reference.md#optional-direct-host-tagging-in-plannotator-inbox).
 
-Watch progress across three surfaces—each has one job:
+Work across two clear surfaces—each has one job:
 
 - **Plannotator Inbox (your main home):** Read summaries, answer `:::question` cards (answer them here, not in a terminal pane), and track the live checklist.
-- **Live status board (`workstream status`):** Glance at registered-host presence, observed turn state, quota pace, and each topic's **Decision** and **Impl** columns live; press `Enter` on any row to read its full story (**Driver**, **Thinking**, **Your input**, **Decision**, **Implementation**, and **Sources**).
 - **iTerm2 agent panes:** Optional low-level view of live tool output—not where decisions or status live.
 
-| Live status board (`workstream status`, earlier screenshot) | Focused topic reader (`Enter` on any row, earlier screenshot) |
-| --- | --- |
-| ![Live Textual status board showing chronological 1-line rows with Updated, Decision, Impl, Measure, and Topic / Decision columns](assets/decisions-index.png) | ![Focused topic reader showing Driver, Thinking, Your input, Decision, Implementation, and Measure](assets/decisions-reader.png) |
+When you want an on-demand terminal snapshot of registered hosts, quota pace, pending blind pieces, unanswered replies, or open topics, run `workstream status`.
 
 ---
 
@@ -86,8 +83,8 @@ Watch progress across three surfaces—each has one job:
 From a project folder with one open workstream, you can omit the thread name on `workstream status`, `start`, `resume`, `pause`, `monitor`, and `feedback`:
 
 ```sh
-workstream                # Open the Workstreams Hub to pick a stream (or list streams when piped)
-workstream status         # Open the live status board for this directory's workstream
+workstream                # List active workstreams (same as workstream list)
+workstream status         # Print compact host, quota, owed-reply, and topic status
 workstream pause          # Stop wakes and stall supervision, preserving read cursors
 workstream resume         # Reopen paused sessions in their saved directories
 ```
@@ -101,7 +98,7 @@ workstream pause 'My task thread' --host claude
 workstream resume 'My task thread'
 ```
 
-See [Workspace commands and flags](docs/reference.md#workspace-commands-and-flags) for `--cwd`, `--layout tabs`, `--session`, `--agy-model`, Hub shortcuts, and [Manual join and watcher recovery](docs/reference.md#manual-join-and-watcher-recovery) when recovering a subscription or joining manually.
+See [Workspace commands and flags](docs/reference.md#workspace-commands-and-flags) for `--cwd`, `--layout tabs`, `--session`, `--agy-model`, and [Manual join and watcher recovery](docs/reference.md#manual-join-and-watcher-recovery) when recovering a subscription or joining manually.
 
 ### Tune notifications, closeout feedback, and orchestration
 
@@ -164,7 +161,7 @@ flowchart TD
 | --- | --- | --- |
 | **Workspace** | iTerm2 split panes and tabs | `workstream start` / `pause` / `resume` launches and reopens each host in its saved directory |
 | **Agent harnesses** | Codex, Claude Code, and Antigravity's native subagents and tools | Disjoint write sets, single publisher, and quiet `To:` peer wakes |
-| **Shared record** | Plannotator Inbox threads, `:::question` cards, attachments, and `steps` | Topic → decision → implementation conventions and the live `workstream status` board |
+| **Shared record** | Plannotator Inbox threads, `:::question` cards, attachments, and `steps` | Topic → decision → implementation conventions and compact `workstream status` diagnostics |
 
 Intake matches ceremony to uncertainty: clear fixes (`FIX`) go straight to their owner, formed shared proposals (`CONSENT`) go straight to consent, and open design choices (`EXPLORE`) run a time-boxed **Proposal Forming** round (`Driver → Dimensions → Pieces → Proposal → Consent`) before coding:
 
@@ -192,10 +189,10 @@ flowchart TD
 
 | Need | Read |
 | --- | --- |
-| **CLI flags, TUI shortcuts, stall supervision, quota cache & manual recovery** | [User & CLI Reference](docs/reference.md) (`workstream --help`, `workstream-thread --help`) |
+| **CLI flags, compact status, stall supervision, quota cache & manual recovery** | [User & CLI Reference](docs/reference.md) (`workstream --help`, `workstream-thread --help`) |
 | **Sociocracy, cybernetics & workstream terms** | [Glossary](docs/glossary.md) |
 | **Why it is designed this way & research citations** | [Design Rationale](docs/rationale.md) · [Evidence Ledger](docs/evidence.md) |
-| **Executable lifecycle model & marker grammar** | [Lifecycle Model](src/plannotator_workstreams/references/lifecycle.md#executable-lifecycle-model) |
+| **Active marker grammar & decision records** | [Thread & Decision Records](src/plannotator_workstreams/references/thread.md#decision-records) |
 | **Agent runbook loaded at session start** | [SKILL.md](SKILL.md) |
 
 ## Credits and licenses

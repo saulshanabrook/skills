@@ -31,18 +31,23 @@ Core multi-domain redesigns keep both non-author clearances. Follow [candidate r
 
 ## Starting choices by host
 
-Route table pin `2026-12-03` (`post`/`piece` auto-stamp when omitted) requires a verified `gemini-4-neon-high` Antigravity parent for Frontier `inherit`. Use the primary setting; if unavailable, use fallback and note why in `Delegation:` (cheaper quota choice is budget lowering, not fallback). Never silently substitute a person-required model.
+Route table pin 2026-12-03 (`post`/`piece` auto-stamp when omitted) requires a Neon-high Antigravity parent for Frontier `inherit`. Use the primary setting; if unavailable, use fallback and note why in `Delegation:` (cheaper quota choice is budget lowering, not fallback). Never silently substitute a person-required model.
 
 | Leaf | Codex `spawn_agent` (`fork_turns="none"`, `model`, `reasoning_effort`) | Claude `Agent` (explicit `model` alias + `effort`) | Antigravity `invoke_subagent` (`tier`; no per-call effort) |
 | --- | --- | --- | --- |
-| Mechanical | `gpt-6-luna` high | `haiku` medium | `flash_lite` if offered, else `flash` |
+| Mechanical | `gpt-6-luna` high | `haiku` medium | `flash_lite` if offered, otherwise `flash` |
 | Bounded | `gpt-6.2-sol` medium | `sonnet` medium | `flash` |
 | Deep | `gpt-6.2-sol` high | `opus` high | `pro` |
 | Frontier | `gpt-6.2-astra` high | `fable` high | `inherit` (verified Neon-high parent only) |
 
-- **Codex** *(2026-11-30):* Fallbacks: Mechanical → `gpt-6.2-sol` medium; Bounded/Deep → `gpt-6.2-astra` medium; Frontier → `gpt-6.2-sol` xhigh.
-- **Claude** *(2026-11-30):* Different-model children do not inherit effort; start Fable at `high` (`max` only with request/measured reason). Fallbacks: Mechanical → `sonnet` medium; Bounded → `opus` medium; Deep → `sonnet` xhigh; Frontier → `opus` xhigh.
-- **Antigravity** *(CLI 1.5.20, 2026-11-30):* Fallbacks: Mechanical → `flash`; Bounded → `pro`; Deep has none.
+### Codex
+Documentation checked 2026-11-30. Fallbacks: Mechanical → `gpt-6.2-sol` medium. Bounded or Deep → `gpt-6.2-astra` medium. Frontier → `gpt-6.2-sol` xhigh.
+
+### Claude Code
+Documentation checked 2026-11-30. Different-model children do not inherit parent effort; start Fable at `high` (`max` only with explicit request or measured reason). Fallbacks: Mechanical → `sonnet` medium. Bounded → `opus` medium. Deep → `sonnet` xhigh. Frontier → `opus` xhigh.
+
+### Antigravity
+Checked 2026-11-30 on Antigravity CLI 1.5.20. Mechanical falls back to `flash` and Bounded to `pro`. Deep uses `pro`. Frontier uses `inherit` only with a verified `gemini-4-neon-high` coordinator.
 
 ### Never request
 - Codex full-history fork with model/effort overrides.

@@ -33,11 +33,11 @@ See [workspace commands](README.md#how-to-guides) and [pause handoff](src/planno
 **Governance** closes on *authority* (safe enough to try); **Evidence** closes on *truth*. Refutation changes belief, never authority. Person directs peer hosts; include child limits in briefs.
 
 - **Antigravity (`agy`), Facilitator & Secretary:** intake, synthesis, light research, human docs, person `:::question`, `steps`.
-- **Codex, Builder & Sole Publisher:** implementation, debugging, verification, sole push authority (others commit on isolated branches; PRs and [private artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) need person approval).
+- **Codex, Builder & Sole Publisher:** implementation, debugging, verification, sole push authority (other hosts commit only on isolated branches; PRs and [private artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) need person approval).
 - **Claude Code, Proposal Drafter & Independent Reviewer:** minimal-surface proposals, `Not included:`, candidate review per routing.
 
 Agree on disjoint write sets before parallel edits.
-- **In-domain / cross-domain:** Owner acts in domain. Reversible cross-domain policy uses line-1 `To: <owner>`, reverting on reasoned objection; irreversible changes need explicit owner approval (unreachable → person). Transfer by acceptance or handoff.
+- **In-domain / cross-domain:** Owner acts in domain. Reversible cross-domain policy uses line-1 `To: <owner>`, reverting on reasoned objection; irreversible changes need explicit owner approval (unreachable → person). Transfer new cross-domain assignments by explicit acceptance or agreed handoff.
 - **Shared policy:** Require **explicit consent from each active, non-paused host** on the proposal. Silence, offline watchers and reviews never count. Only host/person authorizes its pause.
 - **Person's decision:** Verify consent in the native person reply, never an agent post.
 - **Person feedback:** Relay reusable feedback verbatim to affected authorized peers within blind fences, linking native replies. Record once in owning skill (`workstream feedback`), repo docs, Inbox topic, or host-local notes; report destination/owner to the person.
@@ -48,7 +48,7 @@ Diagnose shared causes, test nearby cases/counterexamples, and generalize within
 1. **Frame:** Name claim, stage (`structuring` = unsettled design, `refining` = settled contract; ask person once if unstated for public/released contracts, else inherit), displaced live paths in acceptance checks, and refuting observation (`Outcome criterion`, `Abandon threshold`, `Review term`, `Stage` on `EXPLORE`).
 2. **Experiment:** Exercise the representative new path directly. **Structuring** deletes displaced live paths in that change and discloses intentional breakage/obsolete tests; **Refining** enforces edge-case correctness and public compatibility. Keep fallbacks only for explicitly approved production transitions (with consumer and removal condition); preserve distinct historical-data readers. Encode facts once at the highest level: (1) remove by design, (2) types/`--help`/errors/tests, (3) share/generate from code, (4) one linked doc, (5) inline contract copy. Challenge bloat; bound owning-repo sweeps.
 3. **Refute:** Independent review checks executable evidence for the declared stage, not old-test parity alone.
-4. **Revise or hand back:** On bloat, adapter friction, or recurring edge-class findings, **revise in-domain** inside agreed scope; **reopen `EXPLORE`** if a consented constraint/threshold breaks; **ask the person** if Aim, ownership, public API, or compatibility changes. Minimize surface, not approved scope: before reliance, spend, or hard-to-undo action, check approved scope and later person replies; finish work affecting results or rework unless the person narrows it.
+4. **Revise or hand back:** On bloat, adapter friction, or recurring edge-class findings, **revise in-domain** inside agreed scope; **reopen `EXPLORE`** if a consented constraint/threshold breaks; **ask the person** if Aim, ownership, public API, or compatibility changes. Minimize surface, not approved scope: before reliance, spend, or hard-to-undo action, check approved scope and later person replies; finish work affecting results or rework unless the person explicitly narrows it.
 
 ## Route the request
 
@@ -74,4 +74,4 @@ Catch up on wake/before posting; leave FYIs quiet. Wake peers via line-1 `To: <h
 - `EXPLORE`, blind pieces, or `Aim:` → [intake.md](src/plannotator_workstreams/references/intake.md#idea-intake)
 - Child settings, escalation, disagreement, or orchestration → [delegation.md](src/plannotator_workstreams/references/delegation.md), [model-routing.md](src/plannotator_workstreams/references/model-routing.md#candidate-review-routing)
 - Replacement/multi-host review, pauses, closeout, `workstream feedback` → [review.md](src/plannotator_workstreams/references/review.md#candidate-review)
-- Decision records, `Handoff:`, queue grammar, MCP pitfalls → [thread.md](src/plannotator_workstreams/references/thread.md#high-signal-thread-hygiene), [lifecycle.md](src/plannotator_workstreams/references/lifecycle.md#executable-lifecycle-model)
+- Person feedback, decision records, active markers, `Handoff:`, MCP pitfalls → [thread.md](src/plannotator_workstreams/references/thread.md#high-signal-thread-hygiene)

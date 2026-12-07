@@ -1,13 +1,13 @@
 # Domains, Consent, and Idea Intake
 
 *Read ONLY when shaping `EXPLORE`, running blind pieces, or changing `Aim:`.*
-*Loop: **Governance (Sociocracy)** — authorizes safe-to-try experiments and writes the Decision Record (`Outcome criterion`, `Abandon threshold`, `Review term`, `Stage`) for [change discipline](../../../SKILL.md#change-discipline). Board `Exploring` tracks open intake, distinct from evidence probes.*
+*Loop: **Governance (Sociocracy)** — authorizes safe-to-try experiments and writes the Decision Record (`Outcome criterion`, `Abandon threshold`, `Review term`, `Stage`) for [change discipline](../../../SKILL.md#change-discipline). A topic's `Exploring` stage tracks open intake, distinct from running evidence probes.*
 
 ## Domains, consent, and clear ownership
 
 Follow [authority](../../../SKILL.md#authority). Before parallel edits, agree on acceptance checks; use isolated worktrees only for parallel writers or rollback isolation.
 
-Keep one authoritative `Aim:` in the owning thread; change it by testing objections against it, recording a consented `decision:` (`Aim:`, `Supersedes:`, `Review date:` per [lifecycle.md](lifecycle.md#executable-lifecycle-model)), and updating mirrored overviews in that release.
+Keep one authoritative `Aim:` in the owning thread; change it by testing objections against it, recording a consented `decision:` (`Aim:`, `Supersedes:`, `Review date:` per [decision records](thread.md#decision-records)), and updating mirrored overviews in that release.
 
 A reasoned objection names a concrete risk to the shared aim. Collect objections first; resolve by amending the proposal, shortening the review term, or adding an outcome criterion and abandon threshold. Record resolutions in `Objections:` and re-seek consent. Preferences inform without blocking.
 
@@ -17,7 +17,7 @@ Apply [route the request](../../../SKILL.md#route-the-request) per distinct need
 
 Without a Driver, the capturing host posts it, owns intake, and offers synthesis to active `agy` without waiting. On crossed openings, keep the earliest Driver in Inbox order and close duplicates.
 
-On reclassification ([lifecycle.md](lifecycle.md#executable-lifecycle-model)), latest class wins; person settles disputes. Open a fresh capture for a new round on a decided topic. Parallelize independent `FIX`/`ANSWER`; serialize `EXPLORE` rounds sharing a decision, write set, or reviewer. Track agreed multi-step work on `steps` (compact `done` before 12).
+Reclassify any topic with `Topic: msg_<capture>/Tn` + restated `Tn: Title — Need → CLASS` ([decision records](thread.md#decision-records)); latest class wins and the person settles disputes. Open a fresh capture for a new round on a decided topic. Parallelize independent `FIX`/`ANSWER`; serialize `EXPLORE` rounds sharing a decision, write set, or reviewer. Track agreed multi-step work on `steps` (compact `done` before 12).
 
 ## One time-boxed round
 
