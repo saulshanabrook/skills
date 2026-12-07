@@ -181,12 +181,6 @@ class WorkstreamModelTest(unittest.TestCase):
             ),
         )
 
-    def test_reference_matches_generated_rules(self):
-        text = model.REFERENCE.read_text(encoding="utf-8")
-        self.assertEqual(text, model.synced_reference(text))
-        edited = text.replace("A later decision supersedes this revision", "A stale rule", 1)
-        self.assertEqual(model.synced_reference(edited), text)
-
     def test_late_evidence_stays_on_its_exact_revision_after_close_or_replacement(self):
         records = (
             ("capture", "T1: Make the rule — Keep it consistent → CONSENT"),

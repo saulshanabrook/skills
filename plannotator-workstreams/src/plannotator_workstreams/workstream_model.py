@@ -1,8 +1,5 @@
-"""Executable Workstreams lifecycle rules and their generated reference."""
+"""Shared Workstreams lifecycle rules."""
 
-import argparse
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Literal
 
 type InboxQuestion = dict[str, Any]
@@ -20,133 +17,31 @@ PARTIAL = "Partial"
 DELIVERY_REACHES = ("local", "branch", "main", "released")
 AGREEMENT_FIELDS = ("Implementation", "Review date")
 LINK_MARKERS = {
-    "Applies": (
-        "msg_answer, msg_question/q-key",
-        "Records follow-through on an exact native answer batch or answered card in a linked topic record.",
-    ),
-    "Topic": ("msg_capture/T1", "Links work or a question to a topic. A restated capture reclassifies it."),
-    "Resolves": ("msg_capture/T1, msg_capture/T2", "Links a decision or closing note to its topics."),
-    "Implements": (
-        "msg_decision, msg_capture/T1",
-        "Links delivery evidence to decision revisions or direct FIX topics with no decision.",
-    ),
-    "Supersedes": ("msg_old", "Marks an earlier decision revision as replaced."),
+    "Applies": "msg_answer, msg_question/q-key",
+    "Topic": "msg_capture/T1",
+    "Resolves": "msg_capture/T1, msg_capture/T2",
+    "Implements": "msg_decision, msg_capture/T1",
+    "Supersedes": "msg_old",
 }
 
-
-@dataclass(frozen=True)
-class Transition:
-    guard: str | None
-    stage: str | None
-    description: str
-    # Each path names the prior stage and the event shown on the diagram.
-    paths: tuple[tuple[str, str], ...] = ()
-
-
-# Guards run in order within each scope. A dynamic stage uses its fact as the
-# label. Paths describe how a record can reach the labeled stage during replay.
+# Guards run in order within each scope. A dynamic stage uses its fact as the label.
 TRANSITIONS = {
     "Decision revision": (
-        Transition(
-            "replaced",
-            "Superseded",
-            "A later decision supersedes this revision",
-            (
-                ("Decided", "Supersedes: + decision:"),
-                ("Implementation reported", "Supersedes: + decision:"),
-                ("Shipped", "Supersedes: + decision:"),
-            ),
-        ),
-        Transition(
-            "withdrawn",
-            "Withdrawn",
-            "An archived record withdraws the exact revision",
-        ),
-        Transition(
-            "attested",
-            "Shipped",
-            "A linked report attests full delivery",
-            (
-                ("Decided", "Implements: + Shipped:"),
-                ("Implementation reported", "Later attested report"),
-            ),
-        ),
-        Transition(
-            "reported",
-            "Implementation reported",
-            "At least one delivery report is linked",
-            (("Decided", "Implements:"),),
-        ),
-        Transition(
-            None,
-            "Decided",
-            "A decision is recorded",
-            (
-                ("Captured", "decision: + Resolves:"),
-                ("Exploring", "decision: + Resolves:"),
-                ("Waiting", "decision: + Resolves:"),
-            ),
-        ),
+        ("replaced", "Superseded"),
+        ("withdrawn", "Withdrawn"),
+        ("attested", "Shipped"),
+        ("reported", "Implementation reported"),
+        (None, "Decided"),
     ),
     "Topic": (
-        Transition(
-            "reopened",
-            "Reopened",
-            "An archived record reopens this topic after its current decision",
-        ),
-        Transition("revision_stage", None, "A current decision revision exists"),
-        Transition(
-            "closed",
-            "Closed",
-            "Closed explicitly or reclassified out of tracked work",
-            (
-                ("Captured", "closed: + Resolves:"),
-                ("Decided", "closed: + Resolves:"),
-                ("Shipped", "closed: + Resolves:"),
-            ),
-        ),
-        Transition(
-            "direct_shipped",
-            "Shipped",
-            "A report attests full delivery of a FIX with no decision",
-            (("Captured", "Direct FIX: Implements: + Shipped:"),),
-        ),
-        Transition(
-            "direct_reported",
-            "Implementation reported",
-            "A delivery report targets a FIX with no decision",
-            (("Captured", "Direct FIX: Implements:"),),
-        ),
-        Transition(
-            "waiting",
-            "Waiting",
-            "A linked question is open or has an unsent pick",
-            (("Exploring", "Open or picked question"),),
-        ),
-        Transition(
-            "exploring",
-            "Exploring",
-            "A linked contribution or question started this round",
-            (
-                ("Captured", "Linked contribution"),
-                ("Waiting", "Answer sent or recorded from a reply"),
-            ),
-        ),
-        Transition(
-            None,
-            "Captured",
-            "A tracked topic has been captured",
-            (
-                ("Answer or note", "Reclassify as tracked work"),
-                ("Capture and triage", "EXPLORE / CONSENT / FIX"),
-            ),
-        ),
-    ),
-    "Intake": (
-        Transition(None, "Capture and triage", "An agent captures and triages", (("Person raises a request", ""),)),
-        Transition(
-            None, "Answer or note", "An agent handles untracked input", (("Capture and triage", "ANSWER / NOTE"),)
-        ),
+        ("reopened", "Reopened"),
+        ("revision_stage", None),
+        ("closed", "Closed"),
+        ("direct_shipped", "Shipped"),
+        ("direct_reported", "Implementation reported"),
+        ("waiting", "Waiting"),
+        ("exploring", "Exploring"),
+        (None, "Captured"),
     ),
 }
 
@@ -190,34 +85,6 @@ QUESTION_STATES = {
     "superseded": ("Superseded", "", False),
 }
 
-STORAGE_DIAGRAM = (
-    """flowchart TD
-    subgraph native["1 · Stored by Plannotator Inbox"]
-        inbox["Thread and ordered messages<br/>Native questions, answers and steps"]
-    end
-    subgraph projection["2 · Derived by Workstreams"]
-        topics["Topics → current decision and prior revisions<br/>"""
-    """Implementation → decision or direct fix"]
-        routing["Recipient routing<br/>To: and native replies or tags"]
-    end
-    subgraph local["3 · Stored locally by Workstreams"]
-        registration["Registration links thread + host + session<br/>Cursor and enabled flag control delivery"]
-    end
-    inbox -->|"Parse lifecycle markers and question state"| topics
-    inbox -->|"Read recipients"| routing
-    routing -->|"Check subscription and advance cursor"| registration
-    session["Native harness session<br/>Displayed in an iTerm2 pane or tab"] -. "Session ID" .-> registration
-    classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a
-    style native fill:#fff,stroke:#94a3b8,color:#0f172a
-    style projection fill:#fff,stroke:#94a3b8,color:#0f172a
-    style local fill:#fff,stroke:#94a3b8,color:#0f172a"""
-)
-
-
-BEGIN = "<!-- workstream-model:begin -->"
-END = "<!-- workstream-model:end -->"
-REFERENCE = Path(__file__).resolve().parent / "references" / "lifecycle.md"
-
 
 def question_reply_id(question: InboxQuestion) -> str | None:
     """Return the native answer source for a submitted choice or a prose reply."""
@@ -229,192 +96,10 @@ def question_reply_id(question: InboxQuestion) -> str | None:
 
 
 def project_stage(scope: str, **facts: bool | str) -> str:
-    for transition in TRANSITIONS[scope]:
-        guard = transition.guard
+    for guard, stage in TRANSITIONS[scope]:
         # Fallbacks name a fixed stage. The only dynamic stage uses the revision's stage string.
         if guard is None:
-            return transition.stage  # ty: ignore[invalid-explicit-return]
+            return stage  # ty: ignore[invalid-explicit-return]
         if facts[guard]:
-            return transition.stage if transition.stage is not None else facts[guard]  # ty: ignore[invalid-explicit-return]
+            return stage if stage is not None else facts[guard]  # ty: ignore[invalid-explicit-return]
     raise ValueError("Lifecycle transitions need a fallback")
-
-
-def render_process_diagram() -> str:
-    paths = [
-        (previous, transition.stage, label)
-        for transitions in TRANSITIONS.values()
-        for transition in transitions
-        if transition.stage is not None
-        for previous, label in transition.paths
-    ]
-    nodes = dict.fromkeys(stage for previous, current, _ in paths for stage in (previous, current))
-    ids = {stage: stage.lower().replace(" ", "_") for stage in nodes}
-    return "\n".join(
-        [
-            "flowchart TD",
-            *(f'    {node}["{stage}"]' for stage, node in ids.items()),
-            *(
-                f"    {ids[previous]} -->" + (f'|"{label}"|' if label else "") + f" {ids[current]}"
-                for previous, current, label in paths
-            ),
-            "    classDef default fill:#f1f5f9,stroke:#64748b,color:#0f172a",
-        ]
-    )
-
-
-def render_reference() -> str:
-    decide_processes = " or ".join(process for process, lane in DIRECT_TOPIC_LANES.items() if lane == "decide")
-    build_processes = " or ".join(process for process, lane in DIRECT_TOPIC_LANES.items() if lane == "build")
-    lines = [
-        "### Executable lifecycle model",
-        "",
-        "**How work moves over time**",
-        "",
-        "```mermaid",
-        render_process_diagram(),
-        "```",
-        "",
-        "Arrows show common authoring paths. Closing a topic clears its current decision.",
-        "A replaced decision revision is marked `Superseded`, while the topic row shows the replacement's stage.",
-        "",
-        "**Where the data lives**",
-        "",
-        "```mermaid",
-        STORAGE_DIAGRAM,
-        "```",
-        "",
-        "- Plannotator stores the native thread, messages, questions, and steps under",
-        "  `~/.plannotator/inbox/projects/` by default (`messages.jsonl`, `questions.jsonl`, `steps.jsonl`).",
-        "- Workstreams reads agent markers to identify topics by `msg_capture/T1` and decisions by",
-        "  message ID. A revision can resolve several topics, and each topic has at most one current",
-        "  revision. A delivery report names the revisions or direct FIX topics it implements.",
-        "- Workstreams stores `registration.json`, `cursor.json`, and the `enabled` flag under",
-        "  `~/.local/state/plannotator-workstreams/<thread>/<host>/<session>/` by default.",
-        "  Each harness owns its native sessions and transcripts. iTerm2 displays their panes or tabs.",
-        "",
-        "**How the browser chooses a label**",
-        "",
-        "Every read evaluates the facts below in order within each scope. A native question can",
-        "have a different state from the topic that groups it.",
-        "",
-    ]
-    lines.extend(("| Scope | First matching fact | Stage |", "| --- | --- | --- |"))
-    for scope in ("Decision revision", "Topic"):
-        lines.extend(
-            f"| {scope} | {transition.description} | {transition.stage or 'Current revision stage'} |"
-            for transition in TRANSITIONS[scope]
-        )
-    lines.append("")
-
-    lines.extend(
-        (
-            f"Lifecycle markers are recorded by Inbox authors of kind `{AGENT_KIND}`.",
-            "The person can steer in prose or answer a native question.",
-            "",
-            "| Marker | Effect |",
-            "| --- | --- |",
-            f"| `T1: Title — Need → EXPLORE` | Captures a topic. Classes are {', '.join(CAPTURE_CLASSES)}. "
-            f"Tracked classes: {', '.join(cls for cls in CAPTURE_CLASSES if cls in TRACKED_CLASSES)}. |",
-            f"| `{DECISION}: Outcome` | Records a decision revision. |",
-            *(f"| `{name}: {example}` | {effect} |" for name, (example, effect) in LINK_MARKERS.items()),
-            "| `Topic: T1` | Links a question to a slot captured in the same message. |",
-            "| `closed: Reason` | Closes topics named in `Resolves:`. |",
-            f"| `{SHIPPED}: Summary` | Attests completion for all targets named in the report's "
-            "`Implements:` header. |",
-            "| `Implementation: none` | Records that no deliverable is expected. |",
-            "| `Ref: Reference` / `Reach: local` | "
-            "Names a delivery reference and its reported destination independently. "
-            "Allowed reach: " + ", ".join(DELIVERY_REACHES) + ". |",
-            "| `Partial: Summary` | Records a delivered slice of the linked work with optional `Ref:` and `Reach:`. "
-            "Only a `Shipped:` attestation completes its target. |",
-            "| `Aim: Statement` | Records the current aim in the owning thread after the team has established it. "
-            "A revision uses `Supersedes: msg_previous_aim` and `Review date:`. |",
-            "",
-            "Start with `Partial:` when work remains. Use `Shipped:` only when the whole target is done.",
-            "A report with both markers is flagged and does not complete the target.",
-            "Delivery references and reach are reported by the author. The projection does not resolve them.",
-            "Linked discussion stays visible after completion. Ordinary posts on shipped, no-delivery, or closed",
-            "work leave its activity timestamp and stage alone. Late deliveries stay with their exact targets.",
-            "Saved journals retain historical lifecycle evidence, including named delivery references and",
-            "measurements linked to their original decision or fix.",
-            "",
-            "Operational cards and questions without a tracked topic stay in Inbox. A question with",
-            "no explicit link can attach to the sole tracked topic captured in its own message.",
-            "",
-            "| Native question state | Display | Waits on person |",
-            "| --- | --- | --- |",
-            *(
-                f"| `{state}` | {label}{f' ({detail})' if detail else ''} | {'Yes' if waiting else 'No'} |"
-                for state, (label, detail, waiting) in QUESTION_STATES.items()
-            ),
-            f"| Other | {UNKNOWN_QUESTION_STATE[0]} (native state) | No |",
-            "",
-            "### Explicit queue",
-            "",
-            "| First body line | Effect |",
-            "| --- | --- |",
-            "| `Offers: ITEM SCOPE — Result` | Offers work under a direct topic or exact active decision. |",
-            "| `Claims: ITEM PREDECESSOR KEY` | Claims a currently available offer at the named predecessor. |",
-            "| `Releases: ITEM PREDECESSOR KEY` | The exact claim owner returns the item to the queue. |",
-            "| `Cancels: ITEM PREDECESSOR — Reason` | The exact offer author retires the item at that predecessor. |",
-            "",
-            "Post the offer from the registered native session that authored the original topic capture or",
-            f"applicable decision. A direct {decide_processes} topic queues under decide. "
-            f"A direct {build_processes} or an",
-            "active decision revision requiring delivery queues under build. An explicit offer applies only to",
-            "its named scope. Queue admission requires an offer. Standing domain authority still applies.",
-            "",
-            "Use `workstream status THREAD --view queued` to read the item and its current predecessor. Run",
-            "`workstream-thread pull THREAD --host HOST --item ITEM --expect PREDECESSOR --key KEY --json`",
-            "from that host's registered native session. The journal's first appends determine winners across",
-            f"items and hosts. Each host can hold {QUEUE_WIP_CAP} claims per thread across its sessions. Begin edits",
-            "only after the command verifies an accepted, current claim against the journal. On conflict it",
-            "reports the competing claim when one exists. After an unknown result retry the same key and fields.",
-            "",
-            "Use `release` with the claim's source as `--expect` and a new key. A release frees the slot",
-            "and becomes the next predecessor. An inactive scope removes an unclaimed item from the queue.",
-            "When a held claim's scope becomes inactive, the board lists it under Owed with a release action.",
-            "It holds its slot until an exact owner release or authorized cancellation. A claim retry can",
-            "authorize editing only while the scope remains active. Final delivery uses the linked lifecycle",
-            "report. Edits can update display text on lifecycle",
-            "records. Queue transitions and the records that authorized them use their first appends.",
-            "The read-only thread board uses the same replay.",
-            "",
-            "### Saved question evidence",
-            "",
-            "`workstream-thread audit THREAD --journal messages.jsonl` reads the sibling `questions.jsonl`",
-            "from the same project. A saved `PREFIX-messages.jsonl` uses `PREFIX-questions.jsonl`.",
-            "`--until MSG_ID` stops both streams at that message's first append. The interval's `question_count`",
-            "counts verified open and picked cards. Missing or incomplete evidence yields a null count.",
-        )
-    )
-    return "\n".join(lines)
-
-
-def synced_reference(text: str) -> str:
-    before, start, remainder = text.partition(BEGIN)
-    _, end, after = remainder.partition(END)
-    if not start or not end:
-        raise ValueError("Lifecycle reference must contain both model block markers")
-    return f"{before}{start}\n\n{render_reference()}\n\n{end}{after}"
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    action = parser.add_mutually_exclusive_group()
-    action.add_argument("--write", action="store_true", help="Update the generated reference block")
-    action.add_argument("--check", action="store_true", help="Check the committed reference block for drift")
-    args = parser.parse_args()
-    if args.write or args.check:
-        original = REFERENCE.read_text(encoding="utf-8")
-        updated = synced_reference(original)
-        if args.write:
-            REFERENCE.write_text(updated, encoding="utf-8")
-        elif original != updated:
-            parser.exit(
-                1,
-                "Lifecycle reference drifted. Run uv run python -B -m plannotator_workstreams.workstream_model"
-                " --write\n",
-            )
-    else:
-        print(render_reference())

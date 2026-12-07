@@ -1,7 +1,5 @@
 import argparse
-import asyncio
 import contextlib
-import fcntl
 import io
 import json
 import os
@@ -12,17 +10,13 @@ import sys
 import tempfile
 import unittest
 from base64 import b64decode
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from rich.cells import cell_len
-from textual.widgets import Static
-
 from plannotator_workstreams import native_session, workspace
 from plannotator_workstreams import workstream_quota as quota
-from plannotator_workstreams.decision_browser import DecisionBrowser
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -361,7 +355,7 @@ class WorkspaceTest(unittest.TestCase):
             workspace.main()
         self.assertEqual(launch.call_args.args[0][3:5], ["split", "1"])
 
-    def test_interactive_start_opens_status_and_the_matching_inbox_thread(self):
+    def test_interactive_start_opens_agent_panes_and_the_matching_inbox_thread(self):
         run = self.patch(
             workspace.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "http://localhost:4321\n")
         )
@@ -380,21 +374,15 @@ class WorkspaceTest(unittest.TestCase):
             patch.object(output, "isatty", return_value=True),
         ):
             workspace.main()
-        agent, status, inbox = run.call_args_list
+        agent, inbox = run.call_args_list
         self.assertEqual(agent.args[0][2], workspace.ITERM)
-        self.assertEqual(status.args[0][2:4], [workspace.ITERM_STATUS, self.thread])
-        script = b64decode(shlex.split(status.args[0][4])[-1]).decode()
         agent_script = b64decode(shlex.split(agent.args[0][5])[-1]).decode()
-        for pane in (agent_script, script):
-            self.assertIn(f"PLANNOTATOR_DATA_DIR={shlex.quote(isolated)}", pane)
-            self.assertIn(f"XDG_STATE_HOME={shlex.quote(os.environ['XDG_STATE_HOME'])}", pane)
-            self.assertNotIn("never-forward", pane)
-        self.assertIn(
-            f"plannotator_workstreams.workspace status {self.thread} --project {shlex.quote(str(self.root))}", script
-        )
+        self.assertIn(f"PLANNOTATOR_DATA_DIR={shlex.quote(isolated)}", agent_script)
+        self.assertIn(f"XDG_STATE_HOME={shlex.quote(os.environ['XDG_STATE_HOME'])}", agent_script)
+        self.assertNotIn("never-forward", agent_script)
         self.assertEqual(inbox.args[0], ["plannotator", "inbox", "--open", self.thread])
         self.assertEqual(inbox.kwargs["env"]["PLANNOTATOR_INBOX_CONNECT"], "0")
-        self.assertIn(f"workstream status {self.thread}", output.getvalue())
+        self.assertNotIn(f"workstream status {self.thread}", output.getvalue())
         self.assertIn("Inbox: http://localhost:4321", output.getvalue())
 
     def test_homebrew_launcher_keeps_project_python_ahead_of_workstreams_runtime(self):
@@ -428,8 +416,8 @@ class WorkspaceTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as output,
                 patch.object(output, "isatty", return_value=True),
             ):
-                workspace.show_start_surfaces(self.thread, self.title, self.root)
-                self.assertIn(f"workstream status {self.thread}", output.getvalue())
+                workspace.open_start_inbox(self.thread)
+                self.assertNotIn(f"workstream status {self.thread}", output.getvalue())
                 self.assertIn(f"plannotator inbox --open {self.thread}", output.getvalue())
         run.assert_not_called()
 
@@ -964,7 +952,7 @@ class WorkspaceTest(unittest.TestCase):
         self.patch(Path, "cwd", return_value=self.root)
 
         for command, flags in (
-            ("status", ["--plain"]),
+            ("status", []),
             ("resume", ["--dry-run"]),
             ("pause", ["--dry-run"]),
             ("monitor", ["--samples", "1", "--project", str(alias)]),
@@ -1090,9 +1078,8 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("Another workstream", output.getvalue())
         self.assertNotIn(self.title, output.getvalue())
 
-    def test_bare_command_lists_workstreams_when_either_stream_is_not_a_terminal(self):
+    def test_bare_command_lists_workstreams_in_all_terminal_modes(self):
         self.register("codex")
-        browse = self.patch(workspace, "browse_workstreams")
         for stdin_tty, stdout_tty in ((False, False), (True, False), (False, True), (True, True)):
             with (
                 self.subTest(stdin_tty=stdin_tty, stdout_tty=stdout_tty),
@@ -1101,20 +1088,14 @@ class WorkspaceTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as output,
                 patch.object(output, "isatty", return_value=stdout_tty),
             ):
-                browse.reset_mock()
                 workspace.main()
-                if stdin_tty and stdout_tty:
-                    browse.assert_called_once_with()
-                    self.assertEqual(output.getvalue(), "")
-                else:
-                    browse.assert_not_called()
-                    bare_output = output.getvalue()
-                    output.seek(0)
-                    output.truncate()
-                    sys.argv.append("list")
-                    workspace.main()
-                    self.assertIn(self.thread, bare_output)
-                    self.assertEqual(bare_output, output.getvalue())
+                bare_output = output.getvalue()
+                output.seek(0)
+                output.truncate()
+                sys.argv.append("list")
+                workspace.main()
+                self.assertIn(self.thread, bare_output)
+                self.assertEqual(bare_output, output.getvalue())
 
     def test_module_entry_handles_closed_stdout_without_diagnostic(self):
         for flags, args in (([], ["--help"]), (["-u"], ["config", "get", "orchestration"])):
@@ -1171,133 +1152,12 @@ class WorkspaceTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             workspace.main()
         read.assert_called_once_with(self.root / "inbox/inbox.json", self.thread, project)
-        self.assertIn("No tracked topics or recorded decisions.", output.getvalue())
+        self.assertIn("Open questions 0 · Owed 0", output.getvalue())
 
         args[2] = "msg_unregistered"
         with contextlib.redirect_stdout(io.StringIO()):
             workspace.main()
         read.assert_called_with(self.root / "inbox/inbox.json", "msg_unregistered", None)
-
-    def test_status_shows_a_bounded_overview_and_can_show_one_record(self):
-        author = {"kind": "agent", "name": "Antigravity"}
-        record = {
-            "thread_id": self.thread,
-            "subject": self.title,
-            "messages": [
-                {
-                    "id": "msg_question",
-                    "created_at": "2026-11-28T01:00:00Z",
-                    "author": author,
-                    "questions": [
-                        {
-                            "key": "q-sent",
-                            "prompt": "Which option?",
-                            "state": "sent",
-                            "context": "Option A avoids a second store.",
-                            "choices": [{"label": "Option A"}, {"label": "Option B"}],
-                            "why": "It is easier to maintain.",
-                            "sent_reply_id": "msg_answer",
-                            "answer": {"selected": ["Option A"], "note": "Use it for this stream."},
-                        },
-                        {
-                            "key": "q-other",
-                            "prompt": "Which renderer?",
-                            "state": "open",
-                            "context": "This is the renderer context.",
-                        },
-                    ],
-                },
-                {
-                    "id": "msg_answer",
-                    "created_at": "2026-11-28T01:30:00Z",
-                    "author": {"kind": "person"},
-                    "body": "Option A is my answer.",
-                    "reply_to": "msg_question",
-                },
-                {
-                    "id": "msg_outcome",
-                    "created_at": "2026-11-28T02:00:00Z",
-                    "author": author,
-                    "reply_to": "msg_question",
-                    "body": "decision: "
-                    + "Use the Inbox " * 10
-                    + "\n\nWhy: The reasoning is available in details. (msg_answer)",
-                },
-            ],
-        }
-        board, _ = workspace.status_projection(record, self.root, {})
-        overview = workspace.render_decision_overview(record, board, board.entries, 80, workspace.observe(record))
-        self.assertIn("UPDATED (LOCAL)", overview)
-        self.assertNotIn("Option A", overview)
-        self.assertNotIn("Which option?", overview)
-        self.assertIn("…", overview)
-        self.assertIn("Needs you 1", overview)
-        self.assertIn("Recorded", overview)
-        self.assertIn("Impl", overview)
-        self.assertNotIn("Measure", overview)
-        self.assertNotIn("The reasoning is available", overview)
-        self.assertTrue(all(len(line) <= 80 for line in overview.splitlines()))
-
-        args = ["workspace", "status", self.thread, "1"]
-        self.patch(sys, "argv", args)
-        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
-        self.patch(workspace.team, "read_window_decisions", return_value=record)
-        for item in ("1", "msg_outcome"):
-            args[3] = item
-            with contextlib.redirect_stdout(io.StringIO()) as output:
-                workspace.main()
-            self.assertTrue(output.getvalue().startswith("# Use the Inbox"))
-            self.assertIn("Why: The reasoning is available in details.", output.getvalue())
-            self.assertIn("`msg_outcome`", output.getvalue())
-            self.assertIn("Option A is my answer.", output.getvalue())
-            self.assertNotIn("## Your input", output.getvalue())
-            self.assertNotIn("Which option?", output.getvalue())
-
-    def test_status_plain_aliases_use_existing_overview_and_detail_with_interactive_terminal(self):
-        record = {
-            "thread_id": self.thread,
-            "subject": self.title,
-            "messages": [
-                {
-                    "id": "msg_decision",
-                    "created_at": "2026-11-28T01:00:00Z",
-                    "author": {"kind": "agent"},
-                    "body": "decision: Keep the renderer stable",
-                }
-            ],
-        }
-        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
-        self.patch(workspace.team, "read_window_decisions", return_value=record)
-        self.patch(sys.stdin, "isatty", return_value=True)
-        browse = self.patch(workspace, "browse_workstreams")
-        for flags, heading in (([], "Status for"), (["1"], "# Keep the renderer stable")):
-            args = ["workstream", "status", self.thread, *flags]
-            with (
-                patch.dict(os.environ, TERM="dumb", COLUMNS="80"),
-                patch.object(sys, "argv", args),
-                contextlib.redirect_stdout(io.StringIO()) as expected,
-            ):
-                workspace.main()
-            self.assertTrue(expected.getvalue().startswith(heading))
-            with (
-                patch.object(sys, "argv", args),
-                contextlib.redirect_stdout(io.StringIO()) as interactive,
-                patch.object(interactive, "isatty", return_value=True),
-            ):
-                workspace.main()
-            browse.assert_called_once_with(self.thread, None, flags[0] if flags else None)
-            browse.reset_mock()
-            for flag in ("--plain", "--no-tui"):
-                with (
-                    self.subTest(item=flags, flag=flag),
-                    patch.dict(os.environ, TERM="dumb", COLUMNS="80"),
-                    patch.object(sys, "argv", [*args, flag]),
-                    contextlib.redirect_stdout(io.StringIO()) as output,
-                    patch.object(output, "isatty", return_value=True),
-                ):
-                    workspace.main()
-                self.assertEqual(output.getvalue(), expected.getvalue())
-                browse.assert_not_called()
 
     def test_status_aim_prints_exact_current_projected_aim_without_native_observation(self):
         current = "Keep **decisions**  and [outcomes](https://example.com) visible " + "長い目的 " * 20 + "here."
@@ -1315,17 +1175,15 @@ class WorkspaceTest(unittest.TestCase):
         }
         self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
         self.patch(workspace.team, "read_window_decisions", return_value=record)
-        browse = self.patch(workspace, "browse_workstreams")
         observe = self.patch(workspace, "observe", wraps=workspace.observe)
         with (
-            patch.object(sys, "argv", ["workstream", "status", self.thread, "--aim", "--plain"]),
+            patch.object(sys, "argv", ["workstream", "status", self.thread, "--aim"]),
             patch.object(sys.stdin, "isatty", return_value=True),
             contextlib.redirect_stdout(io.StringIO()) as output,
             patch.object(output, "isatty", return_value=True),
         ):
             workspace.main()
         observe.assert_not_called()
-        browse.assert_not_called()
         self.assertEqual(output.getvalue(), current + "\n")
         with (
             patch.object(sys, "argv", ["workstream", "status", self.thread, "--json"]),
@@ -1341,9 +1199,8 @@ class WorkspaceTest(unittest.TestCase):
         args = ["workstream", "status", self.thread]
         for flags, exit_code, message in (
             ([*args, "--aim"], 1, f"No current aim recorded for {self.thread}."),
-            ([*args, "1", "--aim"], 2, "--aim applies to status without an item"),
-            ([*args, "--aim", "--json"], 2, "--aim applies to status without an item"),
-            ([*args, "--aim", "--view", "you"], 2, "--aim applies to status without an item"),
+            ([*args, "--aim", "--json"], 2, "--aim cannot be used with --json"),
+            ([*args, "--aim", "--view", "you"], 2, "Unknown option: --view"),
             (["workstream", "list", "--aim"], 2, "Unknown option: --aim"),
             (["workstream", "list", "--no-tui"], 2, "Unknown option: --no-tui"),
         ):
@@ -1360,7 +1217,7 @@ class WorkspaceTest(unittest.TestCase):
             self.assertIn(message, error.getvalue())
         read.assert_called_once()
 
-    def test_status_json_keeps_native_observation_with_v2_projection(self):
+    def test_status_json_keeps_native_observation_in_v3_diagnostic(self):
         record = {
             "thread_id": self.thread,
             "messages": [
@@ -1388,24 +1245,20 @@ class WorkspaceTest(unittest.TestCase):
             },
         )
         with (
-            patch.object(sys, "argv", ["workspace", "status", self.thread, "1", "--json"]),
+            patch.object(sys, "argv", ["workspace", "status", self.thread, "--json"]),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             workspace.main()
-        self.assertEqual(native.call_args_list[0].kwargs, {"bounded_native": True, "data_dir": self.root})
-        self.assertTrue(native.call_args.kwargs["inspect_native"])
-        self.assertEqual(native.call_args.kwargs["now"].isoformat(), "2026-11-28T02:00:00+00:00")
+        self.assertEqual(
+            native.call_args.kwargs, {"inspect_native": True, "bounded_native": False, "data_dir": self.root}
+        )
         payload = json.loads(out.getvalue())
-        self.assertEqual(payload["version"], 2)
-        self.assertNotIn("open", payload)
-        self.assertEqual(payload["projection"]["through"], {"count": 1, "source": "msg_fix"})
-        self.assertEqual(
-            payload["projection"]["counts"], dict(you=0, doing=None, queued=None, done=0, owed=None, warnings=0)
-        )
-        self.assertTrue(all(not rows for rows in payload["projection"]["rows"].values()))
-        self.assertEqual(
-            [(row["row"], row["id"], row["stage"]) for row in payload["rows"]], [(1, "msg_fix/T1", "Captured")]
-        )
+        self.assertEqual(payload["version"], 3)
+        self.assertEqual(payload["through"], {"count": 1, "source": "msg_fix"})
+        self.assertEqual(payload["card_coverage"], "verified")
+        self.assertEqual(payload["owed"], [])
+        self.assertNotIn("projection", payload)
+        self.assertEqual([(row["id"], row["stage"]) for row in payload["topics"]], [("msg_fix/T1", "Captured")])
         self.assertEqual(payload["observation"]["findings"][0]["source"], "msg_fix")
         self.assertEqual(payload["observation"]["quota"]["codex"]["reason"], "cache file missing")
 
@@ -1445,10 +1298,10 @@ class WorkspaceTest(unittest.TestCase):
 
         for failing in (False, True):
             read.side_effect = ValueError(error) if failing else None
-            for mode in ("--plain", "--json"):
+            for mode in ([], ["--json"]):
                 with (
                     self.subTest(failing=failing, mode=mode),
-                    patch.object(sys, "argv", [*args, mode]),
+                    patch.object(sys, "argv", [*args, *mode]),
                     contextlib.redirect_stdout(io.StringIO()) as output,
                     contextlib.redirect_stderr(io.StringIO()) as stderr,
                 ):
@@ -1461,7 +1314,7 @@ class WorkspaceTest(unittest.TestCase):
                         observe.assert_not_called()
                     else:
                         workspace.main()
-                    if mode == "--json":
+                    if mode:
                         payload = json.loads(output.getvalue())
                         self.assertEqual(payload["observation"]["stall_supervisor"], degraded)
                         if failing:
@@ -1477,157 +1330,7 @@ class WorkspaceTest(unittest.TestCase):
                             self.assertIn(diagnostic, output.getvalue())
                     local.assert_called_with(self.thread, self.root)
 
-        async def read_browser(app):
-            async with app.run_test(size=(100, 24)) as pilot:
-                await app.workers.wait_for_complete()
-                await pilot.pause()
-                status = app.screen.query_one("#index-status", Static)
-                self.assertIn(diagnostics[0], str(status.content))
-                self.assertIn(error, str(status.content))
-                self.assertGreaterEqual(status.size.height, 3)
-                read.side_effect = None
-                app.request_refresh()
-                await app.workers.wait_for_complete()
-                await pilot.pause()
-                summary = str(app.screen.query_one("#index-summary", Static).content)
-                for diagnostic in diagnostics:
-                    self.assertIn(diagnostic, summary)
-                self.assertNotIn(error, str(status.content))
-
-        with patch.object(
-            DecisionBrowser, "run", autospec=True, side_effect=lambda app: asyncio.run(read_browser(app))
-        ):
-            workspace.browse_workstreams(self.thread, self.root)
-
-    def test_each_status_selector_lists_exactly_the_rows_counted_in_the_header(self):
-        sid = str(uuid4())
-        author = {"kind": "agent", "host": "codex", "session": sid}
-        records = [
-            ("msg_capture", "T1: Work — Finish → FIX"),
-            ("msg_ship", "Implements: msg_capture/T1\nShipped: Done.\nRef: commit c0ffee1\nReach: main"),
-            ("msg_accept", "Handoff: review accept Review the candidate"),
-            ("msg_invalid", "T1: Missing need separator → EXPLORE"),
-            ("msg_bare", "Handoff: bare accept"),
-            ("msg_question", "One more question"),
-        ]
-        messages = [
-            {"id": mid, "thread_id": self.thread, "body": body, "author": author, "created_at": "2026-11-28T01:00:00Z"}
-            for mid, body in records
-        ]
-        messages[-1]["questions"] = [{"key": "q-open", "prompt": "Works?", "state": "open"}]
-        self.journal.write_text(
-            "".join(
-                json.dumps({"kind": "message", "seq": seq, "record": post}) + "\n"
-                for seq, post in enumerate(messages, 1)
-            )
-        )
-        record = {
-            "thread_id": self.thread,
-            "messages": messages,
-            "project": {"root": str(self.root)},
-            "_inbox_cursor": len(messages),
-        }
-        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
-        self.patch(workspace.team, "read_window_decisions", return_value=record)
-        paused = {"type": "paused_owner", "host": "codex", "session": sid, "source": "msg_accept", "handoff": "review"}
-        startup = {"type": "not_started", "host": "claude", "attempt": "launch"}
-        full_only = {"type": "stopped_owing", "host": "codex", "session": sid, "source": "msg_accept"}
-        observation = {
-            "as_of": "2026-11-28T02:00:00Z",
-            "state": "active",
-            "idle": "unknown",
-            "sessions": [],
-            "findings": [paused, startup, paused],
-        }
-        self.patch(
-            workspace,
-            "observe",
-            side_effect=lambda thread, inspect_native=False, **kwargs: (
-                observation | {"findings": [full_only]} if inspect_native else observation
-            ),
-        )
-
-        def status(*flags):
-            with (
-                patch.object(sys, "argv", ["workspace", "status", self.thread, *flags]),
-                patch.object(sys.stdin, "isatty", return_value="--view" in flags),
-                contextlib.redirect_stdout(io.StringIO()) as out,
-                patch.object(out, "isatty", return_value="--view" in flags),
-            ):
-                workspace.main()
-            return out.getvalue()
-
-        counts = dict(you=1, doing=1, queued=0, done=1, owed=2, warnings=2)
-        board = json.loads(status("--json"))
-        self.assertIn("Needs you 1 · Doing 1 · Queued 0 (0 decide, 0 build) · Done 1", status())
-        self.assertIn("Owed by agents 2 · Warnings 2", status())
-        self.assertEqual(board["observation"]["findings"], [full_only])
-        self.assertEqual(board["projection"]["counts"], counts)
-        self.assertNotIn("msg_invalid/T1", [row["id"] for row in board["rows"]])
-        for view, count in counts.items():
-            with self.subTest(view=view):
-                selected = json.loads(status("--view", view, "--json"))
-                plain = status("--view", view)
-                rows = board["projection"]["rows"][view]
-                self.assertEqual(selected["version"], 2)
-                self.assertEqual(selected["view"], view)
-                self.assertEqual(selected["rows"], rows)
-                self.assertEqual(selected["projection"]["through"], board["projection"]["through"])
-                self.assertEqual(count, len(rows))
-                self.assertEqual([line.partition("\t")[0] for line in plain.splitlines()], [row["id"] for row in rows])
-                if view == "owed":
-                    self.assertIn("Owner codex", plain)
-                    self.assertIn("Attempt launch", plain)
-                if view == "warnings":
-                    self.assertIn("Name the promised result", plain)
-                    self.assertIn("Unparsed topic capture", plain)
-
-    def test_status_reports_unverified_queue_when_an_edited_claim_loses_its_journal(self):
-        sid = self.register("codex")
-        capture = {
-            "id": self.thread,
-            "thread_id": self.thread,
-            "created_at": "2026-11-28T01:00:00Z",
-            "author": {"kind": "agent", "session": sid},
-            "body": "T1: Choice — Decide policy → CONSENT\nT2: Fix — Repair → FIX",
-        }
-        offer = capture | {"id": "msg_offer", "body": f"Offers: build {self.thread}/T2 — Hidden title"}
-        decide = capture | {"id": "msg_decide", "body": f"Offers: review {self.thread}/T1 — Review choice"}
-        claim = capture | {
-            "id": "msg_claim",
-            "body": "Claims: build msg_offer first",
-            "idempotency_key": f"team/{sid}/first",
-        }
-        edited = claim | {"body": "Edited to ordinary discussion"}
-        records = [capture, offer, decide, claim, edited]
-        self.journal.write_text(
-            "".join(
-                json.dumps({"kind": "message", "seq": seq, "record": post}) + "\n"
-                for seq, post in enumerate(records, 1)
-            )
-        )
-        thread = {
-            "thread_id": self.thread,
-            "_inbox_cursor": len(records),
-            "project": {"root": str(self.root)},
-            "messages": [capture, decide, edited],
-        }
-        verified, cursor = workspace.status_projection(thread, self.root, {})
-        self.assertEqual(cursor, len(records))
-        self.assertEqual(verified.queue_counts, {"decide": 1, "build": 0})
-        self.assertEqual(verified.doing.count, 1)
-        self.assertEqual(verified.doing.rows[0].title, "Queue item build")
-        self.assertEqual(verified.doing.rows[0].source_ids, (self.thread, "msg_offer", "msg_claim"))
-
-        self.journal.unlink()
-        thread["messages"] = [capture, edited]
-        unverified, cursor = workspace.status_projection(thread, self.root, {})
-        self.assertIsNone(cursor)
-        self.assertEqual(unverified.queue_counts, {"decide": None, "build": None})
-        self.assertIsNone(unverified.doing.count)
-        self.assertEqual(unverified.doing.rows, ())
-
-    def test_status_uses_cursor_bounded_capture_ordinals_in_json_and_plain(self):
+    def test_status_uses_cursor_bounded_edits_and_native_questions(self):
         capture = {
             "id": "msg_first",
             "thread_id": self.thread,
@@ -1666,22 +1369,22 @@ class WorkspaceTest(unittest.TestCase):
         for flags in ([], ["--json"]):
             with (
                 self.subTest(flags=flags),
-                patch.object(sys, "argv", ["workspace", "status", self.thread, "2", *flags]),
+                patch.object(sys, "argv", ["workspace", "status", self.thread, *flags]),
                 contextlib.redirect_stdout(io.StringIO()) as out,
             ):
                 workspace.main()
             if flags:
                 payload = json.loads(out.getvalue())
-                self.assertEqual(payload["projection"]["journal_cursor"], 4)
-                self.assertEqual(payload["projection"]["through"], {"count": 3, "source": "msg_first"})
-                self.assertEqual([(row["row"], row["id"]) for row in payload["rows"]], [(2, "msg_kept/T1")])
-                self.assertEqual(payload["projection"]["counts"]["you"], 1)
+                self.assertEqual(payload["journal_cursor"], 4)
+                self.assertEqual(payload["through"], {"count": 3, "source": "msg_first"})
+                self.assertEqual([row["id"] for row in payload["topics"]], ["msg_kept/T1"])
                 self.assertEqual(
-                    [(row["id"], row["ordinal"]) for row in payload["projection"]["rows"]["you"]],
-                    [("msg_kept/q-test", 2)],
+                    [(row["id"], row["topic"]) for row in payload["open_questions"]],
+                    [("msg_kept/q-test", "msg_kept/T1")],
                 )
             else:
-                self.assertTrue(out.getvalue().startswith("# Kept capture"))
+                self.assertIn("Kept capture", out.getvalue())
+                self.assertNotIn("Future edit", out.getvalue())
 
     def test_status_json_lists_person_cards_and_preserves_native_wait_evidence(self):
         linked = [
@@ -1720,10 +1423,10 @@ class WorkspaceTest(unittest.TestCase):
             with self.subTest(you_cards=count), contextlib.redirect_stdout(io.StringIO()) as out:
                 workspace.main()
             payload = json.loads(out.getvalue())
-            self.assertEqual(payload["projection"]["counts"]["you"], count)
+            self.assertEqual(len(payload["open_questions"]), count)
             self.assertEqual(
-                [(row["id"], row["source_ids"]) for row in payload["projection"]["rows"]["you"]],
-                [(f"{source}/{key}", [source]) for source, key in expected_blockers],
+                [row["id"] for row in payload["open_questions"]],
+                [f"{source}/{key}" for source, key in expected_blockers],
             )
             observation = payload["observation"]
             self.assertTrue(observation["native_checked"])
@@ -1738,303 +1441,6 @@ class WorkspaceTest(unittest.TestCase):
                 ],
             )
             linked[0]["state"] = unlinked[0]["state"] = "skipped"
-
-    def test_default_status_entry_points_show_native_work_and_fit_dumb_terminal(self):
-        sid = self.register("codex")
-        native = self.root / "native"
-        log = native / "sessions" / "2026" / "11" / "28" / f"rollout-{sid}.jsonl"
-        log.parent.mkdir(parents=True)
-        log.write_text(
-            json.dumps(
-                {"type": "session_meta", "timestamp": "2026-11-28T01:00:00Z", "payload": {"id": sid, "source": "cli"}}
-            )
-            + "\n"
-            + json.dumps(
-                {
-                    "type": "event_msg",
-                    "timestamp": "2026-11-28T01:09:00Z",
-                    "payload": {"type": "task_started", "turn_id": "turn-one"},
-                }
-            )
-            + "\n"
-        )
-        marker = native / "thread-writer-locks" / f"{sid}.lock"
-        marker.parent.mkdir()
-        member = workspace.team.roster_dir(self.thread) / "codex" / sid / "registration.json"
-        member.write_text(json.dumps(json.loads(member.read_text()) | {"log": str(log)}))
-        record = {
-            "thread_id": self.thread,
-            "subject": "長い題名" * 40,
-            "messages": [
-                {
-                    "id": "msg_fix",
-                    "created_at": "2026-11-28T01:00:00Z",
-                    "author": {"kind": "agent", "host": "codex", "session": sid},
-                    "body": "Aim: " + "長い目的 " * 40 + "\nT1: Repair startup — keep the pane responsive → FIX",
-                    "questions": [{"key": "q-one", "prompt": "Is startup fixed?", "state": "open"}],
-                },
-                {
-                    "id": "msg_other",
-                    "created_at": "2026-11-28T01:09:00Z",
-                    "author": {"kind": "agent", "host": "codex", "session": str(uuid4())},
-                    "body": "FYI",
-                },
-            ],
-        }
-        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
-        self.patch(workspace.team, "read_window_decisions", return_value=record)
-        self.patch(sys, "argv", ["workspace", "status", self.thread])
-        observed = datetime(2026, 11, 28, 1, 10, tzinfo=UTC)
-        quota.write_quota_cache(
-            "codex",
-            {
-                "captured_at": observed.isoformat(),
-                "windows": [
-                    {
-                        "id": "codex",
-                        "window_minutes": 300,
-                        "used_percent": 55,
-                        "reset_at": (observed + timedelta(hours=2)).isoformat(),
-                    }
-                ],
-            },
-        )
-        quota.write_quota_cache(
-            "claude",
-            {
-                "captured_at": int(observed.timestamp()),
-                "rate_limits": {
-                    "five_hour": {
-                        "used_percentage": 30,
-                        "resets_at": int((observed + timedelta(hours=4, minutes=30)).timestamp()),
-                    }
-                },
-            },
-        )
-        self.patch(quota, "read_codex", side_effect=AssertionError("Codex provider called by status"))
-        self.patch(quota, "read_agy", side_effect=AssertionError("agy provider called by status"))
-        host_line = "codex · live · working · Inbox quiet 10m"
-        quota_line = "Quota · codex on pace · claude ahead · agy unknown"
-        count_line = "Needs you 1 · Doing ? · Queued ? (? decide, ? build) · Done 0"
-        owed_line = "Owed by agents ?"
-
-        async def read_browser(app):
-            async with app.run_test(size=(80, 24)) as pilot:
-                await app.workers.wait_for_complete()
-                await pilot.pause()
-                content = app.screen.query_one("#index-summary", Static).content
-                plain = str(content)
-                self.assertIn(
-                    ("codex on pace", "ansi_bright_green"),
-                    [(plain[span.start : span.end], span.style) for span in content.spans],
-                )
-                self.assertIn(
-                    ("claude ahead", "ansi_bright_yellow"),
-                    [(plain[span.start : span.end], span.style) for span in content.spans],
-                )
-                return plain
-
-        browser_output = []
-        with marker.open("wb") as stream, workspace.team.lock(member.parent / "watch.lock"):
-            fcntl.flock(stream, fcntl.LOCK_EX)
-            with (
-                patch.dict(os.environ, TERM="dumb", TTY_COMPATIBLE="1", COLUMNS="80"),
-                patch("plannotator_workstreams.workstream_audit.datetime", wraps=datetime) as clock,
-                patch.object(sqlite3, "connect", side_effect=AssertionError("native database opened")),
-                patch.object(
-                    DecisionBrowser,
-                    "run",
-                    autospec=True,
-                    side_effect=lambda app: browser_output.append(asyncio.run(read_browser(app))),
-                ),
-            ):
-                clock.now.return_value = observed
-                for interactive in (False, True):
-                    with self.subTest(interactive=interactive):
-                        with (
-                            contextlib.redirect_stdout(io.StringIO()) as out,
-                            patch.object(sys.stdin, "isatty", return_value=interactive),
-                            patch.object(out, "isatty", return_value=interactive),
-                        ):
-                            workspace.main()
-                        if interactive:
-                            self.assertEqual(browser_output, [f"{count_line}\n{owed_line}\n{host_line}\n{quota_line}"])
-                        else:
-                            lines = out.getvalue().splitlines()
-                            self.assertTrue(lines[0].startswith("Status for 長い題名"))
-                            self.assertTrue(lines[0].endswith("…"))
-                            self.assertTrue(lines[1].startswith("Aim · 長い目的"))
-                            self.assertTrue(lines[1].endswith("…"))
-                            self.assertGreater(cell_len(lines[1]), 70)
-                            self.assertEqual(lines[2], count_line)
-                            self.assertEqual(lines[3], owed_line)
-                            self.assertIn("working", lines[4])
-                            self.assertEqual(lines[5], quota_line)
-                            self.assertTrue(all(cell_len(line) <= 80 for line in lines))
-
-    def test_status_orders_by_historical_activity_and_keeps_two_independent_columns(self):
-        records = (
-            ("msg_rule", "decision: Keep stable keys\nLive: Used in production.\nImplementation: none"),
-            ("msg_fix", "T1: Prevent stale reads — restore correct queries → FIX"),
-            ("msg_open", "T1: Explore index changes — reduce rebuild cost → EXPLORE"),
-            ("msg_ship", "Implements: msg_fix/T1\nShipped: Fixed cache invalidation.\nRef: c0ffee1\nReach: branch"),
-            ("msg_measure", "Topic: msg_fix/T1\nMeasured: working — Verified on the branch."),
-        )
-        messages = [
-            {
-                "id": mid,
-                "created_at": f"2026-11-28T01:0{i}:00Z",
-                "author": {"kind": "agent", "name": "Agent"},
-                "body": body,
-            }
-            for i, (mid, body) in enumerate(records)
-        ]
-        thread = {"thread_id": self.thread, "messages": messages}
-        entries = workspace.decision_rows(workspace.team.decision_entries(thread))
-        self.assertEqual(
-            [entry.title for entry in entries], ["Prevent stale reads", "Explore index changes", "Keep stable keys"]
-        )
-        projection = workspace.project_status(messages, None, None)
-        snapshot = workspace.decision_snapshot(thread, projection)
-        self.assertIn("Decision", snapshot.columns)
-        self.assertEqual(snapshot.select_item("1"), "msg_rule")
-        self.assertEqual(snapshot.select_item("2"), "msg_fix/T1")
-        self.assertEqual(snapshot.select_item("msg_fix/T1"), "msg_fix/T1")
-        first_row = next(iter(snapshot.rows.values())).plain
-        self.assertTrue(first_row.startswith("2  "))
-        self.assertNotIn("\n", first_row)
-        self.assertEqual([value for value, _ in workspace.status_cells(entries[0])], ["—", "Done: branch"])
-        self.assertEqual([value for value, _ in workspace.status_cells(entries[2])], ["Live", "None"])
-        self.assertIn("## Historical measurements", snapshot.read_detail("msg_fix/T1")[4])
-        self.assertNotIn("Measure", snapshot.columns)
-
-    def test_decision_detail_includes_cited_posts_and_the_request_branch(self):
-        def post(mid, parent, author, body):
-            return {"id": mid, "reply_to": parent, "author": author, "body": body, "created_at": "2026-11-28T01:00:00Z"}
-
-        person = {"kind": "person"}
-        agent = {"kind": "agent", "name": "Claude Code"}
-        record = {
-            "thread_id": self.thread,
-            "messages": [
-                post(self.thread, None, person, "Overall workstream goal"),
-                post("msg_unrelated", self.thread, person, "Another task"),
-                post(
-                    "msg_evidence",
-                    self.thread,
-                    agent,
-                    "Earlier evidence\n\n# Source heading\n\n```md\n# Keep this code\n```",
-                ),
-                post("msg_request", self.thread, person, "Find the need"),
-                post("msg_approach1", "msg_request", agent, "To: codex\n\nFirst approach"),
-                post("msg_approach2", "msg_request", agent, "Second approach"),
-                post(
-                    "msg_feedback",
-                    "msg_approach1",
-                    person,
-                    "# Feedback on your messages\n\nThe following feedback is on the text of your messages "
-                    "in this thread, "
-                    "one section per message.\n\n## Feedback on your message from 8:00 PM (msg_approach1)\n\n"
-                    "I've reviewed this message and have 1 piece of feedback:\n\n"
-                    "### 1. Feedback on: First approach\n"
-                    "> Keep the source available.",
-                ),
-                post(
-                    "msg_close",
-                    "msg_approach1",
-                    agent,
-                    "decision: Use the first approach\nWhy: Evidence (`msg_evidence`).\n\n"
-                    "Keep (msg_unknown) and `copy (msg_evidence)`.\n\n```md\nKeep (msg_evidence)\n```",
-                ),
-                post("msg_later", "msg_request", person, "Implements: msg_close\nPerson paste"),
-                post("msg_indented", "msg_close", agent, "    Implements: msg_close\nIndented example"),
-                post("msg_fenced", "msg_close", agent, "```md\nImplements: msg_close\nFenced example\n```"),
-                post(
-                    "msg_release",
-                    self.thread,
-                    agent,
-                    "To: codex\n\nImplements: `msg_close`\n\nPublished the first approach.",
-                ),
-            ],
-        }
-        entries = workspace.team.decision_entries(record)
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            workspace.print_decision_detail(record, entries, entries)
-        report = output.getvalue()
-        self.assertTrue(report.startswith("# Use the first approach\n"))
-        self.assertIn("Implementation reported ·", report)
-        self.assertIn("### Claude Code · `msg_approach2`", report)
-        self.assertIn("Why: Evidence (`msg_evidence`).", report)
-        self.assertIn("#### Source heading", report)
-        self.assertIn("# Keep this code", report)
-        for body in (
-            "Earlier evidence",
-            "Find the need",
-            "First approach",
-            "Second approach",
-            "Published the first approach.",
-        ):
-            self.assertIn(body, report)
-        for body in ("Overall workstream goal", "Another task", "Person paste", "Indented example", "Fenced example"):
-            self.assertNotIn(body, report)
-        ((_, body, discussion, sources),) = workspace.decision_detail_sections(record, entries, entries, human=True)
-        self.assertIn("Why: Evidence.", body)
-        self.assertIn("Keep (msg_unknown) and `copy (msg_evidence)`", body)
-        self.assertIn("```md\nKeep (msg_evidence)\n```", body)
-        self.assertEqual(
-            [mid for _, _, mid in discussion],
-            ["msg_feedback", "msg_approach2", "msg_approach1", "msg_request", "msg_evidence"],
-        )
-        sources_by_id = {mid: content for _, content, mid in discussion}
-        self.assertEqual(sources_by_id["msg_approach1"], "First approach")
-        feedback = sources_by_id["msg_feedback"]
-        self.assertNotIn("Feedback on your message", feedback)
-        self.assertIn("First approach", feedback)
-        self.assertIn("> Keep the source available.", feedback)
-        self.assertEqual(sources, [("Implementation report", "msg_release")])
-
-    def test_live_topic_reader_keeps_native_questions_and_revision_aliases(self):
-        fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
-        record = dict(fixture, messages=fixture["messages"][:7])
-
-        def project(record):
-            messages = record["messages"]
-            boundary = workspace.AppendBoundary(len(messages), messages[-1]["id"])
-            cards = workspace.CardSnapshot(boundary, {m["id"]: m["questions"] for m in messages if m.get("questions")})
-            return workspace.project_status(messages, cards, None)
-
-        first, second = "msg_capture/T1", "msg_capture/T2"
-        snapshot = workspace.decision_snapshot(record, project(record))
-        detail = snapshot.read_detail
-        self.assertEqual(snapshot.title, "Decision history")
-        self.assertIn(first, snapshot.rows)
-        self.assertIn(second, snapshot.rows)
-        self.assertEqual(snapshot.select_item("msg_question/q-visibility"), second)
-        self.assertIn("## Your input", detail(second)[4])
-        self.assertIn("A partial report may arrive early.", detail(second)[4])
-        self.assertNotIn("Topic: msg_capture/T2", detail(second)[4])
-        self.assertIn("Explicit attestation", detail(second)[4])
-        self.assertNotIn("## Implementation", detail(second)[4])
-        self.assertFalse(any(mid == "msg_tangent" for _, _, mid in detail(first)[5]))
-
-        record = dict(fixture, messages=fixture["messages"][:12])
-        entries = workspace.team.decision_entries(record)
-        newer = workspace.decision_snapshot(record, project(record))
-        detail = newer.read_detail
-        self.assertTrue({first, second} <= newer.rows.keys())
-        self.assertEqual(newer.select_item("msg_revise"), first)
-        self.assertEqual(newer.select_item(first), first)
-        self.assertEqual(
-            [entry.topic.key for entry in workspace.match_decision_item(entries, "msg_joint")],
-            ["msg_capture/T1", "msg_capture/T2"],
-        )
-        self.assertEqual(detail(first)[1], "Decision Recorded · Impl Reported (no ref)")
-        self.assertIn("## Decision", detail(first)[4])
-        self.assertIn("## Implementation", detail(first)[4])
-        self.assertNotIn("## Historical measurements", detail(first)[4])
-        self.assertIn("Shipped: The reader now shows short descriptions.", detail(first)[4])
-        self.assertNotIn("Late release", detail(first)[4])
-        self.assertIn("Decision Superseded", detail(second)[1])
 
     def test_list_hides_resolved_threads_by_default_but_all_includes_them(self):
         sid = self.register("claude", self.root)

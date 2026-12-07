@@ -868,29 +868,6 @@ def test_exact_implements_handoff_prevents_fallback_to_live_agy(implementation, 
         send.assert_not_called()
 
 
-def test_partial_implements_claim_prevents_unassigned_nudge(implementation):
-    worker, root, journal, window, clock, send, _, owner, record_work = implementation
-    offer = event("msg_offer", "2026-11-30T12:07:00Z", body="Offers: implementation msg_revision — Implement candidate")
-    record_work(offer)
-    assert worker.tick(None)[0].candidate.owner == Owner("agy", SID)
-    record_work(
-        offer,
-        event(
-            "msg_claim",
-            "2026-11-30T12:07:01Z",
-            body="Claims: implementation msg_offer start",
-            author={"kind": "agent", "host": owner.host, "session": owner.session},
-            idempotency_key=f"team/{owner.session}/start",
-        ),
-    )
-    registered = stalls.registrations(THREAD, journal, project=root)
-    assert stalls.replay_queue(window["messages"], registered).offers["implementation"].owner == owner
-    assert worker.tick(None) == (None, True)
-    clock.now.return_value += timedelta(minutes=1)
-    assert worker.tick(None) == (None, True)
-    send.assert_not_called()
-
-
 def test_worker_logs_error_location_without_the_exception_message(running, monkeypatch, capsys):
     worker, *_ = running
     run_lock = worker.roster / "stall-run.lock"

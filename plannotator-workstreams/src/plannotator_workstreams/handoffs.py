@@ -1,8 +1,10 @@
 """Project explicit Inbox handoffs."""
 
+import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from uuid import UUID
 
 from . import team
@@ -49,6 +51,31 @@ def registered_by_session(owners: Iterable[Owner | None]) -> dict[str, Owner]:
     return {session: next(iter(group)) for session, group in matches.items() if len(group) == 1}
 
 
+def registrations(thread: str, journal: Path, *, project: Path | None = None) -> dict[str, Owner]:
+    """Match identities to the exact thread, journal, and optionally the canonical project."""
+    owners: list[Owner] = []
+    for file in team.roster_dir(thread).glob("*/*/registration.json"):
+        try:
+            registration = json.loads(file.read_text())
+            owner = native_owner(file.parent.parent.name, file.parent.name)
+            if (
+                owner is None
+                or registration["thread"] != thread
+                or registration["host"] != owner.host
+                or registration["session"] != owner.session
+                or Path(registration["journal"]).resolve() != journal.resolve()
+            ):
+                continue
+            if project is not None:
+                peer_project = Path(registration["project"])
+                if not peer_project.is_absolute() or peer_project.resolve(strict=True) != project:
+                    continue
+            owners.append(owner)
+        except OSError, ValueError, KeyError, TypeError:
+            continue
+    return registered_by_session(owners)
+
+
 def message_owner(message: team.InboxMessage, registered_sessions: Mapping[str, Owner] | None) -> Owner | None:
     author = message.get("author") or {}
     if author.get("kind") != "agent":
@@ -57,6 +84,11 @@ def message_owner(message: team.InboxMessage, registered_sessions: Mapping[str, 
     if host is None and isinstance(session, str) and registered_sessions is not None:
         return registered_sessions.get(session)
     return native_owner(host, session)
+
+
+def journal_owner(message: team.InboxMessage, registered: Mapping[str, Owner]) -> Owner | None:
+    owner = message_owner(message, registered)
+    return owner if owner and registered.get(owner.session) == owner else None
 
 
 def project_handoffs(

@@ -46,6 +46,7 @@ from .legacy_compat import (
     LEGACY_NATIVE_HOSTS,
     legacy_capture_fields,
 )
+from .native_idle import stamp
 from .routing_compliance import CLAUDE_ALIASES, EFFORTS, HOST_REDACTED_CHILD, LEAVES, TABLE_PIN, parse_delegation
 
 if TYPE_CHECKING:
@@ -313,6 +314,22 @@ def journal_for(project: Path, *, data_dir: str | Path | None = None) -> Path:
         if root and Path(root).resolve() == project_root:
             return p.parent / "messages.jsonl"
     raise ProjectJournalMissing(f"No Inbox project journal for {project}. Create the thread or use --project DIR.")
+
+
+def validate_message(message: object, index: int) -> None:
+    if isinstance(message, Mapping):
+        mid, author, body = message.get("id"), message.get("author"), message.get("body")
+        if (
+            isinstance(mid, str)
+            and THREAD_ID.fullmatch(mid)
+            and isinstance(author, Mapping)
+            and isinstance(author.get("kind"), str)
+            and author["kind"]
+            and (body is None or isinstance(body, str))
+            and stamp(message.get("created_at")) is not None
+        ):
+            return
+    raise ValueError(f"Invalid Inbox message metadata at append {index}")
 
 
 def journal_messages(
@@ -741,7 +758,7 @@ def record_headers(
                 refs_for_header.extend(refs)
             elif link_diagnostics is not None and name.lower() != "supersedes":
                 name = name.capitalize()
-                link_diagnostics.append(f"Use canonical references in {name}: {model.LINK_MARKERS[name][0]}")
+                link_diagnostics.append(f"Use canonical references in {name}: {model.LINK_MARKERS[name]}")
         elif match := ROUND_HEADER.fullmatch(line.rstrip()):
             cast("list[str]", headers.setdefault(match[1].lower(), [])).append(match[2])
         elif match := DECISION_LINE.fullmatch(line.rstrip()):
@@ -759,7 +776,7 @@ def record_headers(
                 and match[1].lower() != "supersedes"
             ):
                 name = match[1].capitalize()
-                link_diagnostics.append(f"Use canonical references in {name}: {model.LINK_MARKERS[name][0]}")
+                link_diagnostics.append(f"Use canonical references in {name}: {model.LINK_MARKERS[name]}")
                 continue
             lines[i] = line
             break
@@ -1794,7 +1811,7 @@ def quiet_ask_recipient(
     message: InboxMessage, history: JournalRows, registered: Mapping[str, Owner]
 ) -> tuple[Owner | None, bool]:
     """Route a quiet reply only with earlier, same-thread addressed Ask and exact identities."""
-    from .workstream_queue import journal_owner
+    from .handoffs import journal_owner
 
     body = message.get("body") or ""
     thread = message.get("thread_id")
@@ -1941,7 +1958,7 @@ def wait_batch(
     member: Path, ready: Callable[[], bool] | None = None, *, should_reload: Callable[[], None] | None = None
 ) -> WakeBatch | None:
     """Subscribe before draining to close the check/sleep race."""
-    from .workstream_queue import registrations
+    from .handoffs import registrations
 
     reg = json.loads((member / "registration.json").read_text())
     journal = Path(reg["journal"])
@@ -2246,8 +2263,6 @@ class ThreadOptions:
     body_file: Annotated[Path | None, Parameter(metavar="FILE", help="Read a body from FILE instead of stdin")] = None
     quiet: Annotated[bool, Parameter(help="Suppress a confirmed post receipt on stdout")] = False
     force: Annotated[bool, Parameter(help="Send without the pre-send lint check")] = False
-    item: Annotated[str | None, Parameter(help="Explicit queue item")] = None
-    expect: Annotated[str | None, Parameter(metavar="MSG_ID", help="Expected queue predecessor")] = None
     host: Literal["codex", "claude", "agy"] | None = None
     session: Annotated[str | None, Parameter(metavar="UUID", help="Defaults to the current native session")] = None
     project: Annotated[Path | None, Parameter(help="Inbox project directory")] = None
@@ -2262,7 +2277,6 @@ class ThreadOptions:
 SESSION_FLAGS = "host session"
 HISTORY_FLAGS = "project after limit all json"
 JOURNAL_FLAGS = "project journal after until topic json"
-QUEUE_FLAGS = f"{SESSION_FLAGS} project item expect key json"
 POST_BODY_HELP = (
     "Read a post body from stdin or --body-file FILE. For Markdown with backticks, use --body-file or <<'EOF'."
 )
@@ -2300,8 +2314,6 @@ def command_app() -> App:
             "Post a frozen piece with a summary from stdin or --body-file.",
         ),
         ("lint", "", "body_file", "Check a draft from stdin or a file."),
-        ("pull", "THREAD", QUEUE_FLAGS, "Claim an offered queue item."),
-        ("release", "THREAD", QUEUE_FLAGS, "Release a claimed queue item."),
         ("threads", "[THREAD]", "project json", "List project threads as newline-delimited JSON."),
         ("history", "[THREAD]", f"{HISTORY_FLAGS} compact tail", "Print thread or project history."),
         ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
@@ -2501,7 +2513,7 @@ def main() -> None:
     try:
         session = str(UUID(a.session or os.environ.get(HOSTS[host]) or ""))
     except ValueError:
-        if a.action in ("piece", "pull", "release"):
+        if a.action == "piece":
             usage_error("Use the native session for the selected host")
         raise
     member = task / host / session
@@ -2516,18 +2528,6 @@ def main() -> None:
         except BrokenPipeError:
             raise
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            cli_error(str(exc))
-        if code:
-            raise SystemExit(code)
-    elif a.action in ("pull", "release"):
-        from .handoffs import Owner
-        from .workstream_queue import transition_command
-
-        try:
-            code = transition_command(a, member, Owner(host, session))
-        except BrokenPipeError:
-            raise
-        except (OSError, ValueError, KeyError, TypeError) as exc:
             cli_error(str(exc))
         if code:
             raise SystemExit(code)

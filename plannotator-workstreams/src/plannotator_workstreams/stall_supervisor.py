@@ -15,11 +15,9 @@ from typing import Any
 from uuid import uuid4
 
 from . import team
-from .handoffs import Owner, project_handoffs
+from .handoffs import Owner, project_handoffs, registrations
 from .native_idle import stamp
 from .workstream_health import stall_evidence, topic_refs
-from .workstream_projection import validate_message
-from .workstream_queue import registrations, replay_queue
 from .workstream_quota import refresh_quota
 
 SAMPLE_INTERVAL = 30
@@ -92,10 +90,6 @@ def candidate_for(
             or scope & topic_refs(posts[handoff.obligation_source], include_implements=True)
         )
     }
-    if any(
-        offer.owner and offer.scope in scope for offer in replay_queue(thread["messages"], registered).offers.values()
-    ):
-        return None
     if not assigned:
         if not isinstance(basis, str) or basis.startswith("handoff "):
             return None
@@ -193,7 +187,7 @@ class Supervisor:
 
     def coverage(self, thread: team.InboxThread) -> tuple[dict[str, Any], datetime] | None:
         for index, message in enumerate(thread["messages"], 1):
-            validate_message(message, index)
+            team.validate_message(message, index)
             if message.get("thread_id", self.thread) != self.thread:
                 return None
         sampled_at = datetime.now(UTC)

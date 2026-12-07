@@ -15,9 +15,9 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from plannotator_workstreams import team
+from plannotator_workstreams.handoffs import Owner, registrations
 from plannotator_workstreams.routing_compliance import TABLE_PIN
 from plannotator_workstreams.workstream_health import runtime_and_usage
-from plannotator_workstreams.workstream_queue import registrations
 
 NATIVE_CHILD = "01234567-89ab-cdef-0123-456789abcdef"
 
@@ -522,6 +522,20 @@ class SharedThreadTest(unittest.TestCase):
         record.parent.mkdir(parents=True)
         record.write_text(json.dumps({"root": str(project.resolve())}))
         self.assertEqual(team.journal_for(alias, data_dir=self.root), record.with_name("messages.jsonl"))
+
+    def test_project_filter_only_considers_registrations_for_the_requested_project(self):
+        sid = self.ids["codex"]
+        roster = team.roster_dir(self.thread)
+        codex_file = roster / "codex" / sid / "registration.json"
+        registration = json.loads(codex_file.read_text())
+        project = Path(registration["project"])
+        other_project = self.root / "other"
+        other_project.mkdir()
+        ambiguous = roster / "claude" / sid / "registration.json"
+        ambiguous.parent.mkdir()
+        team.save(ambiguous, registration | {"host": "claude", "project": str(other_project)})
+        self.assertEqual(registrations(self.thread, self.journal, project=project)[sid], Owner("codex", sid))
+        self.assertNotIn(sid, registrations(self.thread, self.journal))
 
     def test_delivery_and_peer_readback(self):
         self.post("elsewhere", thread="msg_other")
@@ -1611,7 +1625,7 @@ class SharedThreadTest(unittest.TestCase):
             send.assert_not_called()
 
     def test_removed_commands_are_rejected(self):
-        for action in ("handoff-dispatch", "handoff-complete", "decisions"):
+        for action in ("handoff-dispatch", "handoff-complete", "decisions", "pull", "release"):
             with self.subTest(action=action), contextlib.redirect_stderr(io.StringIO()) as error:
                 with self.assertRaises(SystemExit) as raised:
                     self.cli(action)

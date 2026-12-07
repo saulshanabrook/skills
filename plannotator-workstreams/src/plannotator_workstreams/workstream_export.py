@@ -12,7 +12,6 @@ from .question_archive import archived_questions
 from .workstream_audit import inbox_interval, inbox_topic_selection, topic_sources
 from .workstream_health import health_question_records
 from .workstream_model import QUESTION_STATES, question_reply_id
-from .workstream_projection import validate_message
 
 EXPORT_STAGES = frozenset(
     (
@@ -45,7 +44,7 @@ def export_evidence(
         raise ValueError("Thread was not found in the selected journal")
     messages = [post for _, post in rows.values()]
     for index, post in enumerate(messages, start=1):
-        validate_message(post, index)
+        team.validate_message(post, index)
     _, selected, lower, upper = inbox_interval({"messages": messages}, after, until)
     cursor, cutoff_id = boundary
 

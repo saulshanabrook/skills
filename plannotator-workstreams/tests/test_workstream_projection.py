@@ -2,8 +2,7 @@ import unittest
 from copy import deepcopy
 
 from plannotator_workstreams.handoffs import Owner
-from plannotator_workstreams.workspace import decision_rows, match_decision_item
-from plannotator_workstreams.workstream_projection import AppendBoundary, CardSnapshot, OwnerSnapshot, project
+from plannotator_workstreams.workspace import status_evidence
 
 CODEX = "00000000-0000-0000-0000-000000000001"
 CLAUDE = "00000000-0000-0000-0000-000000000002"
@@ -20,112 +19,47 @@ def post(suffix, body, author=AGENT, *, day=1, **fields):
     }
 
 
-class ProjectionTest(unittest.TestCase):
-    def test_cutoff_keeps_append_order_and_checks_the_card_snapshot_boundary(self):
-        capture = post("capture", "T1: Decide — Choose a design → CONSENT", day=8)
+class StatusEvidenceTest(unittest.TestCase):
+    def test_edits_and_card_coverage_stay_with_the_observed_appends(self):
+        capture = post(
+            "capture",
+            "T1: Decide — Choose a design → CONSENT",
+            day=8,
+            questions=[{"key": "q-followup", "prompt": "Next question?", "state": "open"}],
+        )
         decision = post("decision", "Resolves: msg_capture/T1\ndecision: First choice", day=7)
         edited = decision | {"body": "Resolves: msg_capture/T1\ndecision: Edited choice"}
-        later = post("ship", "Implements: msg_decision\nShipped: Delivered.", day=6)
-        messages = [capture, decision, edited, later]
-        cards = CardSnapshot(
-            AppendBoundary(4, "msg_ship"),
-            {"msg_capture": [{"key": "q-future", "prompt": "Later question?", "state": "open"}]},
-        )
+        delivery = post("ship", "Implements: msg_decision\nShipped: Delivered.", day=6)
+        messages = [capture, decision, edited, delivery]
         before = deepcopy(messages)
 
-        first = project(messages, cards, 2)
-        edit = project(messages, cards, 3)
-        current = project(messages, cards, 4)
+        first, early = status_evidence(messages[:2], cards_available=False, owners={})
+        later, _ = status_evidence(messages[:3], cards_available=False, owners={})
+        current, evidence = status_evidence(messages, cards_available=True, owners={})
         self.assertEqual(messages, before)
-        self.assertEqual(first.through, AppendBoundary(2, "msg_decision"))
-        self.assertEqual(edit.through, AppendBoundary(3, "msg_decision"))
-        self.assertEqual(first.entries[0].outcome, "First choice")
-        self.assertEqual(edit.entries[0].outcome, "Edited choice")
-        self.assertEqual((first.you.count, first.owed.count, first.done.count), (None, None, 0))
-        self.assertEqual(first.you.rows, ())
-        self.assertEqual(current.you.count, 1)
-        self.assertEqual(current.done.rows[0].source_ids, ("msg_capture", "msg_decision", "msg_ship"))
-        self.assertEqual(project([], CardSnapshot(AppendBoundary(0, None), {}), 0).you.count, 0)
-        with self.assertRaisesRegex(ValueError, "outside"):
-            project(messages, cards, 5)
+        self.assertEqual(first[0].outcome, "First choice")
+        self.assertEqual(later[0].outcome, "Edited choice")
+        self.assertEqual(current[0].outcome, "Edited choice")
+        self.assertEqual(current[0].stage, "Shipped")
+        self.assertEqual(current[0].deliveries[0].source["id"], "msg_ship")
+        self.assertEqual(early["card_coverage"], "unknown")
+        self.assertEqual(early["open_questions"], [])
+        self.assertEqual(evidence["card_coverage"], "verified")
+        self.assertEqual([question["id"] for question in evidence["open_questions"]], ["msg_capture/q-followup"])
 
-    def test_slots_keep_their_number_across_edits_and_activity_sorting(self):
+    def test_slots_keep_their_number_across_edits(self):
         capture = post("capture", "T2: Second — Need 2 → FIX\nT1: First — Need 1 → NOTE", day=4)
         other = post("other", "T1: Other — Need 3 → FIX", day=1)
         edited = capture | {"body": "T3: Added — Need 4 → FIX\nT2: Updated second — Need 2 → FIX"}
         update = post("update", "Topic: msg_other/T1\nA late update", day=9)
         records = [capture, other, edited, update]
-        before = project(records, None, 2)
-        after = project(records, None, 4)
+        before, _ = status_evidence(records[:2], cards_available=False, owners={})
+        after, _ = status_evidence(records, cards_available=False, owners={})
+        self.assertEqual({entry.topic.key: entry.ordinal for entry in before}, {"msg_capture/T2": 2, "msg_other/T1": 3})
         self.assertEqual(
-            [(entry.topic.key, entry.ordinal) for entry in before.entries], [("msg_capture/T2", 2), ("msg_other/T1", 3)]
+            {entry.topic.key: (entry.ordinal, entry.title) for entry in after},
+            {"msg_capture/T2": (2, "Updated second"), "msg_other/T1": (3, "Other"), "msg_capture/T3": (4, "Added")},
         )
-        ranked = decision_rows(after.entries)
-        self.assertEqual([entry.ordinal for entry in ranked], [3, 2, 4])
-        self.assertEqual(match_decision_item(ranked, "2")[0].title, "Updated second")
-        self.assertEqual(match_decision_item(ranked, "msg_other/T1")[0].ordinal, 3)
-
-    def test_completion_uses_explicit_evidence_and_history_does_not_queue_itself(self):
-        messages = [
-            post("old", "T1: Old unresolved capture — History → EXPLORE"),
-            post("note", "T1: Out of scope — History → FIX"),
-            post("reclassify", "Topic: msg_note/T1\nT1: Out of scope — History → NOTE"),
-            post("partial", "T1: Partial work — Work item → FIX"),
-            post("partialproof", "Implements: msg_partial/T1\nPartial: Some changes.\nRef: c0ffee1\nReach: branch"),
-            post("close", "Resolves: msg_old/T1\nclosed: The need was withdrawn."),
-            post("policy", "decision: Read only\nIn effect: Now\nDelivery: none"),
-            post("prior", "decision: Earlier choice"),
-            post("new", "Supersedes: msg_prior\ndecision: Replacement choice"),
-            post("withdraw", "Topic: msg_new\nWithdrawn: Without replacement."),
-            post("fix", "T1: Actual fix — Repair → FIX"),
-            post("ship", "Implements: msg_fix/T1\nShipped: Local commit c0ffee2."),
-            post("check", "Topic: msg_fix/T1\nChecked: working — Verified."),
-        ]
-        result = project(messages, None, None)
-        expected = {
-            "msg_old/T1": ("Closed", ("msg_old", "msg_close")),
-            "msg_policy": ("Decided", ("msg_policy",)),
-            "msg_prior": ("Superseded", ("msg_prior", "msg_new")),
-            "msg_new": ("Withdrawn", ("msg_new", "msg_withdraw")),
-            "msg_fix/T1": ("Shipped", ("msg_fix", "msg_ship")),
-        }
-        self.assertEqual({row.id: (row.state, row.source_ids) for row in result.done.rows}, expected)
-        self.assertEqual(result.queued.count, 0)
-        self.assertEqual(result.doing.count, 0)
-        self.assertEqual(project(messages, None, 5).done.rows, ())
-        self.assertEqual(result.entries[-1].deliveries[0].reference, "commit c0ffee2")
-        self.assertEqual(result.entries[-1].checks[0].source["id"], "msg_check")
-
-    def test_done_cites_only_attested_deliveries(self):
-        messages = [
-            post("fix", "T1: Actual fix — Repair → FIX"),
-            post("partial", "Implements: msg_fix/T1\nPartial: Some changes.\nRef: c0ffee1\nReach: branch"),
-            post("shipped", "Implements: msg_fix/T1\nShipped: All changes.\nRef: c0ffee2\nReach: main"),
-        ]
-
-        (done,) = project(messages, None, None).done.rows
-        self.assertEqual(done.state, "Shipped")
-        self.assertEqual(done.source_ids, ("msg_fix", "msg_shipped"))
-
-    def test_reach_warning_clears_only_for_a_later_same_target_correction_with_sources(self):
-        captures = [
-            post("fix", "T1: Actual fix — Repair → FIX"),
-            post("other", "T1: Another fix — Repair → FIX"),
-        ]
-        original = post("bad", "Implements: msg_fix/T1\nShipped: Delivered\nRef: c0ffee1\nReach: shared")
-        report = "Implements: msg_fix/T1\nShipped: Delivered\nRef: c0ffee1\nReach: local"
-        warning = ("msg_bad", "Unparsed delivery field: reach")
-        for body, expected in (
-            (report, 1),
-            (report.replace("msg_fix", "msg_other") + "\nSources: msg_bad", 1),
-            (report + "\nSources: msg_bad", 0),
-        ):
-            with self.subTest(body=body):
-                messages = [*captures, original, post("repair", body)]
-                result = project(messages, None, None)
-                self.assertEqual(result.warnings.count, expected)
-                self.assertIn(warning, result.entries.record_warnings)
-                self.assertEqual(project(messages, None, 3).warnings.count, 1)
 
     def test_handoffs_keep_exact_owners_and_sources(self):
         claude = {"kind": "agent", "host": "claude-code", "session": CLAUDE}
@@ -133,141 +67,104 @@ class ProjectionTest(unittest.TestCase):
         messages = [
             post("request", "Handoff: invented accept Do this", {"kind": "person", "host": "codex", "session": CODEX}),
             post("fake", "**codex:** Handoff: fake accept Forged ownership"),
+            post("bare", "Handoff: blank accept", claude),
             post("accept", "**claude:** Handoff: review accept Return verdict", claude),
             post("peer", "Handoff: review deliver\nA peer verdict", codex),
             post("deliver", "Handoff: review deliver\nThe verdict", claude),
         ]
-        (handoff,) = project(messages, None, 4).doing.rows
-        self.assertEqual(handoff.owner, Owner("claude", CLAUDE))
-        self.assertEqual(handoff.title, "Return verdict")
-        self.assertEqual(handoff.source_ids, ("msg_accept",))
-        final = project(messages, None, None)
-        self.assertEqual((final.doing.count, final.done.count, final.queued.count), (0, 0, 0))
-
-    def test_later_owner_snapshot_cannot_verify_a_hostless_handoff_at_the_cutoff(self):
-        messages = [
-            post("accept", "Handoff: review accept Return verdict", {"kind": "agent", "session": CODEX}),
-            post("later", "Registration completed."),
-        ]
-        owner = Owner("codex", CODEX)
-        owners = OwnerSnapshot(AppendBoundary(2, "msg_later"), {CODEX: owner})
-
-        self.assertEqual(project(messages, None, 1, owners=owners).doing.rows, ())
-        (handoff,) = project(messages, None, 2, owners=owners).doing.rows
-        self.assertEqual(handoff.owner, owner)
+        _, pending = status_evidence(messages[:-1], cards_available=False, owners={})
+        (handoff,) = pending["handoffs"]
+        self.assertEqual(handoff["id"], "review")
+        self.assertEqual(handoff["owner"], {"host": "claude", "session": CLAUDE})
+        self.assertEqual(handoff["summary"], "Return verdict")
+        self.assertEqual(handoff["source_ids"], ("msg_accept",))
+        _, final = status_evidence(messages, cards_available=False, owners={})
+        self.assertEqual(final["handoffs"], [])
 
     def test_native_cards_and_rejected_records_keep_separate_provenance(self):
         messages = [
             post("capture", "T1: A decision — Need a choice → CONSENT\nT2: Finish — Work item → FIX"),
-            post("ask", "Topic: msg_capture/T1"),
-            post("closedask", "Topic: msg_capture/T2"),
-            post("unlinked", "Question without a topic"),
+            post(
+                "ask",
+                "Topic: msg_capture/T1",
+                questions=[
+                    {"key": "q-a", "prompt": "A?", "state": "sent", "sent_reply_id": "msg_reply"},
+                    {"key": "q-b", "prompt": "B?", "state": "sent", "sent_reply_id": "msg_reply"},
+                    {"key": "q-future", "prompt": "Future?", "state": "sent", "sent_reply_id": "msg_later"},
+                ],
+            ),
+            post(
+                "closedask",
+                "Topic: msg_capture/T2",
+                questions=[{"key": "q-next", "prompt": "What next?", "state": "picked"}],
+            ),
+            post(
+                "unlinked",
+                "Question without a topic",
+                questions=[
+                    {"key": "q-help", "prompt": "Still need help?", "state": "open"},
+                    {"key": "a-action", "prompt": "Run?", "state": "open"},
+                    {"key": "q-secret", "kind": "secret", "prompt": "Secret?", "state": "open"},
+                ],
+            ),
             post("reply", "Person answers both cards.", {"kind": "person"}),
             post("decision", "Resolves: msg_capture/T1\nApplies: msg_ask/q-a\ndecision: Use option A"),
             post("close", "Resolves: msg_capture/T2\nclosed: Work complete."),
             post("invalid", "Topic: msg_capture/T1, msg_capture/T2\nMeasured: working — Ambiguous target."),
         ]
-        cards = CardSnapshot(
-            AppendBoundary(8, "msg_invalid"),
-            {
-                "msg_ask": [
-                    {"key": "q-a", "prompt": "A?", "state": "sent", "sent_reply_id": "msg_reply"},
-                    {"key": "q-b", "prompt": "B?", "state": "sent", "sent_reply_id": "msg_reply"},
-                    {"key": "q-future", "prompt": "Future?", "state": "sent", "sent_reply_id": "msg_later"},
-                ],
-                "msg_closedask": [{"key": "q-next", "prompt": "What next?", "state": "picked"}],
-                "msg_unlinked": [
-                    {"key": "q-help", "prompt": "Still need help?", "state": "open"},
-                    {"key": "a-action", "prompt": "Run?", "state": "open"},
-                    {"key": "q-secret", "kind": "secret", "prompt": "Secret?", "state": "open"},
-                ],
-            },
-        )
-        result = project(messages, cards, None)
-        self.assertEqual(result.you.count, 2)
+        entries, evidence = status_evidence(messages, cards_available=True, owners={})
+        self.assertEqual(evidence["card_coverage"], "verified")
         self.assertEqual(
-            [(row.id, row.topic, row.state) for row in result.you.rows],
+            [(row["id"], row["topic"], row["state"]) for row in evidence["open_questions"]],
             [("msg_closedask/q-next", "msg_capture/T2", "picked"), ("msg_unlinked/q-help", None, "open")],
         )
-        self.assertEqual(
-            [(row.kind, row.source_ids, row.reply) for row in result.owed.rows],
-            [("answer", ("msg_ask", "msg_reply"), "msg_reply")],
-        )
-        self.assertEqual(
-            [(row.kind, row.source_ids, row.reply) for row in result.warnings.rows],
-            [("rejected_record", ("msg_invalid",), None)],
-        )
-        self.assertEqual(result.owed.rows[0].id, "msg_capture/T1/msg_reply")
-        self.assertEqual([card.id for card in result.owed.rows[0].cards], ["msg_ask/q-b"])
-        malformed = CardSnapshot(cards.through, cards.records | {"msg_capture": {}})
-        self.assertIsNone(project(messages, malformed, None).you.count)
-        unknown = project(messages, None, None, queue_verified=False)
-        self.assertIsNone(unknown.owed.count)
-        self.assertEqual(unknown.owed.rows, ())
-        self.assertEqual(unknown.warnings.count, 1)
-        self.assertEqual([row.source_ids for row in unknown.warnings.rows], [("msg_invalid",)])
+        (batch,) = evidence["owed"]
+        self.assertEqual(batch["id"], "msg_capture/T1/msg_reply")
+        self.assertEqual(batch["source_ids"], ["msg_ask", "msg_reply"])
+        self.assertEqual([card["id"] for card in batch["cards"]], ["msg_ask/q-b"])
+        self.assertEqual([source for source, _ in entries.record_warnings], ["msg_invalid"])
 
-    def test_fresh_rejected_handoff_preserves_owner_and_corrective_action(self):
-        messages = [
-            post("start", "T1: Review — Get a verdict → FIX"),
-            post("bare", "Handoff: review accept", {"kind": "agent", "host": "claude", "session": CLAUDE}, day=2),
-        ]
-        result = project(messages, CardSnapshot(AppendBoundary(2, "msg_bare"), {}), None)
-        self.assertEqual(result.owed.rows, ())
-        (warning,) = result.warnings.rows
-        self.assertEqual(warning.owner, Owner("claude", CLAUDE))
-        self.assertEqual(warning.source_ids, ("msg_bare",))
-        self.assertEqual(warning.next_action, "Name the promised result on the Handoff: review accept line.")
-
-    def test_backlog_label_preserves_real_title_need_and_capture_ordinal(self):
-        messages = [
-            post("one", "T1: Backlog — Python uv format & type checking → EXPLORE"),
-            post("two", "T1: Backlog — Export workstream thread — Export thread history → EXPLORE"),
-            post("normal", "T1: Verify project — Existing need — With detail → FIX"),
-            post("literal", "T1: Backlog - Keep the literal title for a different separator → FIX"),
-            post("dash", "T1: Backlog — Git - safety → EXPLORE"),
-            post("blank", "T1: Backlog —    → FIX"),
-        ]
-        result = project(messages, None, None)
-        self.assertEqual(result.warnings.count, 0)
-        self.assertEqual(
-            [(entry.topic.key, entry.ordinal, entry.title, entry.topic.need) for entry in result.entries],
-            [
-                ("msg_one/T1", 1, "Python uv format & type checking", ""),
-                ("msg_two/T1", 2, "Export workstream thread", "Export thread history"),
-                ("msg_normal/T1", 3, "Verify project", "Existing need — With detail"),
-                ("msg_literal/T1", 4, "Backlog", "Keep the literal title for a different separator"),
-                ("msg_dash/T1", 5, "Git - safety", ""),
-                ("msg_blank/T1", 6, "Backlog", " "),
-            ],
+        _, malformed = status_evidence(
+            [messages[0] | {"questions": {}}, *messages[1:]], cards_available=True, owners={}
         )
+        self.assertEqual(malformed["card_coverage"], "unknown")
+        self.assertEqual(malformed["open_questions"], evidence["open_questions"])
+        unknown_entries, unknown = status_evidence(messages, cards_available=False, owners={})
+        self.assertEqual(unknown["card_coverage"], "unknown")
+        self.assertEqual(unknown["owed"], [])
+        self.assertEqual(unknown_entries.record_warnings, entries.record_warnings)
 
     def test_answer_batches_keep_exact_cards_and_their_independent_owners(self):
-        codex = {"kind": "agent", "host": "codex", "session": CODEX}
+        owners = {CODEX: Owner("codex", CODEX)}
+        codex = {"kind": "agent", "session": CODEX}
         claude = {"kind": "agent", "host": "claude-code", "session": CLAUDE}
+        record = {"key": "q-one", "prompt": "One?", "state": "sent", "sent_reply_id": "msg_reply"}
         messages = [
             post("capture", "T1: A decision — Need a choice → CONSENT"),
-            post("codex", "Topic: msg_capture/T1", codex),
-            post("claude", "Topic: msg_capture/T1", claude),
+            post("codex", "Topic: msg_capture/T1", codex, questions=[record, record]),
+            post("claude", "Topic: msg_capture/T1", claude, questions=[record | {"prompt": "Two?"}]),
             post("reply", "Person answers both cards.", {"kind": "person"}),
         ]
-        record = {"key": "q-one", "prompt": "One?", "state": "sent", "sent_reply_id": "msg_reply"}
-        cards = {"msg_codex": [record, record], "msg_claude": [{**record, "prompt": "Two?"}]}
-        (batch,) = project(messages, CardSnapshot(AppendBoundary(4, "msg_reply"), cards), None).owed.rows
-        self.assertIsNone(batch.owner)
-        self.assertEqual(batch.source_ids, ("msg_codex", "msg_claude", "msg_reply"))
+        _, initial = status_evidence(messages, cards_available=True, owners=owners)
+        (batch,) = initial["owed"]
+        self.assertIsNone(batch["owner"])
+        self.assertEqual(batch["source_ids"], ["msg_codex", "msg_claude", "msg_reply"])
         self.assertEqual(
-            [(card.id, card.owner) for card in batch.cards],
-            [("msg_codex/q-one", Owner("codex", CODEX)), ("msg_claude/q-one", Owner("claude", CLAUDE))],
+            [(card["id"], card["owner"]) for card in batch["cards"]],
+            [
+                ("msg_codex/q-one", {"host": "codex", "session": CODEX}),
+                ("msg_claude/q-one", {"host": "claude", "session": CLAUDE}),
+            ],
         )
         messages.append(post("apply", "Topic: msg_capture/T1\nApplies: msg_codex/q-one\nRecorded choice one."))
-        (remaining,) = project(messages, CardSnapshot(AppendBoundary(5, "msg_apply"), cards), None).owed.rows
-        self.assertEqual(remaining.id, batch.id)
-        self.assertEqual(remaining.owner, Owner("claude", CLAUDE))
-        self.assertEqual([card.id for card in remaining.cards], ["msg_claude/q-one"])
-        self.assertIn("Applies", remaining.next_action)
+        _, applied = status_evidence(messages, cards_available=True, owners=owners)
+        (remaining,) = applied["owed"]
+        self.assertEqual(remaining["id"], batch["id"])
+        self.assertEqual(remaining["owner"], {"host": "claude", "session": CLAUDE})
+        self.assertEqual([card["id"] for card in remaining["cards"]], ["msg_claude/q-one"])
+        self.assertEqual(remaining["source_ids"], ["msg_claude", "msg_reply"])
 
-    def test_boundary_validator_validates_only_the_requested_append_prefix(self):
+    def test_validation_checks_every_supplied_append(self):
         capture = post("capture", "T1: Decide — Choose a design → CONSENT")
         for malformed in (
             {},
@@ -276,7 +173,8 @@ class ProjectionTest(unittest.TestCase):
             capture | {"author": {"kind": False}},
             capture | {"body": []},
         ):
-            with self.subTest(malformed=malformed):
-                self.assertEqual(project([capture, malformed], None, 1).entries[0].title, "Decide")
-                with self.assertRaisesRegex(ValueError, "Invalid Inbox message metadata at append 2"):
-                    project([capture, malformed], None, 2)
+            with (
+                self.subTest(malformed=malformed),
+                self.assertRaisesRegex(ValueError, "Invalid Inbox message metadata at append 2"),
+            ):
+                status_evidence([capture, malformed], cards_available=False, owners={})

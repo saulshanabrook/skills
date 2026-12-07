@@ -15,11 +15,10 @@ from pathlib import Path
 from typing import TypedDict
 
 from . import team
-from .handoffs import Owner, native_owner
+from .handoffs import Owner, journal_owner, native_owner, registrations
 from .native_idle import stamp
 from .routing_compliance import POLICIES
 from .workstream_model import COMPLETED_STAGES, TRACKED_CLASSES
-from .workstream_queue import journal_owner, registrations
 
 TOPIC = re.compile(rf"{team.THREAD_ID.pattern}/{team.LOCAL_TOPIC.pattern}")
 FROZEN = re.compile(r"Frozen return: `(/[^`\r\n]+)` \(SHA-256 ([0-9a-f]{64})\)")

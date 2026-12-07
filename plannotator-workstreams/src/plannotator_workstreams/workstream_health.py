@@ -16,6 +16,7 @@ from .handoffs import (
     HANDOFF_ID,
     Handoff,
     Owner,
+    journal_owner,
     message_owner,
     native_owner,
     project_handoffs,
@@ -42,7 +43,6 @@ from .workstream_model import (
     UNKNOWN_QUESTION_STATE,
     question_reply_id,
 )
-from .workstream_queue import journal_owner
 
 # A refresh reads a bounded tail rather than replaying arbitrary-size native logs.
 NATIVE_LOG_BYTES = 2 * 1024 * 1024

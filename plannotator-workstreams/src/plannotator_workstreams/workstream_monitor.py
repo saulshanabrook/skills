@@ -9,7 +9,6 @@ from typing import Any
 
 from . import team
 from .workstream_audit import observe
-from .workstream_projection import validate_message
 
 
 def idle_advisory(thread_id: str, observation: dict[str, Any]) -> dict[str, Any] | None:
@@ -44,7 +43,7 @@ def monitor(inbox_file: Path, thread_id: str, project: Path | None, *, interval:
             advisory = evidence = None
             if not thread.get("resolved_at"):
                 for index, message in enumerate(thread["messages"], 1):
-                    validate_message(message, index)
+                    team.validate_message(message, index)
                 advisory = idle_advisory(thread_id, observe(thread, inspect_native=True))
             if advisory is not None:
                 evidence = advisory["source"], advisory["hosts"]

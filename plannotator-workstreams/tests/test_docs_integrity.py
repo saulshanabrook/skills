@@ -3,6 +3,9 @@ import re
 import tomllib
 from pathlib import Path
 
+from plannotator_workstreams import team
+from plannotator_workstreams import workstream_model as model
+
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 REFERENCES_DIR = SKILL_ROOT / "src" / "plannotator_workstreams" / "references"
 DOCS_DIR = SKILL_ROOT / "docs"
@@ -92,6 +95,34 @@ def test_glossary_does_not_teach_retired_markers() -> None:
     glossary = (DOCS_DIR / "glossary.md").read_text(encoding="utf-8")
     for marker in ("Consent:", "Live:", "Measured:", "Working if:", "Review-after:", "Withdrawn:", "reopened:"):
         assert f"`{marker}`" not in glossary
+
+
+def test_topic_marker_examples_match_the_active_parser() -> None:
+    thread = (REFERENCES_DIR / "thread.md").read_text(encoding="utf-8")
+    _, heading, table = _strip_fences(thread).partition("| Marker | Effect |\n")
+    assert heading, "Missing topic marker table in thread.md"
+
+    examples: dict[str, str] = {}
+    for row in table.splitlines()[1:]:
+        if not row.startswith("|"):
+            break
+        example = re.match(r"\|\s*`([^`]+)`\s*\|", row)
+        assert example, row
+        marker = example[1].partition(":")[0]
+        assert marker not in examples, f"Duplicate topic marker: {marker}"
+        examples[marker] = example[1]
+
+    assert examples.keys() == model.LINK_MARKERS.keys() | {"T1", model.DECISION, "closed", model.PARTIAL, model.SHIPPED}
+    for marker in model.LINK_MARKERS:
+        headers, _, _, _, remainder = team.record_headers(examples[marker], historical=False)
+        assert headers.get(marker.lower()) and not remainder, examples[marker]
+
+    captures, _, _ = team.leading_captures(examples["T1"])
+    assert captures, examples["T1"]
+    assert team.record_headers(examples[model.DECISION], historical=False)[1], examples[model.DECISION]
+    assert team.record_headers(examples["closed"], historical=False)[2], examples["closed"]
+    assert team.PARTIAL_SUMMARY.match(examples[model.PARTIAL]), examples[model.PARTIAL]
+    assert team.SHIPPED_SUMMARY.match(examples[model.SHIPPED]), examples[model.SHIPPED]
 
 
 def test_claude_plugin_version_matches_package() -> None:
