@@ -199,8 +199,11 @@ def native_observations(
                 completion = last_work = active_turn = None
             if top_level and not row.get("isSidechain"):
                 turn_event = codex_turn_event(kind, payload, session)
-                if deadline is not None and event == "turn_aborted" and turn_event == "work":
-                    last_work = None
+                if event == "turn_aborted" and turn_event == "work":
+                    completion = None
+                    if active_turn == payload.get("turn_id"):
+                        active_turn = None
+                        last_work = None
                     turn_event = None
                 if turn_event == "task_complete":
                     if active_turn is None or active_turn == payload.get("turn_id"):

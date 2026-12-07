@@ -1189,6 +1189,37 @@ def test_sent_auth_advisory_does_not_starve_another_owner(running, monkeypatch, 
 
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_codex_aborted_turn_with_later_metadata_is_not_a_working_owner(running):
+    worker, _, member, _, window, clock, send, _ = running
+    log = Path(json.loads((member / "registration.json").read_text())["log"])
+    with log.open("a") as handle:
+        for offset, payload in enumerate(
+            [
+                {"type": "task_started", "turn_id": "aborted-turn"},
+                {"type": "turn_aborted", "turn_id": "aborted-turn"},
+                {"type": "context_compacted"},
+            ]
+        ):
+            handle.write(
+                json.dumps(
+                    {
+                        "type": "event_msg",
+                        "timestamp": (NOW + timedelta(seconds=offset)).isoformat(),
+                        "payload": payload | {"thread_id": SID},
+                    }
+                )
+                + "\n"
+            )
+    clock.now.return_value += timedelta(hours=3)
+    coverage = workstream_health.stall_evidence(window, clock.now())
+    assert coverage["idle"] == "unknown"
+    assert "working_sessions" not in coverage["hosts"][0]
+    worker.tick(None)
+    send.assert_called_once()
+    assert "Open handoff review · codex · unknown" in send.call_args.args[0]["body"]
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
 def test_bounded_status_can_report_offline_codex_auth_failure(running, monkeypatch):
     worker, _, member, _, window, clock, _, _ = running
     registration = json.loads((member / "registration.json").read_text())
