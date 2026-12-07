@@ -15,24 +15,22 @@ Keep deliverables in the repo and private evidence (snapshots, patches, research
 
 ## Decision records
 
-Inbox is the **single store** — no separate decision ledgers. Active agent markers (checked by `post_lint` and pinned to the parser):
+Inbox is the **single store** — no separate decision ledgers. Active topic/decision markers (checked by `post_lint` and pinned bidirectionally to the parser):
 
 | Marker | Effect |
 | --- | --- |
-| `T1: Title — Need → CLASS` | Captures a topic (`EXPLORE`, `CONSENT`, `FIX`, `ANSWER`, `NOTE`; tracked: `EXPLORE`, `CONSENT`, `FIX`). |
-| `Topic: msg_capture/T1` | Links work or a `:::question` to a topic (use `Topic: T1` for same-message capture; restated `Tn:` reclassifies). |
+| `T1: Fix cache — avoid stale results → FIX` | Captures a topic (`EXPLORE`, `CONSENT`, `FIX`, `ANSWER`, `NOTE`; tracked: `EXPLORE`, `CONSENT`, `FIX`). |
+| `Topic: msg_capture/T1` | Links work or a `:::question` to a topic (`Topic: T1` for same-message capture; restated `Tn:` reclassifies). |
+| `Applies: msg_answer` | Records follow-through on a native reply (`msg_<answer>`) or single card (`msg_<question>/q-<key>`). |
 | `Resolves: msg_capture/T1` | Links a `decision:` or `closed:` record to its topics. |
+| `Supersedes: msg_old` | Replaces an earlier decision or `Aim:` revision. |
 | `decision: Outcome` | Records a decision revision. |
 | `closed: Reason` | Closes topics named in `Resolves:`. |
-| `Supersedes: msg_old` | Replaces an earlier decision or `Aim:` revision. |
 | `Implements: msg_decision` | Links delivery evidence to decisions or direct `FIX` topics. |
 | `Partial: Summary` | Records a delivered slice (keep `Partial:` until all deliverables/clearances land). |
 | `Shipped: Summary` | Attests full completion for all `Implements:` targets (never pair with `Partial:`). |
-| `Implementation: none` | Marks a rule-only decision with no deliverable. |
-| `Ref: Reference` | Names a checkable delivery reference (commit, PR, URL, card). |
-| `Reach: local` | Reports delivery reach (`local`, `branch`, `main`, `released`). |
-| `Applies: msg_answer` | Records follow-through on a native reply (`msg_<answer>`) or card (`msg_<question>/q-<key>`). |
-| `Aim: Statement` | Records the thread aim (revisions add `Supersedes:` and `Review date:`). |
+
+Companion metadata headers: `Aim: Statement` (revisions add `Supersedes:` and `Review date:`), `Implementation: none` (rule-only decision with no deliverable), `Ref: Reference` (commit, PR, URL, card), and `Reach: local` (`local`, `branch`, `main`, `released`).
 
 - **Consent & proposal-formed decisions:** Place `Supersedes: msg_…` immediately below `decision:`/`closed:`, end with `Sources: msg_…, …`, keep `ready:` separate. Proposal-formed closes include `What changes:` (2–4 bullets), `Need:`, `Dimensions:`, `Pieces:` (1 line/member), `Why:`, `Not included:` (rejected cuts + reasons, or `none`; required with `Pieces:`), `Objections:`, `Sources:`, consent evidence, `Stage`, `Outcome criterion`, `Abandon threshold`, `Review term`, and `Implementation: none` if rule-only.
 - **Linking cards & person answers:** Put `Topic:` above `:::question` (or after line 1 inside mixed-topic card context); unlinked operational/one-off cards stay in Inbox, while an unlinked question in a single-capture post attaches to that topic. Check `workstream status --json` (`owed`) for unapplied answers.
