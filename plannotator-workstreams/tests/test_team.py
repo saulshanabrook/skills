@@ -1326,8 +1326,10 @@ class SharedThreadTest(unittest.TestCase):
             output = self.cli("history", "--markdown", "--after", "msg_before")
             journal.assert_called_once()
             limited = self.cli("history", "--markdown", "--after", "4", "--limit", "1")
+            unlimited = self.cli("history", "--markdown", "--after", "msg_before", "--limit", "0")
             tail = self.cli("history", "--markdown", "--tail", "3")
             empty = self.cli("history", "--markdown", "--after", "msg_boot")
+        self.assertEqual(unlimited, output)
         self.assertTrue(output.startswith(r"# Fixture \[chat\]"))
         self.assertIn("workstream-thread export", output)
         self.assertIn("2026-12-01 12:30 UTC", output)
@@ -1397,12 +1399,27 @@ class SharedThreadTest(unittest.TestCase):
         rendered = MarkdownIt().render(output)
         self.assertNotIn("<a href=", rendered)
         self.assertEqual(rendered.count("reference links defined in other turns"), 2)
-        self.assertIn("conflicting reference links", rendered)
+        self.assertIn("changes meaning when reformatted", rendered)
         self.assertIn("contains raw HTML", rendered)
         self.assertNotIn("<b>Literal</b>", rendered)
         self.assertIn("<p>The next turn remains visible.</p>", rendered)
         self.assertIn("<h3>First second #</h3>", rendered)
         self.assertIn("<pre><code>data to copy  \n", rendered)
+
+    def test_markdown_history_preserves_boundaries_after_card_and_heading_rewrites(self):
+        self.post("msg_card", "codex", body=":::question\n1. First\n   :::\n   ```")
+        link = "[Example](https://example.test/path" + chr(92) + '\n"title")\n--'
+        self.post("msg_setext", "codex", body=link)
+        self.post("msg_reply", body="The reply after the card.")
+        with patch.object(team, "journal_for", return_value=self.journal):
+            output = self.cli("history", "--markdown", "--after", self.thread)
+        rendered = MarkdownIt().render(output)
+        self.assertEqual(rendered.count("<h2>"), 3)
+        self.assertIn("<p>The reply after the card.</p>", rendered)
+        self.assertIn("<blockquote>", rendered)
+        self.assertIn("changes meaning when reformatted", rendered)
+        self.assertIn(link, output)
+        self.assertNotIn('<a href="https://example.test/path"', rendered)
 
     def test_markdown_history_rejects_incompatible_modes_before_read(self):
         for args in (

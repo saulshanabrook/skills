@@ -102,13 +102,6 @@ def readable_body(body: str, tokens: list[Token]) -> str:
             continue
         start, end = token.map
         code_lines.update(range(start, end))
-        # A nested container closes naturally before the next top-level turn.
-        if token.type != "fence" or token.level:
-            continue
-        closing = rf" {{0,3}}{re.escape(token.markup)}{re.escape(token.markup[0])}*[ \t]*"
-        if end == start + 1 or not re.fullmatch(closing, lines[end - 1]):
-            lines.insert(end, token.markup)
-
     # Leave examples in code and incomplete directives as authored prose.
     question_start = None
     for index, line in enumerate(lines):
@@ -123,6 +116,28 @@ def readable_body(body: str, tokens: list[Token]) -> str:
             lines[index] = ""
             question_start = None
     return "\n".join(lines)
+
+
+def close_fences(body: str, tokens: list[Token]) -> str:
+    """Close top-level fences after shaping has settled the container boundaries."""
+    lines = body.split("\n")
+    for token in reversed(tokens):
+        if token.type != "fence" or token.level or not token.map:
+            continue
+        start, end = token.map
+        closing = rf" {{0,3}}{re.escape(token.markup)}{re.escape(token.markup[0])}*[ \t]*"
+        if end == start + 1 or not re.fullmatch(closing, lines[end - 1]):
+            lines.insert(end, token.markup)
+    return "\n".join(lines)
+
+
+def inline_values(tokens: list[Token]) -> list[tuple[str, Any]]:
+    """Preserve destinations and literal inline code when reshaping source lines."""
+    return [
+        (token.type, token.content if token.type == "code_inline" else token.attrs)
+        for token in walk_tokens(tokens)
+        if token.type in {"link_open", "image", "code_inline"}
+    ]
 
 
 @dataclass
@@ -169,10 +184,13 @@ class ChatMarkdown:
         body = readable_body(source, tokens)
         if body != source:
             env = {}
-            tokens = self.parser.parse(body, env)
-            if any(token.type in {"html_block", "html_inline"} for token in walk_tokens(tokens)):
+            shaped = self.parser.parse(body, env)
+            if any(token.type in {"html_block", "html_inline"} for token in walk_tokens(shaped)):
                 return Turn(heading, source, source, {}, "raw HTML")
-        return Turn(heading, source, body, env.get("references", {}))
+            if inline_values(tokens) != inline_values(shaped):
+                return Turn(heading, source, source, {}, "Markdown that changes meaning when reformatted")
+            tokens = shaped
+        return Turn(heading, source, close_fences(body, tokens), env.get("references", {}))
 
     def render(self, root: InboxMessage, messages: Iterable[InboxMessage]) -> Iterator[str]:
         yield self.title(root)
