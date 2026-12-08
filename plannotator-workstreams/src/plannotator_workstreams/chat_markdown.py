@@ -1,6 +1,9 @@
 """Render a private Inbox history as readable Markdown, one message at a time."""
 
 import re
+from collections import ChainMap
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from typing import Any
 from unicodedata import category
 
@@ -28,7 +31,7 @@ BOOTSTRAP = {
     "Workstream created. The team is waiting for a task.",
 }
 CONTAINER = re.compile(r"^(?:[ \t]*(?:>|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*")
-QUESTION = re.compile(r" {0,3}:::question(?:-text|-multi)?(?:[ \t]+(.*))?")
+QUESTION = re.compile(r" {0,3}:::[ \t]*question(?:-text|-multi)?(?:[ \t]+(.*))?")
 
 
 def visible_text(text: str, *, multiline: bool = False) -> str:
@@ -56,8 +59,11 @@ def agent_body(body: str) -> str:
     return body
 
 
-def contains_html(tokens: list[Token]) -> bool:
-    return any(token.type in {"html_block", "html_inline"} or contains_html(token.children or []) for token in tokens)
+def walk_tokens(tokens: list[Token]) -> Iterator[Token]:
+    for token in tokens:
+        yield token
+        if token.children:
+            yield from walk_tokens(token.children)
 
 
 def literal_turn(body: str, reason: str) -> str:
@@ -86,7 +92,10 @@ def readable_body(body: str, tokens: list[Token]) -> str:
         if token.markup.startswith("#"):
             lines[start] = lines[start][:at] + level + lines[start][at + len(token.markup) :]
         else:
-            lines[start] = lines[start][:at] + level + " " + inline.content.replace("\n", " ")
+            title = re.sub(r"(?<!\\)((?:\\\\)*)\\\n| {2,}\n", r"\1 ", inline.content).replace("\n", " ")
+            # A trailing hash is literal in Setext, but can close an ATX heading.
+            title = re.sub(r"(?<= )(#++)$", r"\\\1", title)
+            lines[start] = lines[start][:at] + level + " " + title
             lines[start + 1 : end] = [""] * (end - start - 1)
     for token in tokens:
         if not token.map or token.type not in {"fence", "code_block"}:
@@ -96,8 +105,8 @@ def readable_body(body: str, tokens: list[Token]) -> str:
         # A nested container closes naturally before the next top-level turn.
         if token.type != "fence" or token.level:
             continue
-        closing = lines[end - 1].strip()
-        if end == start + 1 or not closing.startswith(token.markup) or closing.strip(token.markup[0]):
+        closing = rf" {{0,3}}{re.escape(token.markup)}{re.escape(token.markup[0])}*[ \t]*"
+        if end == start + 1 or not re.fullmatch(closing, lines[end - 1]):
             lines.insert(end, token.markup)
 
     # Leave examples in code and incomplete directives as authored prose.
@@ -116,10 +125,18 @@ def readable_body(body: str, tokens: list[Token]) -> str:
     return "\n".join(lines)
 
 
+@dataclass
+class Turn:
+    heading: str
+    source: str
+    body: str
+    references: dict[str, Any]
+    fallback: str | None = None
+
+
 class ChatMarkdown:
     def __init__(self) -> None:
-        self.parser = MarkdownIt("commonmark").enable("table")
-        self.references: dict[str, tuple[str, str]] = {}
+        self.parser = MarkdownIt("commonmark", {"store_labels": True}).enable("table")
 
     @staticmethod
     def title(root: InboxMessage) -> str:
@@ -129,7 +146,7 @@ class ChatMarkdown:
             "*Private chat. Review before sharing. Use `workstream-thread export` for a redacted packet.*\n"
         )
 
-    def turn(self, message: InboxMessage) -> str:
+    def prepare_turn(self, message: InboxMessage) -> Turn | None:
         author = message["author"]
         raw = (message.get("body") or "").replace("\r\n", "\n")
         body = raw
@@ -139,20 +156,55 @@ class ChatMarkdown:
                 host = host or inferred[1]
             body = agent_body(raw)
             if body.strip() in BOOTSTRAP:
-                return ""
+                return None
         fallback = "Person" if author.get("kind") == "person" else HOST_NAMES.get(host, "Agent")
         name = heading_label(author.get("name") or "") or fallback
         time = stamp(message.get("created_at"))
         heading = f"## {name}" + (f" · {time:%Y-%m-%d %H:%M} UTC" if time else "")
-        body = visible_text(body, multiline=True)
+        source = visible_text(body, multiline=True)
         env: dict[str, Any] = {}
-        tokens = self.parser.parse(body, env)
-        refs = {label: (ref["href"], ref["title"]) for label, ref in env.get("references", {}).items()}
-        if contains_html(tokens):
-            rendered = literal_turn(body, "raw HTML")
-        elif any(label in self.references and self.references[label] != target for label, target in refs.items()):
-            rendered = literal_turn(body, "conflicting reference links")
-        else:
-            self.references.update(refs)
-            rendered = readable_body(body, tokens)
-        return f"{heading}\n\n{rendered.rstrip()}\n"
+        tokens = self.parser.parse(source, env)
+        if any(token.type in {"html_block", "html_inline"} for token in walk_tokens(tokens)):
+            return Turn(heading, source, source, {}, "raw HTML")
+        body = readable_body(source, tokens)
+        if body != source:
+            env = {}
+            tokens = self.parser.parse(body, env)
+            if any(token.type in {"html_block", "html_inline"} for token in walk_tokens(tokens)):
+                return Turn(heading, source, source, {}, "raw HTML")
+        return Turn(heading, source, body, env.get("references", {}))
+
+    def render(self, root: InboxMessage, messages: Iterable[InboxMessage]) -> Iterator[str]:
+        yield self.title(root)
+        turns = [turn for message in messages if (turn := self.prepare_turn(message)) is not None]
+        if not turns:
+            yield "No messages match this selection."
+            return
+
+        # Markdown reference definitions are global in an assembled document, even
+        # when the defining turn comes after the link. Inspect the selected turns only.
+        references: dict[str, Any] = {}
+        for turn in turns:
+            if turn.fallback:
+                continue
+            if any(
+                label in references
+                and (ref["href"], ref["title"]) != (references[label]["href"], references[label]["title"])
+                for label, ref in turn.references.items()
+            ):
+                turn.fallback = "conflicting reference links"
+            else:
+                references.update(turn.references)
+
+        for turn in turns:
+            if not turn.fallback and "[" in turn.body and len(references) > len(turn.references):
+                shared = ChainMap(turn.references, references)
+                tokens = self.parser.parse(turn.body, {"references": shared})
+                if any(
+                    (label := token.meta.get("label")) is not None and label not in turn.references
+                    for token in walk_tokens(tokens)
+                ):
+                    turn.fallback = "reference links defined in other turns"
+            body = literal_turn(turn.source, turn.fallback) if turn.fallback else turn.body
+            content = body.rstrip("\n")
+            yield f"{turn.heading}\n\n{content}\n"

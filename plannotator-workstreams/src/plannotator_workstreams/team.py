@@ -25,7 +25,7 @@ from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, make_dataclass, replace
 from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPException
-from itertools import chain
+from itertools import chain, islice
 from pathlib import Path
 from textwrap import indent
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, NotRequired, TextIO, TypedDict, cast
@@ -427,26 +427,23 @@ def history_command(args: argparse.Namespace) -> None:
             after = rows[args.after][0]
         else:
             raise ValueError("Unknown --after message ID in the requested history")
-    count = 0
-    rendered = False
-    last = after
-    if args.markdown:
-        from .chat_markdown import ChatMarkdown
-
-        chat = ChatMarkdown()
-        print(chat.title(rows[args.thread][1]))
     matching: Iterable[tuple[int, InboxMessage]] = ((seq, m) for seq, m in rows.values() if seq > after)
     if args.tail is not None:
         matching = deque(matching, maxlen=min(args.tail, len(rows)))
+    if args.markdown:
+        from .chat_markdown import ChatMarkdown
+
+        messages = (message for _, message in islice(matching, args.limit))
+        for section in ChatMarkdown().render(rows[args.thread][1], messages):
+            print(section)
+        return
+    count = 0
+    last = after
     for seq, m in matching:
         if args.json:
             print(json.dumps({"cursor": seq, "message": m}, ensure_ascii=False))
         elif args.compact:
             print(compact_history_row(seq, m))
-        elif args.markdown:
-            if turn := chat.turn(m):
-                print(turn)
-                rendered = True
         else:
             author = m["author"]
             name = author.get("name") or author.get("kind")
@@ -455,8 +452,6 @@ def history_command(args: argparse.Namespace) -> None:
         count += 1
         if args.limit and count >= args.limit:
             break
-    if args.markdown and not rendered:
-        print("No messages match this selection.")
     if args.mark_read and bookmark and count:
         sys.stdout.flush()
         bookmark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

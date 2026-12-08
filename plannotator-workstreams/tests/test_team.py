@@ -1378,6 +1378,32 @@ class SharedThreadTest(unittest.TestCase):
         self.assertNotIn("\x1b", output)
         self.assertNotIn("\u202e", output)
 
+    def test_markdown_history_checks_rewritten_cards_and_cross_turn_references(self):
+        self.post("msg_link", "codex", body="[Earlier][prod]")
+        self.post("msg_ref", "agy", body="[prod]: https://example.test/production")
+        self.post("msg_later", body="[Later][prod]")
+        self.post(
+            "msg_card",
+            "codex",
+            body="::: question-text\n[prod]: https://example.test/test\nWhich [prod]?\n:::",
+        )
+        self.post("msg_html", "codex", body=":::question `start\n<b>Literal</b>\n:::\n`")
+        self.post("msg_fence", "codex", body="   ```\n    ```")
+        self.post("msg_setext", "codex", body="First\\\nsecond #\n--")
+        self.post("msg_code", "codex", body="    data to copy  ")
+        self.post("msg_reply", body="The next turn remains visible.")
+        with patch.object(team, "journal_for", return_value=self.journal):
+            output = self.cli("history", "--markdown", "--after", self.thread)
+        rendered = MarkdownIt().render(output)
+        self.assertNotIn("<a href=", rendered)
+        self.assertEqual(rendered.count("reference links defined in other turns"), 2)
+        self.assertIn("conflicting reference links", rendered)
+        self.assertIn("contains raw HTML", rendered)
+        self.assertNotIn("<b>Literal</b>", rendered)
+        self.assertIn("<p>The next turn remains visible.</p>", rendered)
+        self.assertIn("<h3>First second #</h3>", rendered)
+        self.assertIn("<pre><code>data to copy  \n", rendered)
+
     def test_markdown_history_rejects_incompatible_modes_before_read(self):
         for args in (
             [],
