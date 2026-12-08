@@ -161,9 +161,10 @@ def successful_output(action, *args):
 def test_private_transcript_discloses_only_selected_bodies_and_names(archive):
     _, _, project = archive
     transcript = successful_output("history", "--project", project, "--markdown", "--limit", "2")
-    for suffix in ("_ROOT", "_TEXT", "_AUTHOR"):
+    transcript = transcript.replace(r"\_", "_")
+    for suffix in ("_ROOT", "_TEXT", "_AUTHOR", "_TITLE"):
         assert PRIVATE + suffix in transcript
-    for suffix in ("_TITLE", "_SUBJECT", "_ATTACHMENT", "_SECRET", "_PROMPT", "_CHOICE_VALUE", "_FOREIGN", "_AFTER"):
+    for suffix in ("_SUBJECT", "_ATTACHMENT", "_SECRET", "_PROMPT", "_CHOICE_VALUE", "_FOREIGN", "_AFTER"):
         assert PRIVATE + suffix not in transcript
     assert SESSION not in transcript
     assert PRIVATE not in successful_output("export", "--project", project)

@@ -1302,64 +1302,81 @@ class SharedThreadTest(unittest.TestCase):
         self.assertNotIn("private", row)
         self.assertIn("private second line", full)
 
-    def test_markdown_history_preserves_order_bounds_and_inert_full_bodies(self):
-        author = {
-            "kind": "agent",
-            "name": "A `` [link](https://example.test)\n## impostor",
-            "session": self.ids["codex"],
-        }
+    def test_markdown_history_reads_like_a_chat_and_keeps_history_bounds(self):
+        author = {"kind": "agent", "name": "Editor **[link](https://example.test)**\n## impostor"}
+        self.post(self.thread, thread_name="Fixture [chat]")
         self.post("msg_before", body="before-body")
         self.post("msg_old", body="old-body", author=author)
         self.post("msg_foreign", thread="msg_foreign", body="foreign-body")
-        self.post("msg_last", body="last-body", author=author, reply_to="msg_foreign")
+        self.post("msg_last", body="To: keep my answer as written\n\nYes.", reply_to="msg_foreign")
+        self.post("msg_hello", "codex", body="To: all\n\nHello: registered and subscribed")
+        self.post("msg_boot", "agy", body="To: all\n\nWorkstream created. The team is waiting for a task.")
         body = (
-            "# Fake heading\n![picture](/tmp/private.png)\n<!-- comment -->\n"
-            "````md\n:::question\nA question\n:::\n````\n"
-            "\x1b[31mred\ttext\r\n" + "long " * 1600 + "end"
+            "To: agy\n\nTopic: msg_hidden/T1\nRef: ignored-pin\n\n"
+            "decision: Use the existing parser.\n\n"
+            "# Summary\n\nDetails\n-------\n\n"
+            "- **First**\n- Second\n\n| Name | Value |\n|---|---|\n| sample | 1 |\n\n"
+            ":::question-multi\nWhich?\n\n- [ ] First\n- [ ] Second\n\nRecommended: First\n:::\n\n"
+            "```md\n:::question\n# Literal example\n:::\n"
         )
-        self.post(
-            "msg_old",
-            body=body,
-            author=author,
-            reply_to="msg_before",
-            created_at="2026-12-01T12:00:00Z",
-        )
+        self.post("msg_old", body=body, author=author, created_at="2026-12-01T13:30:47+01:00")
         with self.journal.open("a") as stream:
-            stream.write('{"kind":"message","seq":7,"record":{"body":"partial')
+            stream.write('{"kind":"message","seq":10,"record":{"body":"partial')
         with patch.object(team, "journal_for", return_value=self.journal) as journal:
-            output = self.cli("history", "--markdown", "--after", "msg_before", "--tail", "2")
+            output = self.cli("history", "--markdown", "--after", "msg_before")
             journal.assert_called_once()
-            limited = self.cli("history", "--markdown", "--after", "2", "--limit", "1")
-            empty = self.cli("history", "--markdown", "--after", "msg_last")
-
-        self.assertTrue(output.startswith("# Private Inbox message transcript"))
+            limited = self.cli("history", "--markdown", "--after", "4", "--limit", "1")
+            tail = self.cli("history", "--markdown", "--tail", "3")
+            empty = self.cli("history", "--markdown", "--after", "msg_boot")
+        self.assertTrue(output.startswith(r"# Fixture \[chat\]"))
         self.assertIn("workstream-thread export", output)
-        self.assertIn("2026-12-01T12:00:00Z", output)
-        self.assertEqual(output.count("https://example.test"), 2)
-        self.assertIn(r"\n## impostor", output)
-        self.assertIn("- Reply to: ` msg_before `", output)
-        for excluded in (
-            "before-body",
-            "old-body",
-            "msg_foreign",
-            "foreign-body",
-            self.ids["codex"],
-            '"partial',
-            "\x1b",
-        ):
-            self.assertNotIn(excluded, output)
-        parsed = MarkdownIt().parse(output)
-        headings = [
-            token.content for index, token in enumerate(parsed) if index and parsed[index - 1].type == "heading_open"
-        ]
-        self.assertEqual(headings, ["Private Inbox message transcript", "Message 3", "Message 5"])
+        self.assertIn("2026-12-01 12:30 UTC", output)
+        self.assertIn("decision: Use the existing parser.", output)
+        self.assertIn("To: keep my answer as written", output)
+        self.assertIn("> - [ ] First", output)
+        self.assertIn("> Recommended: First", output)
+        for absent in ("before-body", "old-body", "msg_", "ignored-pin", "foreign-body", "registered", '"partial'):
+            self.assertNotIn(absent, output)
+        parsed = MarkdownIt().enable("table").parse(output)
         self.assertEqual(
-            [token.content for token in parsed if token.type == "fence"],
-            [body.replace("\x1b", r"\x1b").replace("\r\n", "\n") + "\n", "last-body\n"],
+            [token.tag for token in parsed if token.type == "heading_open"], ["h1", "h2", "h3", "h4", "h2"]
         )
-        self.assertNotIn("last-body", limited)
-        self.assertIn("msg_old", limited)
+        self.assertEqual(
+            [token.content for token in parsed if token.type == "fence"], [":::question\n# Literal example\n:::\n"]
+        )
+        rendered = MarkdownIt().enable("table").render(output)
+        self.assertIn("<table>", rendered)
+        self.assertIn("<strong>First</strong>", rendered)
+        self.assertIn("<p>Yes.</p>", rendered)
+        self.assertNotIn('<a href="https://example.test"', rendered)
+        self.assertIn("## Person", limited)
+        self.assertNotIn("## Editor", limited)
+        self.assertIn("## Person", tail)
+        self.assertNotIn("## Editor", tail)
         self.assertIn("No messages match this selection.", empty)
+
+    def test_markdown_history_fallbacks_protect_later_turns_and_reference_targets(self):
+        self.post("msg_comment", "codex", body="Visible first\n\n<!-- an incomplete comment")
+        self.post("msg_inline", "codex", body="Keep <b>this</b> literal.")
+        self.post("msg_reference", "codex", body="[First][note]\n\n[note]: https://example.test/one")
+        self.post("msg_collision", "codex", body="[Second][NOTE]\n\n[NOTE]: https://example.test/two")
+        self.post("msg_reply", body="Yes. \x1b[2J \u202e")
+        self.post("msg_empty", "agy", body="")
+        with patch.object(team, "journal_for", return_value=self.journal):
+            output = self.cli("history", "--markdown", "--after", self.thread)
+        rendered = MarkdownIt().render(output)
+        self.assertEqual(rendered.count('href="https://example.test/one"'), 1)
+        self.assertNotIn('href="https://example.test/two"', rendered)
+        self.assertIn("[Second][NOTE]", rendered)
+        self.assertIn("conflicting reference links", rendered)
+        self.assertEqual(rendered.count("contains raw HTML"), 2)
+        self.assertIn("&lt;!-- an incomplete comment", rendered)
+        self.assertIn("&lt;b&gt;this&lt;/b&gt;", rendered)
+        self.assertIn("<h2>Person", rendered)
+        self.assertIn(r"Yes. \x1b[2J \u202e", rendered)
+        self.assertIn("## agy", output)
+        self.assertNotIn("\x1b", output)
+        self.assertNotIn("\u202e", output)
 
     def test_markdown_history_rejects_incompatible_modes_before_read(self):
         for args in (

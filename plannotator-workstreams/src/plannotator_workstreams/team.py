@@ -29,7 +29,6 @@ from itertools import chain
 from pathlib import Path
 from textwrap import indent
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, NotRequired, TextIO, TypedDict, cast
-from unicodedata import category
 from uuid import UUID
 
 from cyclopts import App, Parameter
@@ -429,14 +428,13 @@ def history_command(args: argparse.Namespace) -> None:
         else:
             raise ValueError("Unknown --after message ID in the requested history")
     count = 0
+    rendered = False
     last = after
     if args.markdown:
-        print(
-            "# Private Inbox message transcript\n\n"
-            "Selected message bodies and author names may contain secrets, private text, or local paths. "
-            "Use `workstream-thread export` for a shareable redacted packet.\n\n"
-            f"Thread: `{args.thread}`\n"
-        )
+        from .chat_markdown import ChatMarkdown
+
+        chat = ChatMarkdown()
+        print(chat.title(rows[args.thread][1]))
     matching: Iterable[tuple[int, InboxMessage]] = ((seq, m) for seq, m in rows.values() if seq > after)
     if args.tail is not None:
         matching = deque(matching, maxlen=min(args.tail, len(rows)))
@@ -446,7 +444,9 @@ def history_command(args: argparse.Namespace) -> None:
         elif args.compact:
             print(compact_history_row(seq, m))
         elif args.markdown:
-            print(markdown_history_entry(seq, m, rows))
+            if turn := chat.turn(m):
+                print(turn)
+                rendered = True
         else:
             author = m["author"]
             name = author.get("name") or author.get("kind")
@@ -455,7 +455,7 @@ def history_command(args: argparse.Namespace) -> None:
         count += 1
         if args.limit and count >= args.limit:
             break
-    if args.markdown and not count:
+    if args.markdown and not rendered:
         print("No messages match this selection.")
     if args.mark_read and bookmark and count:
         sys.stdout.flush()
@@ -463,44 +463,6 @@ def history_command(args: argparse.Namespace) -> None:
         with lock(bookmark.with_suffix(".lock")):
             current = json.loads(bookmark.read_text()) if bookmark.exists() else 0
             save(bookmark, max(last, current))
-
-
-def visible_history_text(text: str, *, multiline: bool = False) -> str:
-    """Expose control and bidi characters without losing ordinary whitespace or text."""
-    permitted = "\n\t" if multiline else ""
-    return "".join(
-        char.encode("unicode_escape").decode("ascii")
-        if char not in permitted and category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
-        else char
-        for char in text
-    )
-
-
-def history_fence(text: str, minimum: int) -> str:
-    longest = max((len(run[0]) for run in re.finditer(r"`+", text)), default=0)
-    return "`" * max(minimum, longest + 1)
-
-
-def markdown_history_entry(cursor: int, message: InboxMessage, rows: JournalRows) -> str:
-    """Keep message bodies and untrusted labels inert inside one transcript entry."""
-    author = message["author"]
-    fields = [
-        ("Message ID", message["id"]),
-        ("Recorded", message.get("created_at") or "unknown"),
-        ("Author", author.get("name") or author["kind"]),
-    ]
-    reply = message.get("reply_to")
-    if isinstance(reply, str) and reply in rows:
-        fields.append(("Reply to", reply))
-    lines = [f"## Message {cursor}", ""]
-    for label, value in fields:
-        text = visible_history_text(value)
-        delimiter = history_fence(text, 1)
-        lines.append(f"- {label}: {delimiter} {text} {delimiter}")
-
-    body = visible_history_text((message.get("body") or "").replace("\r\n", "\n"), multiline=True)
-    delimiter = history_fence(body, 3)
-    return "\n".join([*lines, "", delimiter, body.removesuffix("\n"), delimiter, ""])
 
 
 def compact_history_row(cursor: int, message: InboxMessage) -> str:
@@ -2396,7 +2358,7 @@ class ThreadOptions:
     ] = None
     json: Annotated[bool, Parameter(help="Print structured JSON (newline-delimited for history)")] = False
     compact: Annotated[bool, Parameter(help="Show one short line per history message")] = False
-    markdown: Annotated[bool, Parameter(help="Print a private Markdown transcript with full bodies")] = False
+    markdown: Annotated[bool, Parameter(help="Print a private, readable Markdown chat")] = False
     mark_read: Annotated[bool, Parameter(help="Save the last printed catch-up cursor")] = False
     all: Annotated[bool, Parameter(help="Include all project threads")] = False
     key: Annotated[str | None, Parameter(help="Stable retry key for one logical post")] = None
