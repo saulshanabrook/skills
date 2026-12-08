@@ -96,6 +96,13 @@ def journal_owner(message: team.InboxMessage, registered: Mapping[str, Owner]) -
     return owner if owner and registered.get(owner.session) == owner else None
 
 
+def handoff_result(action: str, detail: str | None, body: str) -> str | None:
+    """Read an acceptance summary or a delivery result from its required location."""
+    if action == "accept":
+        return detail
+    return None if detail else body.strip() or None
+
+
 def project_handoffs(
     messages: Iterable[team.InboxMessage],
     *,
@@ -115,15 +122,16 @@ def project_handoffs(
             continue
         handoff_id, action, detail = match.groups()
         source = message.get("id")
-        if action == "accept" and not detail and rejected_acceptances is not None and source:
+        result = handoff_result(action, detail, content)
+        if action == "accept" and result is None and rejected_acceptances is not None and source:
             rejected_acceptances.append((source, handoff_id, owner))
-        if owner is None:
+        if owner is None or result is None:
             continue
         evidence = (source,) if source else ()
         current = entries.get(handoff_id)
-        if action == "accept" and current is None and detail:
+        if action == "accept" and current is None:
             entries[handoff_id] = Handoff(
-                owner, detail, obligation_source=source, acceptance_source=source, source_ids=evidence
+                owner, result, obligation_source=source, acceptance_source=source, source_ids=evidence
             )
             continue
         if current is None or current.state == "delivered":
@@ -131,6 +139,6 @@ def project_handoffs(
         evidence = (*current.source_ids, *evidence)
         if current.owner != owner:
             continue
-        if action == "deliver" and not detail and content.strip():
+        if action == "deliver":
             entries[handoff_id] = replace(current, state="delivered", source_ids=evidence)
     return entries

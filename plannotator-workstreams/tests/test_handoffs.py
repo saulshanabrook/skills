@@ -1,6 +1,7 @@
 import unittest
 from uuid import uuid4
 
+from plannotator_workstreams import team
 from plannotator_workstreams.handoffs import Owner, project_handoffs
 
 
@@ -29,6 +30,23 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(project_handoffs(posts)["review"].state, "open")
         posts.append(self.message(self.codex, "Handoff: review deliver\nThe promised result"))
         self.assertEqual(project_handoffs(posts)["review"].state, "delivered")
+
+    def test_deliver_lint_matches_projection_after_blank_lines_and_headers(self):
+        accepted = self.message(self.codex, "Handoff: review accept Return the verdict") | {"id": "msg_accept"}
+        prefix = "To: agy\n\nImplements: msg_decision\nApplies: msg_accept\n\n"
+        for delivery, state in (
+            ("Handoff: review deliver\nVerdict ready.", "delivered"),
+            ("Handoff: review deliver Verdict ready.", "open"),
+            ("Handoff: review deliver\n  \n", "open"),
+        ):
+            with self.subTest(delivery=delivery):
+                message = self.message(self.codex, prefix + delivery) | {"id": "msg_deliver"}
+                self.assertEqual(project_handoffs([accepted, message])["review"].state, state)
+                diagnostics = team.post_lint(message["body"], host="codex")
+                if state == "delivered":
+                    self.assertEqual(diagnostics, [])
+                else:
+                    self.assertEqual(diagnostics, ["Put the result on the next line after Handoff deliver."])
 
     def test_retired_verbs_cannot_change_ownership_or_evidence(self):
         posts = [

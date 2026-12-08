@@ -934,6 +934,7 @@ def post_lint(
     from .handoffs import ACTIONS as HANDOFF_ACTIONS
     from .handoffs import MARKER as HANDOFF_MARKER
     from .handoffs import MARKER_START as HANDOFF_MARKER_START
+    from .handoffs import handoff_result
 
     if len(body) > POST_LINT_BODY_LIMIT:
         return []
@@ -1035,9 +1036,14 @@ def post_lint(
         if handoff:
             if index or candidate != line:
                 diagnostics.append("Put Handoff at the start of the body after any leading headers.")
-            _, action, detail = handoff.groups()
-            if action == "accept" and not detail:
-                diagnostics.append("Name the promised result on the Handoff accept line.")
+            else:
+                _, action, detail = handoff.groups()
+                if handoff_result(action, detail, details.partition("\n")[2]) is None:
+                    diagnostics.append(
+                        "Name the promised result on the Handoff accept line."
+                        if action == "accept"
+                        else "Put the result on the next line after Handoff deliver."
+                    )
         elif HANDOFF_MARKER_START.match(candidate):
             diagnostics.append(f"Use one of these Handoff verbs: {', '.join(HANDOFF_ACTIONS)}.")
         if header := RECORD_HEADER.fullmatch(line):

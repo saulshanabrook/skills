@@ -52,4 +52,4 @@ Companion metadata headers: `Aim: Statement` (revisions add `Supersedes:` and `R
 
 ## Accepted handoffs
 
-`Asks: <host> (<result>)` requests a reply via `--reply-to msg_<ask>` (non-root) or leading `Applies: msg_<ask>` (root asks). Accept consequential deliverables with leading `Handoff: <id> accept <result>` (unique ID per thread) and close with `Handoff: <id> deliver` plus result in the same post. Name external dependencies in `Asks:`.
+`Asks: <host> (<result>)` requests a reply via `--reply-to msg_<ask>` (non-root) or leading `Applies: msg_<ask>` (root asks). Accept consequential deliverables with leading `Handoff: <id> accept <result>` (unique ID per thread) and close with `Handoff: <id> deliver` on its own line followed by the result in the same post. Name external dependencies in `Asks:`.
