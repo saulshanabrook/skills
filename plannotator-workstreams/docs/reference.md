@@ -196,10 +196,11 @@ Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` â
   - `workstream-thread post THREAD --host HOST --key LOGICAL_KEY` reads from stdin or `--body-file message.md`, supports `--reply-to MSG_ID` and `--quiet`, and warns about known link mismatches. It rejects syntax errors (pass `--force` when the exact body is intentional; see `workstream-thread post --help`).
 - **Post a blind piece:** `workstream-thread piece THREAD --host HOST --topic MSG_ID/Tn --round DRIVER_MSG_ID --frozen RETURN_FILE --body-file SUMMARY_FILE` posts the summary and freezes the raw return. It also accepts a complete summary on stdin. See [the blind round workflow](../src/plannotator_workstreams/references/intake.md#one-time-boxed-round).
 - **Read-only history:** `workstream-thread history THREAD --project "$PROJECT"` supports `--compact`, `--json`, `--after "$LAST_ID"`, `--limit N` (oldest `N`), and `--tail N` (newest `N`).
+- **Private transcript:** `workstream-thread history THREAD --markdown > transcript.md` saves full message bodies as literal Markdown source. Author names and bodies can contain private text or paths. Use an explicit thread and the usual history bounds. The transcript uses the latest complete edit in first-append order, with in-thread reply IDs where available.
 - **Usage and audit:**
   - `workstream-thread usage THREAD --project DIR` prints scoped token and child counts; add `--child CHILD_ID` (Codex/`agy` UUID or Claude agent ID) to inspect one child.
   - `workstream-thread audit THREAD --project DIR` generates the repeatable closing dossier and routing-compliance check. Both accept `--topic`, `--after`, `--until`, and `--journal` (for archived runs). Matching sibling question journals verify the count awaiting the person at the same append cutoff.
-- **Export review evidence:** `workstream-thread export THREAD` outputs a portable Markdown packet (or `--json`). Supports `--journal saved-messages.jsonl`, `--topic REF`, `--after MSG_ID`, and `--until MSG_ID`, containing source IDs, typed lifecycle facts, and verified question state when available.
+- **Export review evidence:** `workstream-thread export THREAD` outputs a portable Markdown packet (or `--json`). Supports `--journal saved-messages.jsonl`, `--topic REF`, `--after MSG_ID`, and `--until MSG_ID`, containing source IDs, typed lifecycle facts, and verified question state when available. For private full bodies, use `history THREAD --markdown`.
 
 ---
 

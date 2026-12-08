@@ -187,6 +187,8 @@ flowchart TD
 
 ## Documentation
 
+For a private Markdown transcript, run `workstream-thread history THREAD --markdown > transcript.md`. Use `workstream-thread export THREAD` for a shareable redacted packet.
+
 | Need | Read |
 | --- | --- |
 | **CLI flags, compact status, stall supervision, quota cache & manual recovery** | [User & CLI Reference](docs/reference.md) (`workstream --help`, `workstream-thread --help`) |

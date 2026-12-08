@@ -14,6 +14,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+from markdown_it import MarkdownIt
+
 from plannotator_workstreams import team
 from plannotator_workstreams.handoffs import Owner, registrations
 from plannotator_workstreams.question_archive import archived_questions
@@ -1299,6 +1301,86 @@ class SharedThreadTest(unittest.TestCase):
         self.assertNotIn("\u001b", row)
         self.assertNotIn("private", row)
         self.assertIn("private second line", full)
+
+    def test_markdown_history_preserves_order_bounds_and_inert_full_bodies(self):
+        author = {
+            "kind": "agent",
+            "name": "A `` [link](https://example.test)\n## impostor",
+            "session": self.ids["codex"],
+        }
+        self.post("msg_before", body="before-body")
+        self.post("msg_old", body="old-body", author=author)
+        self.post("msg_foreign", thread="msg_foreign", body="foreign-body")
+        self.post("msg_last", body="last-body", author=author, reply_to="msg_foreign")
+        body = (
+            "# Fake heading\n![picture](/tmp/private.png)\n<!-- comment -->\n"
+            "````md\n:::question\nA question\n:::\n````\n"
+            "\x1b[31mred\ttext\r\n" + "long " * 1600 + "end"
+        )
+        self.post(
+            "msg_old",
+            body=body,
+            author=author,
+            reply_to="msg_before",
+            created_at="2026-12-01T12:00:00Z",
+        )
+        with self.journal.open("a") as stream:
+            stream.write('{"kind":"message","seq":7,"record":{"body":"partial')
+        with patch.object(team, "journal_for", return_value=self.journal) as journal:
+            output = self.cli("history", "--markdown", "--after", "msg_before", "--tail", "2")
+            journal.assert_called_once()
+            limited = self.cli("history", "--markdown", "--after", "2", "--limit", "1")
+            empty = self.cli("history", "--markdown", "--after", "msg_last")
+
+        self.assertTrue(output.startswith("# Private Inbox message transcript"))
+        self.assertIn("workstream-thread export", output)
+        self.assertIn("2026-12-01T12:00:00Z", output)
+        self.assertEqual(output.count("https://example.test"), 2)
+        self.assertIn(r"\n## impostor", output)
+        self.assertIn("- Reply to: ` msg_before `", output)
+        for excluded in (
+            "before-body",
+            "old-body",
+            "msg_foreign",
+            "foreign-body",
+            self.ids["codex"],
+            '"partial',
+            "\x1b",
+        ):
+            self.assertNotIn(excluded, output)
+        parsed = MarkdownIt().parse(output)
+        headings = [
+            token.content for index, token in enumerate(parsed) if index and parsed[index - 1].type == "heading_open"
+        ]
+        self.assertEqual(headings, ["Private Inbox message transcript", "Message 3", "Message 5"])
+        self.assertEqual(
+            [token.content for token in parsed if token.type == "fence"],
+            [body.replace("\x1b", r"\x1b").replace("\r\n", "\n") + "\n", "last-body\n"],
+        )
+        self.assertNotIn("last-body", limited)
+        self.assertIn("msg_old", limited)
+        self.assertIn("No messages match this selection.", empty)
+
+    def test_markdown_history_rejects_incompatible_modes_before_read(self):
+        for args in (
+            [],
+            ["bad-thread"],
+            [self.thread, "--json"],
+            [self.thread, "--compact"],
+            [self.thread, "--all"],
+            ["--all"],
+        ):
+            with (
+                self.subTest(args=args),
+                patch.object(sys, "argv", ["team", "history", "--markdown", *args]),
+                patch.object(team, "journal_for") as journal,
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit) as error,
+            ):
+                team.main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("--markdown", stderr.getvalue())
+            journal.assert_not_called()
 
     def test_scoped_flags_reject_inapplicable_actions(self):
         for action, flags in (

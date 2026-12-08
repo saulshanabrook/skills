@@ -29,6 +29,7 @@ from itertools import chain
 from pathlib import Path
 from textwrap import indent
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, NotRequired, TextIO, TypedDict, cast
+from unicodedata import category
 from uuid import UUID
 
 from cyclopts import App, Parameter
@@ -429,6 +430,13 @@ def history_command(args: argparse.Namespace) -> None:
             raise ValueError("Unknown --after message ID in the requested history")
     count = 0
     last = after
+    if args.markdown:
+        print(
+            "# Private Inbox message transcript\n\n"
+            "Selected message bodies and author names may contain secrets, private text, or local paths. "
+            "Use `workstream-thread export` for a shareable redacted packet.\n\n"
+            f"Thread: `{args.thread}`\n"
+        )
     matching: Iterable[tuple[int, InboxMessage]] = ((seq, m) for seq, m in rows.values() if seq > after)
     if args.tail is not None:
         matching = deque(matching, maxlen=min(args.tail, len(rows)))
@@ -437,6 +445,8 @@ def history_command(args: argparse.Namespace) -> None:
             print(json.dumps({"cursor": seq, "message": m}, ensure_ascii=False))
         elif args.compact:
             print(compact_history_row(seq, m))
+        elif args.markdown:
+            print(markdown_history_entry(seq, m, rows))
         else:
             author = m["author"]
             name = author.get("name") or author.get("kind")
@@ -445,12 +455,52 @@ def history_command(args: argparse.Namespace) -> None:
         count += 1
         if args.limit and count >= args.limit:
             break
+    if args.markdown and not count:
+        print("No messages match this selection.")
     if args.mark_read and bookmark and count:
         sys.stdout.flush()
         bookmark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(bookmark.with_suffix(".lock")):
             current = json.loads(bookmark.read_text()) if bookmark.exists() else 0
             save(bookmark, max(last, current))
+
+
+def visible_history_text(text: str, *, multiline: bool = False) -> str:
+    """Expose control and bidi characters without losing ordinary whitespace or text."""
+    permitted = "\n\t" if multiline else ""
+    return "".join(
+        char.encode("unicode_escape").decode("ascii")
+        if char not in permitted and category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        else char
+        for char in text
+    )
+
+
+def history_fence(text: str, minimum: int) -> str:
+    longest = max((len(run[0]) for run in re.finditer(r"`+", text)), default=0)
+    return "`" * max(minimum, longest + 1)
+
+
+def markdown_history_entry(cursor: int, message: InboxMessage, rows: JournalRows) -> str:
+    """Keep message bodies and untrusted labels inert inside one transcript entry."""
+    author = message["author"]
+    fields = [
+        ("Message ID", message["id"]),
+        ("Recorded", message.get("created_at") or "unknown"),
+        ("Author", author.get("name") or author["kind"]),
+    ]
+    reply = message.get("reply_to")
+    if isinstance(reply, str) and reply in rows:
+        fields.append(("Reply to", reply))
+    lines = [f"## Message {cursor}", ""]
+    for label, value in fields:
+        text = visible_history_text(value)
+        delimiter = history_fence(text, 1)
+        lines.append(f"- {label}: {delimiter} {text} {delimiter}")
+
+    body = visible_history_text((message.get("body") or "").replace("\r\n", "\n"), multiline=True)
+    delimiter = history_fence(body, 3)
+    return "\n".join([*lines, "", delimiter, body.removesuffix("\n"), delimiter, ""])
 
 
 def compact_history_row(cursor: int, message: InboxMessage) -> str:
@@ -2346,6 +2396,7 @@ class ThreadOptions:
     ] = None
     json: Annotated[bool, Parameter(help="Print structured JSON (newline-delimited for history)")] = False
     compact: Annotated[bool, Parameter(help="Show one short line per history message")] = False
+    markdown: Annotated[bool, Parameter(help="Print a private Markdown transcript with full bodies")] = False
     mark_read: Annotated[bool, Parameter(help="Save the last printed catch-up cursor")] = False
     all: Annotated[bool, Parameter(help="Include all project threads")] = False
     key: Annotated[str | None, Parameter(help="Stable retry key for one logical post")] = None
@@ -2405,10 +2456,15 @@ def command_app() -> App:
         ),
         ("lint", "[THREAD]", "body_file project", "Check a draft, optionally against a local thread."),
         ("threads", "[THREAD]", "project json", "List project threads as newline-delimited JSON."),
-        ("history", "[THREAD]", f"{HISTORY_FLAGS} compact tail", "Print thread or project history."),
+        ("history", "[THREAD]", f"{HISTORY_FLAGS} compact markdown tail", "Print thread or project history."),
         ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
         ("audit", "THREAD", JOURNAL_FLAGS, "Audit participation and workstream evidence."),
-        ("export", "THREAD", JOURNAL_FLAGS, "Export a review packet from the Inbox journal."),
+        (
+            "export",
+            "THREAD",
+            JOURNAL_FLAGS,
+            "Export a redacted review packet. For a private full-body transcript, use history THREAD --markdown.",
+        ),
         (
             "catch-up",
             "[THREAD]",
@@ -2496,6 +2552,11 @@ def main() -> None:
         return
     if a.action != "piece" and a.project is None:
         a.project = Path.cwd()
+    if a.markdown:
+        if not a.thread or not THREAD_ID.fullmatch(a.thread):
+            usage_error("--markdown requires an explicit Inbox thread ID")
+        if a.json or a.compact or a.all:
+            usage_error("--markdown cannot be combined with --json, --compact, or --all")
     if a.compact and a.json:
         usage_error("--compact applies only to history without --json")
     if a.action in ("usage", "audit"):

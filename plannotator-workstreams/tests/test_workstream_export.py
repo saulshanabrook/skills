@@ -158,6 +158,17 @@ def successful_output(action, *args):
     return run.stdout
 
 
+def test_private_transcript_discloses_only_selected_bodies_and_names(archive):
+    _, _, project = archive
+    transcript = successful_output("history", "--project", project, "--markdown", "--limit", "2")
+    for suffix in ("_ROOT", "_TEXT", "_AUTHOR"):
+        assert PRIVATE + suffix in transcript
+    for suffix in ("_TITLE", "_SUBJECT", "_ATTACHMENT", "_SECRET", "_PROMPT", "_CHOICE_VALUE", "_FOREIGN", "_AFTER"):
+        assert PRIVATE + suffix not in transcript
+    assert SESSION not in transcript
+    assert PRIVATE not in successful_output("export", "--project", project)
+
+
 def test_export_latest_metadata_markdown_and_json_match_without_private_content(archive, tmp_path):
     journal, _, project = archive
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
