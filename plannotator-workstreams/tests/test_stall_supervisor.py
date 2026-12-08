@@ -503,7 +503,9 @@ def replace_fixture_posts(window, journal, members, messages):
         team.save(member / "cursor.json", cursor)
 
 
-@pytest.mark.parametrize("blocker", ("question", "holds_up", "negative_stop", "unanswered_steering"))
+@pytest.mark.parametrize(
+    "blocker", ("question", "holds_up", "negative_stop", "none", "optional", "unanswered_steering")
+)
 def test_display_blockers_do_not_hide_native_supervisor_eligibility(running, blocker):
     worker, _, member, journal, window, clock, send, _ = running
     source = SOURCE
@@ -516,6 +518,8 @@ def test_display_blockers_do_not_hide_native_supervisor_eligibility(running, blo
             card["holds_up"] = "Presentation copy"
         elif blocker == "negative_stop":
             card["stopped"] = "no. Holds up: the next fix list."
+        elif blocker in {"none", "optional"}:
+            card.update(stopped=blocker, holds_up="Presentation copy")
         change = {"body": "Which option?", "questions": [card]}
     post = event("msg_blocker", "2026-11-30T12:07:00Z", **change)
     replace_fixture_posts(window, journal, (member,), [*window["messages"], post])

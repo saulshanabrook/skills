@@ -666,7 +666,7 @@ def workstream_activity(
                 and (waiting or card["state"] in ("sent", "answered_in_reply"))
                 and isinstance(reason := card.get("stopped"), str)
                 and reason.strip()
-                and not re.match(r"no(?:[.!?:;,]|\s*$)", reason.lstrip(), re.IGNORECASE)
+                and not re.match(r"(?:no|none|optional)(?:[.!?:;,]|\s*$)", reason.lstrip(), re.IGNORECASE)
             ):
                 stopped = index
                 if waiting:
