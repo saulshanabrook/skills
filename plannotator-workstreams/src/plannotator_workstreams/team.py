@@ -433,8 +433,7 @@ def history_command(args: argparse.Namespace) -> None:
     if args.markdown:
         from .chat_markdown import ChatMarkdown
 
-        limit = max(1, args.limit) if args.limit else None
-        messages = (message for _, message in islice(matching, limit))
+        messages = (message for _, message in islice(matching, args.limit))
         for section in ChatMarkdown().render(rows[args.thread][1], messages):
             print(section)
         return
