@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "plannotator-workstreams"
-version = "2.0.2"
+version = "2.0.3"
 description = "Launch and coordinate local Plannotator Inbox workstreams"
 requires-python = "==3.15.*"
 dependencies = [
