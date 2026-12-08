@@ -38,7 +38,7 @@ See [workspace commands](README.md#how-to-guides) and [pause handoff](src/planno
 
 Agree on disjoint write sets before parallel edits.
 - **In-domain / cross-domain:** Owner acts in domain. Reversible cross-domain policy uses line-1 `To: <owner>`, reverting on reasoned objection; irreversible changes need explicit owner approval (unreachable → person). Transfer new cross-domain assignments by explicit acceptance or agreed handoff.
-- **Shared policy:** Require **explicit consent from each active, non-paused host** on the proposal. Silence, offline watchers and reviews never count. Only host/person authorizes its pause.
+- **Shared policy:** Require **each active, non-paused host’s explicit consent** to proposals and exact final shared person cards. Silence, offline watchers and reviews never count. Only host/person authorizes its pause.
 - **Person's decision:** Verify consent in the native person reply, never an agent post.
 - **Person feedback:** Relay reusable feedback verbatim to affected authorized peers within blind fences, linking native replies. Record once in owning skill (`workstream feedback`), repo docs, Inbox topic, or host-local notes; report destination/owner to the person.
 
@@ -62,7 +62,7 @@ Route clear bugs, prescribed edits, and factual questions to their owner. Acknow
 
 ### Lean `FIX` path (skip extra guides unless triggered)
 
-1. **Before editing:** Check `git blame` and linked PR review. One recommendable in-domain user choice → draft `:::question` `To: agy`, stay `FIX`, await native answer.
+1. **Before editing:** Check `git blame` and linked PR review. One recommendable in-domain user choice → draft `:::question` `To: agy`, stay `FIX`, await that step’s native answer.
 2. **Build & Codex-first review:** Branch (worktree only for parallel writers), run checks, commission one fresh Codex reviewer on the pin. Post canonical `Delegation:` once native ID is known ([delegation.md](src/plannotator_workstreams/references/delegation.md#dispatch-and-return)); pass explicit `model` and `effort` on Claude `Agent` calls. Add another family only for scope expansion, public-default/policy changes, or Frontier/redesign risk.
 3. **Close local `FIX`:** Leading `Implements: msg_<capture>/Tn`, `Ref:`, `Reach: local`, `Shipped:` (`same-family review` if Codex-only), `Review: code — msg_…`, `Review skipped: process — FIX delivered as a local, unpushed commit`, `workstream feedback` (or `Relay skipped: <reason>`). Facilitator closes with standalone `all finished`.
 
@@ -74,4 +74,4 @@ Catch up on wake/before posting; leave FYIs quiet. Wake peers via line-1 `To: <h
 - `EXPLORE`, blind pieces, or `Aim:` → [intake.md](src/plannotator_workstreams/references/intake.md#idea-intake)
 - Child settings, escalation, disagreement, or orchestration → [delegation.md](src/plannotator_workstreams/references/delegation.md), [model-routing.md](src/plannotator_workstreams/references/model-routing.md#candidate-review-routing)
 - Replacement/multi-host review, pauses, closeout, `workstream feedback` → [review.md](src/plannotator_workstreams/references/review.md#candidate-review)
-- Person feedback, decision records, active markers, `Handoff:`, MCP pitfalls → [thread.md](src/plannotator_workstreams/references/thread.md#high-signal-thread-hygiene)
+- Person cards/feedback, decision records, active markers, `Handoff:`, MCP pitfalls → [thread.md](src/plannotator_workstreams/references/thread.md#person-cards)

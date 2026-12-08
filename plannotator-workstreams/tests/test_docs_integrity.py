@@ -81,6 +81,25 @@ def test_all_relative_markdown_links_and_anchors_resolve() -> None:
     assert not errors, "\n".join(errors)
 
 
+def test_shared_person_card_protocol_is_reachable_from_both_routes() -> None:
+    skill = _strip_fences((SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8"))
+    intake = _strip_fences((REFERENCES_DIR / "intake.md").read_text(encoding="utf-8"))
+    thread = _strip_fences((REFERENCES_DIR / "thread.md").read_text(encoding="utf-8"))
+
+    assert any(
+        line.startswith("- Person cards") and target == "src/plannotator_workstreams/references/thread.md#person-cards"
+        for line in skill.splitlines()
+        for target in LINK_RE.findall(line)
+    )
+    assert any(
+        line.startswith("5. ") and "thread.md#person-cards" in LINK_RE.findall(line) for line in intake.splitlines()
+    )
+    _, heading, person_cards = thread.partition("## Person cards\n")
+    assert heading
+    protocol = person_cards.split("\n## ", 1)[0]
+    assert "`Holds up: <slice>`" in protocol and "`Stopped: <why>`" in protocol
+
+
 def test_public_docs_contain_no_local_maintainer_paths() -> None:
     hits: list[str] = []
     for doc in _doc_files():

@@ -1,6 +1,6 @@
 # Thread Hygiene, Decision Records, and Handoffs
 
-*Read when recording `decision:`/`Supersedes:`/`Handoff:`, checking active markers, settling prose answers, or handling MCP/isolated-run quirks.*
+*Read when preparing person cards, recording `decision:`/`Supersedes:`/`Handoff:`, checking active markers, settling prose answers, or handling MCP/isolated-run quirks.*
 
 ## High-signal thread hygiene
 
@@ -8,6 +8,13 @@
 - **Framing & retries.** Quote forwarded text so metadata stays inert. Inbox sets native sender names/icons (older posts keep original names). `workstream-thread post` rejects syntax errors unless `--force` is used for intentional exact text. It warns if a delivery or card link conflicts with known thread records. If a post-upgrade retry returns `idempotency_key_reused`, reuse the original receipt; use a new key only for a separate message.
 - **Steering & questions.** Restate private-pane scope changes in Inbox. When reusable feedback arrives outside Inbox without a native reply ID, relay the person's exact words within authorized audience and blind fences, recording pane/source context in the owning thread (record per [authority](../../../SKILL.md#authority); hand repo rules to the owner when writing requires authority). Consolidate questions via `agy` (`To: agy`; direct only if unavailable) after checking code/docs, while continuing unblocked work. For non-obvious API/design trade-offs, show a concrete caller story, side-by-side comparison (minimal code, wire, or before/after), and user/maintainer impact before choices.
 - **Clearance, shared tools & group `/goal`.** Act on gated steps only after posted clearance. Send `To: all` before mutating shared PATH binaries during concurrent work. For group `/goal`, active hosts consent on done condition, human-blocker exit, limits, and `Goal: <done>/<next>`, then send one `Topic:`-linked `:::action`.
+
+## Person cards
+
+- **Shared questions and walkthroughs.** When presenting a multi-host conclusion or trade-off to the person, propose the questions and alternatives to the active hosts first. Use a full [proposal-forming round](intake.md#one-time-boxed-round) for consequential or unsettled choices. Integrate feedback before circulating the exact outgoing content in an inert four-backtick fence. List attachments in send order, pin file-backed attachments by SHA-256, and send from the reviewed bytes.
+- **Consent to this revision.** Every active, non-paused host explicitly and unconditionally consents to sending the exact draft, citing its message ID. Conditional, outline, and earlier-draft consents do not count. Any change to visible text, choices or their order, units, attachment bytes, or `Stopped:` status requires a new preview and consent. Run `catch-up` just before sending one consolidated card verbatim.
+- **Single-host and owner-domain exceptions.** Single-host cards and single-domain Lean `FIX` cards that agy sends verbatim from the owner's draft use the lighter path. The owner confirms any agy edit. In multi-host streams, cross-domain choices or attachments use the shared-card rule.
+- **Optional questions.** Continue independent authorized work and state the default in use where already authorized. Keep the step that needs the person's decision pending. Use `Holds up: <slice>` to name dependent work and reserve `Stopped: <why>` for when all remaining work waits.
 
 ## Private artifacts
 
