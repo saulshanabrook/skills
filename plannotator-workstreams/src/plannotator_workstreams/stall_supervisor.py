@@ -9,7 +9,7 @@ import sys
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 from traceback import extract_tb
 from typing import Any
 from uuid import uuid4
@@ -17,7 +17,7 @@ from uuid import uuid4
 from . import team
 from .handoffs import Handoff, Owner, project_handoffs, registrations
 from .native_idle import stamp
-from .workstream_health import age, stall_evidence, topic_refs
+from .workstream_health import STATUS_NATIVE_SECONDS, age, native_observations, stall_evidence, topic_refs
 from .workstream_quota import refresh_quota
 
 SAMPLE_INTERVAL = 30
@@ -239,8 +239,16 @@ class Supervisor:
         if coverage is None:
             return None, True, "Stall supervision could not obtain a fresh sample."
         observation, sampled_at = coverage
-        unknown = observation["state"] == "active" and observation.get("idle") == "unknown"
-        reason = "Stall supervision cannot verify native idle coverage." if unknown else None
+        # Verified work rules out a wake without disabling the no-progress advisory.
+        hosts = observation.get("hosts")
+        covered = (
+            observation.get("roster_known")
+            and hosts
+            and not observation.get("blockers")
+            and all(row["state"] in {"idle", "working"} for row in hosts)
+        )
+        degraded = observation["state"] == "active" and observation.get("idle") == "unknown" and not covered
+        reason = "Stall supervision cannot verify native idle coverage." if degraded else None
         self.advise(thread, journal, observation, epoch, sampled_at)
         sample = self.sample(thread, journal, epoch, observation, sampled_at)
         if sample is None:
@@ -510,6 +518,31 @@ class Supervisor:
                 )
                 or team.watcher_status(self.roster / owner.host / owner.session) != "running"
             ):
+                return
+            # Narrow the window between sampling native state and appending the wake.
+            observed, _ = coverage
+            (owner_row,) = (
+                row for row in observed["hosts"] if row["host"] == owner.host and row["sessions"] == [owner.session]
+            )
+            try:
+                registration = json.loads((self.roster / owner.host / owner.session / "registration.json").read_text())
+                log = Path(registration["log"]).expanduser()
+                if not log.is_absolute():
+                    return
+                boundary = native_observations(
+                    log,
+                    owner.host,
+                    owner.session,
+                    datetime.now(UTC),
+                    deadline=monotonic() + STATUS_NATIVE_SECONDS,
+                    root_only=True,
+                ).get("idle_completion")
+            except OSError, ValueError, KeyError, TypeError:
+                return
+            if not boundary or any(boundary[key] != owner_row["completion"][key] for key in ("kind", "at")):
+                return
+            now = datetime.now(UTC)
+            if not timedelta(0) <= now - fresh.observed_at <= MAX_SAMPLE_AGE:
                 return
             # Pin the recipient and stable transport key before a crash or uncertain reply can occur.
             state["last_attempt"] = now.isoformat()

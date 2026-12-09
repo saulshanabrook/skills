@@ -131,8 +131,10 @@ def agy_idle(
     *,
     deadline: float | None = None,
     observe_working: bool = False,
+    latest_input: datetime | None = None,
+    root_only: bool = False,
 ) -> dict[str, str] | None:
-    if not agy_transcript(log, session) or latest is None:
+    if not agy_transcript(log, session) or latest is None or latest > now:
         return None
     with native_database(log.parents[4] / "conversation_summaries.db", deadline=deadline) as db:
 
@@ -148,7 +150,8 @@ def agy_idle(
             )
 
         progress = latest
-        for sid, parent in session_tree(session, children, deadline=deadline):
+        tree = ((session, None),) if root_only else session_tree(session, children, deadline=deadline)
+        for sid, parent in tree:
             rows = db.execute(
                 """
                 SELECT status, not_fully_idle, killed, last_modified_time, last_user_input_time,
@@ -170,10 +173,16 @@ def agy_idle(
             ):
                 return None
             if sid == session:
+                if (
+                    observe_working
+                    and row[0] in ("CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_IDLE")
+                    and row[1:3] == (1, 0)
+                    and (latest_input is None or latest_input <= modified)
+                ):
+                    # The active root can precede planner/tool records from the same turn.
+                    return {"kind": "working", "at": modified.isoformat()}
                 if modified < latest:
                     return None
-                if observe_working and row[:3] == ("CASCADE_RUN_STATUS_RUNNING", 1, 0):
-                    return {"kind": row[0], "at": modified.isoformat()}
                 root_modified = modified
                 root_end = {"kind": "CASCADE_RUN_STATUS_IDLE", "at": modified.isoformat()}
             if row[:3] != ("CASCADE_RUN_STATUS_IDLE", 0, 0):
@@ -359,6 +368,7 @@ def codex_idle(
     limit: int,
     *,
     deadline: float | None = None,
+    root_only: bool = False,
 ) -> dict[str, str] | None:
     home = session_root("codex", session, log)
     unverified_children = root_end.late_children.copy()
@@ -379,7 +389,8 @@ def codex_idle(
         if state.execute("SELECT 1 FROM thread_spawn_edges WHERE child_thread_id=? LIMIT 1", (session,)).fetchone():
             return None
         logs = {}
-        for sid, parent in session_tree(session, children, deadline=deadline):
+        tree = ((session, None),) if root_only else session_tree(session, children, deadline=deadline)
+        for sid, parent in tree:
             row = state.execute("SELECT rollout_path FROM threads WHERE id=?", (sid,)).fetchone()
             if not row or not isinstance(row[0], str):
                 return None
@@ -397,7 +408,9 @@ def codex_idle(
                 progress = max(progress, child.terminal.at)
                 if parent == session:
                     progress = max(progress, unverified_children.pop(sid, progress))
-        if unverified_children or any(file_version(path) != initial for path, initial in logs.items()):
+        if not root_only and (
+            unverified_children or any(file_version(path) != initial for path, initial in logs.items())
+        ):
             return None
     evidence = {"kind": root_end.kind, "at": root_end.at.isoformat()}
     if progress > root_end.at:

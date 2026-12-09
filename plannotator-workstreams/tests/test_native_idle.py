@@ -119,6 +119,36 @@ class NativeIdleTests(unittest.TestCase):
         )
         self.assertIsNone(native_observations(self.log, "agy", "root", NOW)["idle_completion"])
 
+    def test_agy_root_activity_can_lag_same_turn_records_but_not_new_input(self):
+        db = self.agy_tree()
+        db.executemany(
+            "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 0, 0, ?, ?, 'root')",
+            [(f"child-{index}", LATER, AT) for index in range(82)],
+        )
+        for status in ("CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_IDLE"):
+            with self.subTest(status=status):
+                db.execute(
+                    "UPDATE conversation_summaries SET status=?, not_fully_idle=1 WHERE conversation_id='root'",
+                    (status,),
+                )
+                rows = [
+                    {"type": "USER_INPUT", "created_at": AT},
+                    {"type": "PLANNER_RESPONSE", "created_at": "2026-11-30T12:01:00Z"},
+                    {"type": "GENERIC", "status": "DONE", "created_at": LATER},
+                ]
+                self.log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                for options in ({}, {"deadline": monotonic() + 1}):
+                    observed = native_observations(self.log, "agy", "root", NOW, **options)
+                    self.assertTrue(observed["working"])
+                    self.assertIsNone(observed["idle_completion"])
+                    self.assertEqual(observed["progress_at"], LATER)
+                rows.append({"type": "USER_INPUT", "created_at": LATER})
+                self.log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                observed = native_observations(self.log, "agy", "root", NOW)
+                self.assertFalse(observed.get("working"))
+                self.assertIsNone(observed["idle_completion"])
+                self.assertEqual(observed["progress_at"], LATER)
+
     def rollout(self, sid, parent=None, *, event="task_complete", when=AT, **payload):
         path = self.home / "sessions/2026/11/30" / f"rollout-test-{sid}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -804,6 +804,7 @@ def implementation(running, monkeypatch, request):
         return native(path, native_host, session, now, **options)
 
     monkeypatch.setattr(workstream_health, "native_observations", observation)
+    monkeypatch.setattr(stalls, "native_observations", observation)
     monkeypatch.setattr(
         workstream_health, "is_session_live", lambda reg: reg["session"] == owner.session or presence(reg)
     )
@@ -1282,6 +1283,106 @@ def test_recent_agy_native_progress_defers_advisory(running):
     assert observation["hosts"][0]["progress_at"] == recent.isoformat()
     worker.tick(None)
     send.assert_not_called()
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_final_codex_root_read_rejects_new_queued_work(running):
+    worker, root, _, _, window, clock, send, _ = running
+    sample, _ = worker.tick(None)
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    read = team.read_window_decisions
+
+    def final_window(*args, **kwargs):
+        if read.call_count == 2:
+            with closing(sqlite3.connect(root / "queue_1.sqlite")) as queue, queue:
+                queue.execute("INSERT INTO queued_items VALUES (?)", (SID,))
+        return window
+
+    read.side_effect = final_window
+    worker.tick(sample)
+    send.assert_not_called()
+    assert stalls.lease_state(worker.path, worker.project)["last_attempt"] is None
+
+
+@pytest.mark.parametrize("change", ["working", "expired", "unreadable", "none"])
+def test_final_owner_read_checks_progress_without_spending_cooldown(running, monkeypatch, change):
+    worker, root, _, _, window, clock, send, _ = running
+    sample, _ = worker.tick(None)
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    before = clock.now()
+    original_read = team.read_window_decisions
+
+    def final_window(*args, **kwargs):
+        if original_read.call_count == 2:
+            if change == "working":
+                with closing(sqlite3.connect(root / "conversation_summaries.db")) as db, db:
+                    db.execute("UPDATE conversation_summaries SET not_fully_idle=1")
+            if change == "unreadable":
+                (root / "conversation_summaries.db").rename(root / "native-away.db")
+        return window
+
+    original_read.side_effect = final_window
+    observe_native = stalls.native_observations
+
+    def observe_owner(*args, **kwargs):
+        result = observe_native(*args, **kwargs)
+        if change == "expired":
+            clock.now.return_value = before + stalls.MAX_SAMPLE_AGE + timedelta(seconds=1)
+        return result
+
+    monkeypatch.setattr(stalls, "native_observations", observe_owner)
+    worker.tick(sample)
+    state = stalls.lease_state(worker.path, worker.project)
+    if change == "none":
+        send.assert_called_once()
+    else:
+        send.assert_not_called()
+        assert state["last_attempt"] is None
+        assert state["attempts"] == {}
+
+
+def test_verified_working_coverage_clears_degradation_but_unchanged_work_ages(running):
+    worker, root, _, _, window, clock, send, _ = running
+    window["messages"][0]["body"] = "Investigating the candidate."
+    with closing(sqlite3.connect(root / "conversation_summaries.db")) as db, db:
+        db.execute("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1")
+    observation = workstream_health.stall_evidence(window, clock.now())
+    assert observation["idle"] != "all_idle"
+    assert observation["hosts"][0]["state"] == "working"
+    assert not observation["hosts"][0].get("reasons")
+    state = stalls.lease_state(worker.path, worker.project)
+    worker.record_degradation(state["epoch"], "test gap")
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    worker.record_degradation(state["epoch"], "test gap")
+    assert stalls.lease_state(worker.path, worker.project).get("degraded")
+    worker.tick(None)
+    assert not stalls.lease_state(worker.path, worker.project).get("degraded")
+    send.assert_not_called()
+
+    clock.now.return_value += stalls.ADVISORY_AFTER
+    worker.tick(None)
+    send.assert_called_once()
+    assert send.call_args.args[0]["body"].startswith("To: person\n")
+
+
+@pytest.mark.parametrize("implementation", ["claude"], indirect=True)
+def test_working_peer_preserves_advisory_for_another_owner(implementation):
+    worker, root, _, window, clock, send, _, owner, record_work = implementation
+    obligation = event(
+        "msg_obligation",
+        "2026-11-30T12:07:00Z",
+        body="Implements: msg_revision\nHandoff: review accept Verify the candidate",
+        author={"kind": "agent", "host": owner.host, "session": owner.session},
+    )
+    record_work(obligation)
+    with closing(sqlite3.connect(root / "conversation_summaries.db")) as db, db:
+        db.execute("UPDATE conversation_summaries SET not_fully_idle=1")
+    clock.now.return_value += stalls.ADVISORY_AFTER
+    coverage = workstream_health.stall_evidence(window, clock.now())
+    assert {row["host"]: row["state"] for row in coverage["hosts"]} == {"agy": "working", "claude": "idle"}
+    assert worker.check(None, stalls.lease_state(worker.path, worker.project)["epoch"])[2] is None
+    send.assert_called_once()
+    assert "Open handoff review · claude · idle" in send.call_args.args[0]["body"]
 
 
 def test_full_health_reports_an_agy_owner_with_verified_idle_evidence(running):

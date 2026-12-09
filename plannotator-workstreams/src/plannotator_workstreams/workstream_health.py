@@ -149,27 +149,11 @@ def native_observations(
     *,
     deadline: float | None = None,
     confirm_idle: bool = True,
+    root_only: bool = False,
 ) -> dict[str, Any]:
     now = now or datetime.now(UTC)
-    if deadline is not None and host == "agy":
-        try:
-            boundary = agy_idle(
-                path, session, datetime.min.replace(tzinfo=UTC), now, deadline=deadline, observe_working=True
-            )
-            if boundary and monotonic() < deadline:
-                if boundary["kind"] == "CASCADE_RUN_STATUS_RUNNING":
-                    return {"working": True, "progress_at": boundary["at"]}
-                return {
-                    "idle_completion": boundary,
-                    "completion": boundary,
-                    "progress_at": boundary.get("progress_at", boundary["at"]),
-                }
-        except OSError, ValueError, sqlite3.Error:
-            pass
-        return {}
-
     read_limit = STATUS_LOG_BYTES if deadline is not None else NATIVE_LOG_BYTES
-    latest = activity = completion = progress = None
+    latest = activity = completion = progress = latest_input = None
     last_work = None
     active_turn = None
     usage = {}
@@ -259,6 +243,8 @@ def native_observations(
                 readable_tail = False
             if kind in ("PLANNER_RESPONSE", "USER_INPUT", "GENERIC", "ERROR_MESSAGE"):
                 activity = f"{kind} {row.get('status') or ''}".strip()
+            if kind == "USER_INPUT" and when is not None:
+                latest_input = max(latest_input, when) if latest_input else when
             if kind == "PLANNER_RESPONSE" and type(row.get("step_index")) is int:
                 usage[row["step_index"]] = row
 
@@ -267,7 +253,8 @@ def native_observations(
             and when <= now
             and (
                 (host == "claude" and (working or end_kind))
-                or (agy_root and kind in ("PLANNER_RESPONSE", "USER_INPUT"))
+                or agy_root
+                and (kind in ("PLANNER_RESPONSE", "USER_INPUT") or kind == "GENERIC" and row.get("status") == "DONE")
             )
         ):
             progress = max(progress, when) if progress else when
@@ -308,11 +295,26 @@ def native_observations(
                     elif confirm_idle and (root_end := root.terminal):
                         if root_end.kind == "task_complete" and not root_end.late_children:
                             completion = {"kind": root_end.kind, "at": root_end.at.isoformat()}
-                        idle = codex_idle(path, session, root_end, now, read_limit, deadline=deadline)
+                        idle = codex_idle(
+                            path, session, root_end, now, read_limit, deadline=deadline, root_only=root_only
+                        )
             elif host == "agy":
-                observed = agy_idle(path, session, latest, now, observe_working=True)
-                if observed and observed["kind"] == "CASCADE_RUN_STATUS_RUNNING":
-                    progress = stamp(observed["at"])
+                # A truncated tail with no user input cannot bound a lagging summary to this turn.
+                if latest_input is None and tail_only:
+                    latest_input = latest
+                observed = agy_idle(
+                    path,
+                    session,
+                    latest,
+                    now,
+                    deadline=deadline,
+                    observe_working=True,
+                    latest_input=latest_input,
+                    root_only=root_only,
+                )
+                if observed and observed["kind"] == "working":
+                    if observed_at := stamp(observed["at"]):
+                        progress = max(progress, observed_at) if progress else observed_at
                     confirmed_working = True
                 else:
                     idle = observed
@@ -961,7 +963,7 @@ def idle_coverage(
                 reasons.append("delivery pending or unknown")
             if row.get("pending_children") != []:
                 reasons.append("delegated child pending or unknown")
-            if not auth_failures:
+            if not auth_failures and row["session"] not in working_sessions:
                 completion = native.get("idle_completion")
                 end = stamp(completion.get("at")) if completion else None
                 began = stamp(source.get("created_at"))
@@ -974,7 +976,7 @@ def idle_coverage(
         if reasons:
             result["reasons"] = reasons
         else:
-            result["state"] = "idle"
+            result["state"] = "working" if working_sessions else "idle"
         hosts.append(result)
     known = known and members.keys() <= expected.keys()
     return {

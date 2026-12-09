@@ -991,6 +991,8 @@ class ActiveIdleTest(unittest.TestCase):
         sid = self.codex["session"]
         home = self.roster
         log = home / "brain" / sid / ".system_generated/logs/transcript.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps({"type": "USER_INPUT", "created_at": self.boundary["at"]}) + "\n")
         db_path = home / "conversation_summaries.db"
         with closing(sqlite3.connect(db_path)) as db, db:
             db.executescript(
@@ -1010,10 +1012,12 @@ class ActiveIdleTest(unittest.TestCase):
         def observe():
             return native_observations(log, "agy", sid, NOW, deadline=monotonic() + 1)
 
-        self.assertEqual(observe(), {"working": True, "progress_at": "2026-11-30T12:15:00+00:00"})
+        self.assertTrue(observe()["working"])
+        self.assertEqual(observe()["progress_at"], "2026-11-30T12:15:00+00:00")
         with closing(sqlite3.connect(db_path)) as db, db:
             db.execute("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE'")
-        self.assertEqual(observe(), {})
+        self.assertTrue(observe()["working"])
+        self.assertIsNone(observe()["idle_completion"])
         with closing(sqlite3.connect(db_path)) as db, db:
             db.execute("UPDATE conversation_summaries SET not_fully_idle=0")
         self.assertEqual(observe()["idle_completion"]["kind"], "CASCADE_RUN_STATUS_IDLE")

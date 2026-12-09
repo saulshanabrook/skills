@@ -115,10 +115,10 @@ Run `workstream status THREAD --json` for the bumped-schema diagnostic payload (
 The supervisor can also send the person an Inbox advisory without waking any agent. Advisories require an enabled supervisor and active work in a fresh, verified Inbox window. An open person question, uncertain native question state, or an explicit stop suppresses either advisory.
 
 - A verified authentication failure on the registered Codex session can notify the person on the next valid sample, including when the full launch roster is unknown. Repeated failures on that session are deduplicated until verified recovery.
-- An active thread with unknown host state or an unanswered confirmed nudge can notify the person after 90 minutes without real Inbox activity, known native progress, or a confirmed nudge. The advisory reports the silence and unknown state.
+- An active thread without verified all-idle coverage, or with an unanswered confirmed nudge, can notify the person after 90 minutes without real Inbox activity, known native progress, or a confirmed nudge. A working flag with an unchanged timestamp supplies no new progress.
 - An open accepted handoff can alert the person at the same 90-minute threshold even if all hosts are idle and no owner nudge was possible. It names the handoff, owner, observed state, and age. A working or paused owner suppresses the handoff advisory. Changing between unknown and verified idle coverage does not send it again.
 - A stopped or stale push watcher on an enabled Codex or Antigravity session makes its idle evidence unknown. A closed pane can therefore lead to one advisory when active work remains and the thread has no explicit stop. Bounded status checks whether the watcher holds its lock; full Health sampling (`workstream status --json`) can also detect a stale Antigravity connection. Claude delivery is session-managed.
-- Each source and outage can trigger at most one advisory. Inbox read failures leave a local degraded diagnostic for status and prevent advisory delivery until the supervisor can verify the window again.
+- Each source and outage can trigger at most one advisory. The local degraded diagnostic identifies gaps in coverage, while verified work by itself simply prevents a wake. Inbox read failures prevent advisory delivery until the supervisor can verify the window again.
 
 ### On-demand monitoring (`workstream monitor`)
 
