@@ -342,7 +342,7 @@ class Supervisor:
                 if row.host == "codex" and (row.host, row.session) not in retired
             }
             try:
-                enabled_codex = {row for row in enabled_owners(self.roster) if row.host == "codex"}
+                enabled_codex = enabled_owners(self.roster, hosts=("codex",))
             except OSError:
                 return
             if (

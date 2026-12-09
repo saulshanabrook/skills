@@ -1187,8 +1187,8 @@ def status_command(
     owners = registered_by_session(native_owner(row["host"], row["session"]) for row in observation["sessions"])
     now = stamp(observation["as_of"])
     roster = team.roster_dir(thread)
-    expected, _ = launch_members(roster, now) if now is not None else ({}, False)
-    handoff_owners = historical_handoff_owners(roster, owners.values(), expected)
+    witnessed = launch_members(roster, now).historical if now is not None else ()
+    handoff_owners = historical_handoff_owners(roster, owners.values(), witnessed)
     entries, evidence = status_evidence(messages, cards_available=True, owners=owners, handoff_owners=handoff_owners)
     if degraded := stall_supervisor.degraded_status(thread, project):
         observation["stall_supervisor"] = degraded

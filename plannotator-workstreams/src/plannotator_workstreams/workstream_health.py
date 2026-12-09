@@ -818,40 +818,53 @@ def workstream_activity(
     return {"state": state, "source": source, "basis": active[source], "blockers": blockers}
 
 
-def launch_members(
-    roster: Path, now: datetime
-) -> tuple[dict[str, tuple[datetime, dict[str, Any], dict[str, Any]]], bool | None]:
-    """Retain the latest launch per host and distinguish missing from unreadable receipts."""
-    expected = {}
-    known = False
+@dataclass
+class LaunchMembership:
+    latest: dict[str, tuple[datetime, dict[str, Any], dict[str, Any]]]
+    historical: set[Owner]
+    known: bool | None
+
+
+def launch_members(roster: Path, now: datetime) -> LaunchMembership:
+    """Read current launch bindings and independent historical identity witnesses."""
+    launches = LaunchMembership({}, set(), False)
     try:
         receipts = sorted(path for path in (roster / "startup").iterdir() if path.suffix == ".json")
     except FileNotFoundError:
-        return {}, False
+        return launches
     except OSError:
-        return {}, None
-    try:
-        for path in receipts:
+        launches.known = None
+        return launches
+    for path in receipts:
+        try:
             attempt = json.loads(path.read_text())
             started = stamp(attempt["started_at"])
-            if started is None or attempt["attempt_id"] != path.stem:
+            if started is None or attempt["attempt_id"] != path.stem or not isinstance(attempt["project"], str):
                 raise ValueError("Invalid launch identity")
             if started > now:
                 continue
-            for host, member in attempt["hosts"].items():
-                if (
-                    host not in team.HOSTS
-                    or not isinstance(attempt["project"], str)
-                    or not isinstance(member.get("prior_sessions"), list)
-                    or type(member.get("expects_hello")) is not bool
-                ):
-                    raise ValueError("Invalid launch member")
-                if host not in expected or started >= expected[host][0]:
-                    expected[host] = started, attempt, member
-                known = True
-    except OSError, ValueError, TypeError, AttributeError, KeyError:
-        return expected, None
-    return expected, known
+            members = attempt["hosts"]
+            if any(
+                host not in team.HOSTS
+                or not isinstance(member.get("prior_sessions"), list)
+                or type(member.get("expects_hello")) is not bool
+                for host, member in members.items()
+            ):
+                raise ValueError("Invalid launch member")
+        except OSError, ValueError, TypeError, AttributeError, KeyError:
+            launches.known = None
+            continue
+        for host, member in members.items():
+            launches.historical.update(
+                owner
+                for session in [*member["prior_sessions"], member.get("resumed_session")]
+                if (owner := native_owner(host, session))
+            )
+            if host not in launches.latest or started >= launches.latest[host][0]:
+                launches.latest[host] = started, attempt, member
+            if launches.known is not None:
+                launches.known = True
+    return launches
 
 
 def matches_launch(row: dict[str, Any], launch: tuple[datetime, dict[str, Any], dict[str, Any]]) -> bool:
@@ -871,40 +884,40 @@ class CoverageRoster:
     members: dict[str, set[str]]
     groups: dict[str, list[dict[str, Any]]]
     retired: set[tuple[str, str]]
+    unreadable_hosts: set[str]
     historical_owners: dict[str, Owner]
 
 
 def historical_handoff_owners(
     roster: Path,
     registered: Iterable[Owner | None],
-    expected: Mapping[str, tuple[datetime, dict[str, Any], dict[str, Any]]],
+    witnessed: Iterable[Owner],
 ) -> dict[str, Owner]:
     return registered_by_session(
         [
             *registered,
             *(native_owner(path.parent.name, path.name) for path in roster.glob("*/*")),
-            *(
-                native_owner(host, session)
-                for host, launch in expected.items()
-                for session in launch[2]["prior_sessions"]
-            ),
+            *witnessed,
         ]
     )
 
 
 def coverage_roster(thread: str, sessions: Sequence[dict[str, Any]], now: datetime) -> CoverageRoster:
     roster = team.roster_dir(thread)
-    expected, known = launch_members(roster, now)
+    launches = launch_members(roster, now)
+    expected, known = launches.latest, launches.known
     groups = defaultdict(list)
     members = defaultdict(set)
     for row in sessions:
         groups[row["host"]].append(row)
         members[row["host"]].add(row["session"])
-    try:
-        enabled = enabled_owners(roster)
-    except OSError:
-        enabled = set()
-        known = None
+    enabled = set()
+    unreadable_hosts = set()
+    for host in team.HOSTS:
+        try:
+            enabled.update(enabled_owners(roster, hosts=(host,)))
+        except OSError:
+            unreadable_hosts.add(host)
     for owner in enabled:
         # An incomplete or foreign registration on an enabled path can still contradict a sole root.
         members[owner.host].add(owner.session)
@@ -912,7 +925,7 @@ def coverage_roster(thread: str, sessions: Sequence[dict[str, Any]], now: dateti
     retired = set()
     for host, launch in expected.items():
         prior = [native_owner(host, session) for session in launch[2]["prior_sessions"]]
-        if known is None:
+        if known is None or host in unreadable_hosts:
             continue
         replacements = [row for row in groups[host] if row["delivery_enabled"] and matches_launch(row, launch)]
         if len(replacements) == 1:
@@ -928,9 +941,9 @@ def coverage_roster(thread: str, sessions: Sequence[dict[str, Any]], now: dateti
             members[host].difference_update(session for name, session in retired if name == host)
             groups[host] = [row for row in groups[host] if (host, row["session"]) not in retired]
     historical = historical_handoff_owners(
-        roster, (native_owner(row["host"], row["session"]) for row in sessions), expected
+        roster, (native_owner(row["host"], row["session"]) for row in sessions), launches.historical
     )
-    return CoverageRoster(expected, known, members, groups, retired, historical)
+    return CoverageRoster(expected, known, members, groups, retired, unreadable_hosts, historical)
 
 
 def idle_coverage(
@@ -987,7 +1000,7 @@ def idle_coverage(
         # Undated input makes a later stop unverifiable, even if subsequent posts have dates.
         source = max(reversed(inputs), key=lambda post: stamp(post.get("created_at")) or undated)
         result = {"host": host, "sessions": sorted(members), "state": "unknown", "source": source["id"]}
-        reasons = []
+        reasons = ["delivery registrations unreadable"] if host in roster.unreadable_hosts else []
         progress = []
         auth_failures = []
         successful_turns = {}
@@ -1032,7 +1045,7 @@ def idle_coverage(
             native = row.get("native") or {}
             if host in roster.expected and not matches_launch(row, roster.expected[host]):
                 reasons.append("launch registration unconfirmed")
-            elif roster.known is not None:
+            elif roster.known is not None and host not in roster.unreadable_hosts:
                 result["current_session"] = row["session"]
             if row["presence"] != "live":
                 reasons.append(row["presence"])
@@ -1059,7 +1072,9 @@ def idle_coverage(
         else:
             result["state"] = "working" if working_sessions else "idle"
         hosts.append(result)
-    known = bool(roster.known and attributed and memberships.keys() <= roster.expected.keys())
+    known = bool(
+        roster.known and not roster.unreadable_hosts and attributed and memberships.keys() <= roster.expected.keys()
+    )
     return {
         "roster_known": known,
         "retired_sessions": sorted(roster.retired),

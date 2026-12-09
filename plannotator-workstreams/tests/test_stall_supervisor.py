@@ -1596,15 +1596,28 @@ def test_unreadable_launch_directory_is_not_evidence_of_absence(running):
 
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
-def test_status_command_keeps_original_hostless_handoff_owner(running, monkeypatch, capsys):
+@pytest.mark.parametrize("earlier_receipt", [False, True])
+def test_status_command_keeps_original_hostless_handoff_owner(running, monkeypatch, capsys, earlier_receipt):
     from plannotator_workstreams import workspace
 
-    worker, root, member, journal, window, _, _, _ = running
+    worker, root, member, journal, window, clock, _, _ = running
     launch = worker.roster / "startup" / "test.json"
     receipt = json.loads(launch.read_text())
-    receipt["hosts"]["codex"]["prior_sessions"].append(SECOND_CODEX)
-    team.save(launch, receipt)
-    (member.parent / SECOND_CODEX).mkdir()
+    if earlier_receipt:
+        earlier_member = receipt["hosts"]["codex"] | {"resumed_session": SECOND_CODEX, "prior_sessions": [SECOND_CODEX]}
+        team.save(
+            launch.with_name("old.json"),
+            receipt
+            | {
+                "attempt_id": "old",
+                "started_at": "2026-11-30T08:00:00Z",
+                "hosts": {"codex": earlier_member},
+            },
+        )
+    else:
+        receipt["hosts"]["codex"]["prior_sessions"].append(SECOND_CODEX)
+        team.save(launch, receipt)
+        (member.parent / SECOND_CODEX).mkdir()
     messages = [
         event(
             SOURCE,
@@ -1623,6 +1636,7 @@ def test_status_command_keeps_original_hostless_handoff_owner(running, monkeypat
     monkeypatch.setattr(workspace, "resolve_status_target", lambda *_: (THREAD, root))
     monkeypatch.setattr(workspace.subprocess, "check_output", lambda *args, **kwargs: str(root))
     monkeypatch.setattr(workspace, "status_appends", lambda *_: (messages, None))
+    assert workstream_health.stall_evidence(window, clock.now())["source"] == SOURCE
     workspace.status_command(THREAD, as_json=True)
     status = json.loads(capsys.readouterr().out)
     assert status["handoffs"][0]["owner"] == {"host": "codex", "session": SECOND_CODEX}
@@ -1648,3 +1662,20 @@ def test_unreadable_prior_registration_is_not_proof_delivery_is_disabled(running
         send.assert_not_called()
     finally:
         old.chmod(0o700)
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_unreadable_other_host_does_not_mask_current_codex_auth(running):
+    worker, _, member, _, _, _, send, _ = running
+    write_codex_auth_failure(member)
+    other = worker.roster / "agy"
+    other.mkdir()
+    other.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            list(other.iterdir())
+        worker.tick(None)
+        send.assert_called_once()
+        assert "Sign in again in Codex" in send.call_args.args[0]["body"]
+    finally:
+        other.chmod(0o700)

@@ -52,10 +52,10 @@ def registered_by_session(owners: Iterable[Owner | None]) -> dict[str, Owner]:
     return {session: next(iter(group)) for session, group in matches.items() if len(group) == 1}
 
 
-def enabled_owners(roster: Path) -> set[Owner]:
+def enabled_owners(roster: Path, *, hosts: Iterable[str] = team.HOSTS) -> set[Owner]:
     """List enabled delivery roots without treating unreadable markers as absent."""
     enabled = set()
-    for host in team.HOSTS:
+    for host in hosts:
         try:
             members = list((roster / host).iterdir())
         except FileNotFoundError:
