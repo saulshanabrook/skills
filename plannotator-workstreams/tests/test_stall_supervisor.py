@@ -1336,7 +1336,7 @@ def test_final_codex_root_read_rejects_new_native_progress(running, change):
     assert stalls.lease_state(worker.path, worker.project)["last_attempt"] is None
 
 
-@pytest.mark.parametrize("change", ["working", "expired", "unreadable", "none", "large_record"])
+@pytest.mark.parametrize("change", ["working", "expired", "unreadable", "invalid_registration", "none", "large_record"])
 def test_final_owner_read_checks_progress_without_spending_cooldown(running, monkeypatch, change):
     worker, root, member, _, window, clock, send, _ = running
     if change == "large_record":
@@ -1362,6 +1362,9 @@ def test_final_owner_read_checks_progress_without_spending_cooldown(running, mon
                     db.execute("UPDATE conversation_summaries SET not_fully_idle=1")
             if change == "unreadable":
                 (root / "conversation_summaries.db").rename(root / "native-away.db")
+            if change == "invalid_registration":
+                registration = member / "registration.json"
+                team.save(registration, json.loads(registration.read_text()) | {"log": "~missing-user/session.jsonl"})
         return window
 
     original_read.side_effect = final_window

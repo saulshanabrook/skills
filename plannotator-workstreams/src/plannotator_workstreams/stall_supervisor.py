@@ -494,7 +494,7 @@ class Supervisor:
         now = datetime.now(UTC)
         try:
             registration = json.loads((self.roster / owner.host / owner.session / "registration.json").read_text())
-            log = Path(registration["log"]).expanduser()
+            log = Path(registration["log"])
             if not log.is_absolute() or file_version(log) != version:
                 return False
             if owner.host == "agy":
