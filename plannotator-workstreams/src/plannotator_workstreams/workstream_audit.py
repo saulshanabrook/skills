@@ -85,7 +85,7 @@ def observe(
     )
     snapshot = health_snapshot(thread, now=now, sessions=sessions, entries=entries)
     activity = snapshot["activity"]
-    visible = {(row["host"], row["sessions"][0]): row for row in activity.get("hosts", ()) if len(row["sessions"]) == 1}
+    coverage = {row["host"]: row for row in activity.get("hosts", ())}
     owners = registered_by_session(native_owner(row["host"], row["session"]) for row in sessions)
     latest = {}
     for message in thread["messages"]:
@@ -99,7 +99,8 @@ def observe(
     hosts = []
     for row in sessions:
         key = row["host"], row["session"]
-        boundary = visible.get(key, {})
+        group = coverage.get(row["host"], {})
+        boundary = group if row["session"] in group.get("sessions", ()) else {}
         post = latest.get(key)
         state = boundary.get("state", "unknown")
         if state != "idle" and row["presence"] == "live" and (row["native"] or {}).get("working"):
@@ -124,6 +125,7 @@ def observe(
         }
         if auth := (row.get("native") or {}).get("auth_failure"):
             host["auth_failure"] = auth
+            host["auth_current"] = group.get("current_session") == row["session"]
         if inspect_native:
             host["idle_evidence"] = {
                 "source": boundary.get("source"),
@@ -158,6 +160,9 @@ def observe(
         "pending_pieces": snapshot["pending_pieces"],
         "native_checked": inspect_native or bounded_native,
     }
+    ambiguous = sorted(host for host, row in coverage.items() if "ambiguous registration" in row.get("reasons", ()))
+    if ambiguous:
+        result["ambiguous_registrations"] = ambiguous
     if inspect_native:
         blocker_fields = ("reason", "source", "question", "handoff", "type", "host", "attempt")
         result.update(

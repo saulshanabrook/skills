@@ -1321,6 +1321,7 @@ class WorkspaceTest(unittest.TestCase):
                     "idle": "unknown",
                     "last_post": None,
                     "auth_failure": auth,
+                    "auth_current": True,
                     "watcher": "stopped",
                 }
             ],

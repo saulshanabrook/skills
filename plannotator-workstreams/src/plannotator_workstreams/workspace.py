@@ -781,6 +781,8 @@ def status_diagnostics(observation: Mapping[str, Any]) -> list[str]:
     lines = []
     if degraded := observation.get("stall_supervisor"):
         lines.append(f"Inbox sampling degraded since {degraded['first_at']} · {degraded['reason']}")
+    if ambiguous := observation.get("ambiguous_registrations"):
+        lines.append(f"Multiple registrations prevent identifying the current session for {', '.join(ambiguous)}.")
     for session in observation.get("sessions", ()):
         host = session["host"]
         watcher = session.get("watcher")
@@ -790,7 +792,10 @@ def status_diagnostics(observation: Mapping[str, Any]) -> list[str]:
             )
         auth = session.get("auth_failure") or {}
         if host == "codex" and auth.get("kind") == "unauthorized" and isinstance(at := auth.get("at"), str):
-            lines.append(f"Codex authentication failed. Sign in again in Codex. · {at}")
+            if session.get("auth_current") and session["delivery_enabled"]:
+                lines.append(f"Codex authentication failed. Sign in again in Codex. · {at}")
+            else:
+                lines.append(f"Codex sign-in failure recorded. The active session could not be confirmed. · {at}")
     return lines
 
 

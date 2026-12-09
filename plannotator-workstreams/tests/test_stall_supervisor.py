@@ -902,176 +902,37 @@ def test_worker_logs_error_location_without_the_exception_message(running, monke
     assert "private fake payload" not in detail
 
 
-def test_unknown_coverage_advises_person_once_after_90_minutes(running, monkeypatch):
-    worker, root, _, _, window, clock, send, _ = running
-    start = datetime.fromisoformat(window["messages"][0]["created_at"])
-    assert timedelta(minutes=90) == stalls.ADVISORY_AFTER
-    observation = {
-        "state": "active",
-        "source": SOURCE,
-        "idle": "unknown",
-        "hosts": [{"host": "agy", "reasons": ["native idle boundary unavailable"]}],
-    }
-    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
-    clock.now.return_value = start + stalls.ADVISORY_AFTER - timedelta(seconds=30)
-    assert worker.tick(None) == (None, True)
-    send.assert_not_called()
-    assert stalls.degraded_status(THREAD, root) is None
-    clock.now.return_value += timedelta(seconds=30)
-    # An earlier supervisor envelope is machine traffic even when its metadata looks human.
-    window["messages"].append(
-        event(
-            "msg_machine",
-            clock.now().isoformat(),
-            author={"kind": "person"},
-            idempotency_key=f"{team.STALL_KEY_PREFIX}{THREAD}/{SOURCE}/agy/{SID}",
-        )
-    )
-    assert worker.tick(None) == (None, True)
-    assert stalls.degraded_status(THREAD, root)["reason"] == "Stall supervision cannot verify native idle coverage."
-    send.assert_called_once()
-    payload = send.call_args.args[0]
-    assert payload["body"].startswith("To: person\n\nWorkstreams could not verify progress for at least 90 minutes.")
-    assert "native idle boundary unavailable" in payload["body"]
-    advisory = event("msg_advisory", body=payload["body"], idempotency_key=payload["idempotency_key"], reply_to=THREAD)
-    for host in team.HOSTS:
-        assert team.notices([advisory], str(UUID(int=2)), host) == ("", None)
-    clock.now.return_value += timedelta(hours=8)
-    stalls.Supervisor(THREAD, root, root).tick(None)
-    send.assert_called_once()
-
-
-@pytest.mark.parametrize("running", ["claude"], indirect=True)
-def test_open_handoff_advisory_survives_coverage_change_and_restart(running):
+def test_unknown_coverage_and_unanswered_person_post_stay_in_status(running):
     worker, root, member, _, window, clock, send, _ = running
-    clock.now.return_value = datetime.fromisoformat("2026-11-30T12:10:00Z") + timedelta(minutes=89)
-    assert workstream_health.stall_evidence(window, clock.now())["idle"] == "all_idle"
-    worker.tick(None)
-    send.assert_not_called()
-
-    clock.now.return_value += timedelta(minutes=1)
-    worker.tick(None)
-    send.assert_called_once()
-    payload = send.call_args.args[0]
-    assert payload["body"].startswith("To: person\n")
-    assert "Open handoff review · claude · idle" in payload["body"]
-    assert team.STALL_ADVISORY_SEGMENT in payload["idempotency_key"]
-
     (member / "cursor.json").unlink()
-    assert workstream_health.stall_evidence(window, clock.now())["idle"] == "unknown"
-    stalls.Supervisor(THREAD, root, root).tick(None)
-    send.assert_called_once()
-
-
-@pytest.mark.parametrize("running", ["claude"], indirect=True)
-@pytest.mark.parametrize("blocker", ["working", "paused", "closed", "reassigned", "person_wait", "recent_post"])
-def test_handoff_advisory_respects_new_evidence(running, blocker, monkeypatch):
-    worker, _, member, _, window, clock, send, _ = running
-    worker.tick(None)
+    post = event("msg_person", author={"kind": "person"}, body="Can you check the draft?")
+    window["messages"].append(post)
     clock.now.return_value += timedelta(hours=3)
-    now = clock.now()
-    if blocker == "working":
-        log = Path(json.loads((member / "registration.json").read_text())["log"])
-        with log.open("a") as handle:
-            handle.write(
-                json.dumps(
-                    {
-                        "type": "assistant",
-                        "sessionId": SID,
-                        "isSidechain": False,
-                        "timestamp": (now - timedelta(hours=2)).isoformat(),
-                    }
-                )
-                + "\n"
-            )
-        coverage = workstream_health.stall_evidence(window, now)
-        assert coverage["idle"] == "unknown"
-        assert coverage["hosts"][0]["working_sessions"] == [SID]
-    elif blocker == "paused":
-        (member / "enabled").unlink()
-    elif blocker == "closed":
-        window["messages"].append(
-            event(
-                "msg_delivered",
-                now.isoformat(),
-                author=window["messages"][0]["author"],
-                body="Handoff: review deliver\nVerdict ready.",
-            )
-        )
-    elif blocker == "reassigned":
-        changed = dict(
-            window,
-            messages=[
-                window["messages"][0]
-                | {
-                    "author": {
-                        "kind": "agent",
-                        "host": "claude",
-                        "session": str(UUID(int=7)),
-                    }
-                }
-            ],
-        )
-        team.read_window_decisions.side_effect = [window, changed]
-    elif blocker == "person_wait":
-        observation = workstream_health.stall_evidence(window, now) | {"person_wait": True}
-        monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
-    else:
-        window["messages"].append(event("msg_progress", now.isoformat(), author={"kind": "person"}, body="Update"))
     worker.tick(None)
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    stalls.Supervisor(THREAD, root, root).tick(None)
+    assert stalls.degraded_status(THREAD, root) is None
+    worker.tick(None)
+    assert "cannot verify native idle" in stalls.degraded_status(THREAD, root)["reason"]
+    assert not stalls.lease_state(worker.path, root).get("advisories")
     send.assert_not_called()
 
 
-def test_multiple_open_handoffs_have_distinct_advisory_receipts(running):
+def test_many_historical_handoffs_and_later_agent_turn_do_not_ping_the_person(running):
     worker, root, member, journal, window, clock, send, _ = running
-    for mid, name in (("msg_second", "second"), ("msg_third", "third")):
-        post = event(mid, body=f"Handoff: {name} accept Verify the candidate")
-        window["messages"].append(post)
+    for index in range(60):
+        window["messages"].append(event(f"msg_old{index}", body=f"Handoff: old{index} accept Verify the candidate"))
+    window["messages"].append(event("msg_answer", body="I reviewed the candidate."))
     replace_fixture_posts(window, journal, (member,), window["messages"])
-    clock.now.return_value += stalls.ADVISORY_AFTER
-    (worker.roster / "agy" / str(UUID(int=7))).mkdir()
-    assert workstream_health.stall_evidence(window, clock.now())["idle"] == "unknown"
-    for _ in range(4):
+    clock.now.return_value += timedelta(days=5)
+    for _ in range(65):
         worker.tick(None)
         clock.now.return_value += stalls.MIN_SAMPLE_GAP
-    bodies = [call.args[0]["body"] for call in send.call_args_list]
-    assert len(bodies) == 3
-    for name, body in zip(("review", "second", "third"), bodies, strict=True):
-        assert f"Open handoff {name} · agy · unknown" in body
-    assert len(stalls.lease_state(worker.path, root)["advisories"]) == 3
+    assert not stalls.lease_state(worker.path, root).get("advisories")
+    send.assert_not_called()
 
 
-def test_unrelated_open_handoff_does_not_mask_generic_unknown_advisory(running, monkeypatch):
-    worker, _, member, _, window, clock, send, _ = running
-    (member / "enabled").unlink()
-    window["messages"].append(event("msg_unrelated", body="Other work with missing native evidence."))
-    observation = {"state": "active", "source": "msg_unrelated", "idle": "unknown", "hosts": []}
-    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
-    clock.now.return_value += stalls.ADVISORY_AFTER
-    worker.tick(None)
-    send.assert_called_once()
-    body = send.call_args.args[0]["body"]
-    assert "could not verify progress" in body
-    assert "Open handoff" not in body
-
-
-def test_verified_progress_resets_generic_advisory_before_the_next_deadline(running, monkeypatch):
-    worker, root, _, _, window, clock, send, _ = running
-    window["messages"][0]["body"] = "Other work with missing native evidence."
-    host = {"host": "agy"}
-    observation = {"state": "active", "source": SOURCE, "idle": "unknown", "hosts": [host]}
-    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
-    clock.now.return_value += stalls.ADVISORY_AFTER
-    worker.tick(None)
-    send.assert_called_once()
-    clock.now.return_value += timedelta(minutes=1)
-    host["progress_at"] = clock.now().isoformat()
-    worker.tick(None)
-    assert SOURCE not in stalls.lease_state(worker.path, root)["advisories"]
-    send.assert_called_once()
-
-
-def test_owner_nudge_retries_before_a_handoff_advisory(running):
+def test_owner_nudge_retries_with_the_original_key(running):
     worker, root, _, _, _, clock, send, _ = running
     previous, _ = worker.tick(None)
     send.side_effect = OSError("unconfirmed")
@@ -1080,7 +941,7 @@ def test_owner_nudge_retries_before_a_handoff_advisory(running):
         worker.tick(previous)
     pending = stalls.lease_state(worker.path, root)["attempts"][SOURCE]
     send.reset_mock(side_effect=True)
-    clock.now.return_value += stalls.ADVISORY_AFTER
+    clock.now.return_value += timedelta(hours=2)
     sample, _ = worker.tick(None)
     clock.now.return_value += stalls.MIN_SAMPLE_GAP
     worker.tick(sample)
@@ -1094,7 +955,8 @@ def test_auth_advisory_rechecks_window_and_survives_repeated_failed_wakes(runnin
     worker, _, _, _, window, clock, send, _ = running
     codex = {
         "host": "codex",
-        "sessions": [SID, str(UUID(int=3))],
+        "sessions": [SID],
+        "current_session": SID,
         "auth_failures": [
             {"kind": "unauthorized", "at": (NOW - timedelta(seconds=1)).isoformat(), "session": SID},
             {"kind": "unauthorized", "at": NOW.isoformat(), "session": str(UUID(int=3))},
@@ -1129,73 +991,144 @@ def test_auth_advisory_rechecks_window_and_survives_repeated_failed_wakes(runnin
 
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
-def test_known_auth_is_not_suppressed_by_earlier_unknown_silence(running, monkeypatch):
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_stale_auth_does_not_ping_after_restart_or_during_ambiguity(running, concurrent):
+    worker, root, member, journal, window, clock, send, _ = running
+    previous = str(UUID(int=7))
+    old_member = member.parent / previous
+    old_member.mkdir()
+    current = json.loads((member / "registration.json").read_text())
+    old_log = Path(current["log"]).with_name(f"rollout-test-{previous}.jsonl")
+    old_log.write_text(
+        "\n".join(
+            json.dumps(row)
+            for row in (
+                {"type": "session_meta", "payload": {"id": previous, "source": "cli"}},
+                {
+                    "type": "event_msg",
+                    "timestamp": (NOW - timedelta(days=2)).isoformat(),
+                    "payload": {
+                        "type": "task_complete",
+                        "turn_id": "old-turn",
+                        "error": {"codex_error_info": "unauthorized"},
+                    },
+                },
+            )
+        )
+        + "\n"
+    )
+    team.save(old_member / "registration.json", current | {"session": previous, "log": str(old_log)})
+    if concurrent:
+        (old_member / "enabled").touch()
+    launch = worker.roster / "startup" / "test.json"
+    receipt = json.loads(launch.read_text())
+    receipt["hosts"]["codex"]["prior_sessions"].append(previous)
+    team.save(launch, receipt)
+    earlier = event(
+        "msg_old",
+        (NOW - timedelta(days=2)).isoformat(),
+        author={"kind": "agent", "host": "codex", "session": previous},
+        body="Earlier work.",
+    )
+    replace_fixture_posts(window, journal, (member,), [earlier, *window["messages"]])
+    clock.now.return_value += stalls.STALL_AFTER
+    coverage = workstream_health.stall_evidence(window, clock.now())
+    status = observe(window, now=clock.now(), inspect_native=True)
+    (codex,) = coverage["hosts"]
+    if concurrent:
+        assert "ambiguous registration" in codex["reasons"]
+        assert status["ambiguous_registrations"] == ["codex"]
+        assert "current_session" not in codex
+        old_status = next(row for row in status["sessions"] if row["session"] == previous)
+        assert old_status["auth_current"] is False
+        assert worker.tick(None) == (None, True)
+        send.assert_not_called()
+        return
+    assert codex["current_session"] == SID
+    assert codex["sessions"] == [SID]
+    assert status.get("ambiguous_registrations") is None
+    sample, _ = worker.tick(None)
+    assert sample.candidate.owner == Owner("codex", SID)
+    send.assert_not_called()
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    worker.tick(sample)
+    send.assert_called_once()
+    assert send.call_args.args[0]["body"].startswith("To: codex\n")
+    assert not stalls.lease_state(worker.path, root).get("advisories")
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_auth_receipt_retries_once_across_restart_and_ignores_legacy_advisories(running):
+    worker, root, member, _, _, clock, send, _ = running
+    log = Path(json.loads((member / "registration.json").read_text())["log"])
+    header, terminal = [json.loads(line) for line in log.read_text().splitlines()]
+    terminal["payload"]["error"] = {"codex_error_info": "unauthorized"}
+    log.write_text(json.dumps(header) + "\n" + json.dumps(terminal) + "\n")
+    state = stalls.lease_state(worker.path, root)
+    legacy = {"at": NOW.isoformat(), "key": "legacy", "body": "Old silence advisory"}
+    state["advisories"] = {SOURCE: legacy.copy(), f"handoff/{SOURCE}/codex/{SID}": legacy.copy()}
+    team.save(worker.path, state)
+
+    send.side_effect = OSError("unconfirmed")
+    with pytest.raises(OSError, match="unconfirmed"):
+        worker.tick(None)
+    key = send.call_args.args[0]["idempotency_key"]
+    send.side_effect = None
+    resumed = stalls.Supervisor(THREAD, root, root)
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    resumed.tick(None)
+    assert send.call_args.args[0]["idempotency_key"] == key
+    resumed.tick(None)
+    assert send.call_count == 2
+    advisory_state = stalls.lease_state(worker.path, root)["advisories"]
+    assert advisory_state[SOURCE] == legacy
+    assert advisory_state[f"handoff/{SOURCE}/codex/{SID}"] == legacy
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_new_duplicate_at_final_inbox_read_vetoes_auth_alert(running):
+    worker, _, member, _, window, _, send, _ = running
+    registration = json.loads((member / "registration.json").read_text())
+    log = Path(registration["log"])
+    header, terminal = [json.loads(line) for line in log.read_text().splitlines()]
+    terminal["payload"]["error"] = {"codex_error_info": "unauthorized"}
+    log.write_text(json.dumps(header) + "\n" + json.dumps(terminal) + "\n")
+    read = team.read_window_decisions
+
+    def final_window(*args, **kwargs):
+        if read.call_count == 2:
+            second = str(UUID(int=8))
+            folder = member.parent / second
+            folder.mkdir()
+            team.save(folder / "registration.json", registration | {"session": second})
+            (folder / "enabled").touch()
+        return window
+
+    read.side_effect = final_window
+    worker.tick(None)
+    assert read.call_count == 2
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_current_auth_alert_is_immediate_even_with_unknown_coverage(running, monkeypatch):
     worker, _, _, _, _, clock, send, _ = running
-    codex = {"host": "codex", "sessions": [SID], "reasons": ["native idle boundary unavailable"]}
+    codex = {
+        "host": "codex",
+        "sessions": [SID],
+        "current_session": SID,
+        "reasons": ["native idle boundary unavailable"],
+    }
     observation = {"state": "active", "source": SOURCE, "idle": "unknown", "hosts": [codex]}
     monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
-    clock.now.return_value += stalls.ADVISORY_AFTER
+    clock.now.return_value += timedelta(hours=2)
     worker.tick(None)
-    assert "could not verify progress" in send.call_args.args[0]["body"]
+    send.assert_not_called()
 
     codex["auth_failures"] = [{"kind": "unauthorized", "at": NOW.isoformat(), "session": SID}]
     worker.tick(None)
     assert "Sign in again in Codex" in send.call_args.args[0]["body"]
-    assert send.call_count == 2
-
-
-@pytest.mark.parametrize("running", ["codex"], indirect=True)
-@pytest.mark.parametrize("pause_during_recheck", [False, True])
-def test_sent_auth_advisory_does_not_starve_another_owner(running, monkeypatch, pause_during_recheck):
-    worker, _, member, _, window, clock, send, _ = running
-    reviewer = str(UUID(int=7))
-    peer = worker.roster / "claude" / reviewer
-    peer.mkdir(parents=True)
-    registration = json.loads((member / "registration.json").read_text())
-    team.save(peer / "registration.json", registration | {"host": "claude", "session": reviewer})
-    (peer / "enabled").touch()
-    window["messages"].append(
-        event(
-            "msg_claude",
-            author={"kind": "agent", "host": "claude", "session": reviewer},
-            body="Handoff: verify accept Review the findings",
-        )
-    )
-    observation = {
-        "state": "active",
-        "source": SOURCE,
-        "idle": "unknown",
-        "hosts": [
-            {
-                "host": "codex",
-                "auth_failures": [
-                    {"kind": "unauthorized", "at": NOW.isoformat(), "session": SID},
-                ],
-            }
-        ],
-    }
-    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: observation)
-    clock.now.return_value += stalls.ADVISORY_AFTER
-    worker.tick(None)
-    assert "Sign in again in Codex" in send.call_args.args[0]["body"]
-    clock.now.return_value += stalls.MIN_SAMPLE_GAP
-    if pause_during_recheck:
-        reads = iter([False, True])
-
-        def pause_between_reads(*_):
-            if next(reads):
-                (peer / "enabled").unlink()
-            return window
-
-        team.read_window_decisions.side_effect = pause_between_reads
-    worker.tick(None)
-    if pause_during_recheck:
-        send.assert_called_once()
-        return
-    assert send.call_count == 2
-    assert "Open handoff verify · claude · unknown" in send.call_args.args[0]["body"]
-    worker.tick(None)
-    assert send.call_count == 2
+    send.assert_called_once()
 
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
@@ -1225,8 +1158,7 @@ def test_codex_aborted_turn_with_later_metadata_is_not_a_working_owner(running):
     assert coverage["idle"] == "unknown"
     assert "working_sessions" not in coverage["hosts"][0]
     worker.tick(None)
-    send.assert_called_once()
-    assert "Open handoff review · codex · unknown" in send.call_args.args[0]["body"]
+    send.assert_not_called()
 
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
@@ -1255,27 +1187,9 @@ def test_bounded_status_can_report_offline_codex_auth_failure(running, monkeypat
     assert status["sessions"][0]["auth_failure"] == {"kind": "unauthorized", "at": terminal["timestamp"]}
 
 
-def test_advisory_waits_after_a_real_edit_with_unchanged_timestamps(running, monkeypatch):
+def test_recent_agy_native_progress_is_retained(running):
     worker, root, _, _, window, clock, send, _ = running
-    monkeypatch.setattr(stalls, "stall_evidence", lambda *_: {"state": "active", "source": SOURCE, "idle": "unknown"})
-    worker.tick(None)
-    window["messages"][0]["body"] += " The acceptance checks are now complete."
-    clock.now.return_value += stalls.ADVISORY_AFTER
-    worker.tick(None)
-    send.assert_not_called()
-
-    restarted = stalls.Supervisor(THREAD, root, root)
-    clock.now.return_value += stalls.ADVISORY_AFTER - timedelta(seconds=1)
-    restarted.tick(None)
-    send.assert_not_called()
-    clock.now.return_value += timedelta(seconds=1)
-    restarted.tick(None)
-    send.assert_called_once()
-
-
-def test_recent_agy_native_progress_defers_advisory(running):
-    worker, root, _, _, window, clock, send, _ = running
-    clock.now.return_value += stalls.ADVISORY_AFTER
+    clock.now.return_value += timedelta(hours=2)
     recent = clock.now() - timedelta(minutes=2)
     with closing(sqlite3.connect(root / "conversation_summaries.db")) as database, database:
         database.execute(
@@ -1388,7 +1302,7 @@ def test_final_owner_read_checks_progress_without_spending_cooldown(running, mon
         assert state["attempts"] == {}
 
 
-def test_verified_working_coverage_clears_degradation_but_unchanged_work_ages(running):
+def test_verified_working_coverage_clears_degradation_without_pinging_person(running):
     worker, root, _, _, window, clock, send, _ = running
     window["messages"][0]["body"] = "Investigating the candidate."
     with closing(sqlite3.connect(root / "conversation_summaries.db")) as db, db:
@@ -1406,14 +1320,13 @@ def test_verified_working_coverage_clears_degradation_but_unchanged_work_ages(ru
     assert not stalls.lease_state(worker.path, worker.project).get("degraded")
     send.assert_not_called()
 
-    clock.now.return_value += stalls.ADVISORY_AFTER
+    clock.now.return_value += timedelta(hours=2)
     worker.tick(None)
-    send.assert_called_once()
-    assert send.call_args.args[0]["body"].startswith("To: person\n")
+    send.assert_not_called()
 
 
 @pytest.mark.parametrize("implementation", ["claude"], indirect=True)
-def test_working_peer_preserves_advisory_for_another_owner(implementation):
+def test_working_peer_and_another_owners_open_handoff_stay_quiet(implementation):
     worker, root, _, window, clock, send, _, owner, record_work = implementation
     obligation = event(
         "msg_obligation",
@@ -1424,12 +1337,11 @@ def test_working_peer_preserves_advisory_for_another_owner(implementation):
     record_work(obligation)
     with closing(sqlite3.connect(root / "conversation_summaries.db")) as db, db:
         db.execute("UPDATE conversation_summaries SET not_fully_idle=1")
-    clock.now.return_value += stalls.ADVISORY_AFTER
+    clock.now.return_value += timedelta(hours=2)
     coverage = workstream_health.stall_evidence(window, clock.now())
     assert {row["host"]: row["state"] for row in coverage["hosts"]} == {"agy": "working", "claude": "idle"}
     assert worker.check(None, stalls.lease_state(worker.path, worker.project)["epoch"])[2] is None
-    send.assert_called_once()
-    assert "Open handoff review · claude · idle" in send.call_args.args[0]["body"]
+    send.assert_not_called()
 
 
 def test_full_health_reports_an_agy_owner_with_verified_idle_evidence(running):

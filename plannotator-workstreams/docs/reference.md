@@ -112,13 +112,9 @@ Run `workstream status THREAD --json` for the bumped-schema diagnostic payload (
 - Attempts stay at least 15 minutes apart. A source keeps its first attempted recipient, and an unconfirmed send retries with the same key while it still qualifies.
 - `workstream pause` disables supervision even when pausing one host; resolving the Inbox thread ends its supervisor. Check the thread's `stall.log` in Workstreams state for sampling or delivery errors.
 
-The supervisor can also send the person an Inbox advisory without waking any agent. Advisories require an enabled supervisor and active work in a fresh, verified Inbox window. An open person question, uncertain native question state, or an explicit stop suppresses either advisory.
+The supervisor can send one Inbox alert for an unrecovered sign-in failure on the workstream's current Codex session. It verifies the session and Inbox window before sending. Paused or resolved work and open or uncertain native person questions suppress the alert. A verified successful turn allows a later outage to alert again.
 
-- A verified authentication failure on the registered Codex session can notify the person on the next valid sample, including when the full launch roster is unknown. Repeated failures on that session are deduplicated until verified recovery.
-- An active thread without verified all-idle coverage, or with an unanswered confirmed nudge, can notify the person after 90 minutes without real Inbox activity, known native progress, or a confirmed nudge. A working flag with an unchanged timestamp supplies no new progress.
-- An open accepted handoff can alert the person at the same 90-minute threshold even if all hosts are idle and no owner nudge was possible. It names the handoff, owner, observed state, and age. A working or paused owner suppresses the handoff advisory. Changing between unknown and verified idle coverage does not send it again.
-- A stopped or stale push watcher on an enabled Codex or Antigravity session makes its idle evidence unknown. A closed pane can therefore lead to one advisory when active work remains and the thread has no explicit stop. Bounded status checks whether the watcher holds its lock; full Health sampling (`workstream status --json`) can also detect a stale Antigravity connection. Claude delivery is session-managed.
-- Each source and outage can trigger at most one advisory. The local degraded diagnostic identifies gaps in coverage, while verified work by itself simply prevents a wake. Inbox read failures prevent advisory delivery until the supervisor can verify the window again.
+Ordinary silence, open handoffs, incomplete coverage, and ambiguous or superseded session attribution remain available in `workstream status`. A stopped or stale push watcher on an enabled Codex or Antigravity session makes its idle evidence unknown. Bounded status checks whether the watcher holds its lock. Full Health sampling (`workstream status --json`) can also detect a stale Antigravity connection. Claude delivery is session-managed.
 
 ### On-demand monitoring (`workstream monitor`)
 

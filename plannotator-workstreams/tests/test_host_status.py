@@ -14,6 +14,7 @@ def test_plain_status_reports_host_presence_pause_and_auth_diagnostics(capsys):
                 "idle": "idle",
                 "watcher": "stale",
                 "auth_failure": {"kind": "unauthorized", "at": "2026-11-30T07:29:59Z"},
+                "auth_current": True,
             },
             {"host": "claude", "presence": "live", "delivery_enabled": False, "idle": "unknown"},
             {"host": "agy", "presence": "offline", "delivery_enabled": True, "idle": "unknown"},

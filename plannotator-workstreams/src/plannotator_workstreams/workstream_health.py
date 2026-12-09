@@ -818,8 +818,8 @@ def workstream_activity(
 
 def launch_members(
     roster: Path, now: datetime
-) -> tuple[dict[str, tuple[datetime, dict[str, Any], dict[str, Any]]], bool]:
-    """A receipt can launch only a subset; retain the latest expectation for each host."""
+) -> tuple[dict[str, tuple[datetime, dict[str, Any], dict[str, Any]]], bool | None]:
+    """Retain the latest launch per host and distinguish missing from unreadable receipts."""
     expected = {}
     known = False
     try:
@@ -842,8 +842,18 @@ def launch_members(
                     expected[host] = started, attempt, member
                 known = True
     except OSError, ValueError, TypeError, AttributeError, KeyError:
-        known = False
+        return expected, None
     return expected, known
+
+
+def matches_launch(row: dict[str, Any], launch: tuple[datetime, dict[str, Any], dict[str, Any]]) -> bool:
+    _, attempt, member = launch
+    intended = member.get("resumed_session")
+    return (
+        row.get("project") == attempt["project"]
+        and not attempt.get("dispatch_failure")
+        and (row["session"] == intended if intended else row["session"] not in member["prior_sessions"])
+    )
 
 
 def idle_coverage(
@@ -855,14 +865,27 @@ def idle_coverage(
 ) -> dict[str, Any]:
     roster = team.roster_dir(thread["thread_id"])
     expected, known = launch_members(roster, now)
-    members = defaultdict(set)
-    for directory in roster.glob("*/*"):
-        owner = native_owner(directory.parent.name, directory.name)
-        if owner:
-            members[owner.host].add(owner.session)
+    groups = defaultdict(list)
     for row in sessions:
-        members[row["host"]].add(row["session"])
-    owners = registered_by_session(native_owner(host, sid) for host, sids in members.items() for sid in sids)
+        groups[row["host"]].append(row)
+    retired = set()
+    for host, group in groups.items():
+        launch = expected.get(host)
+        if not launch or known is None:
+            continue
+        replacements = [row for row in group if row["delivery_enabled"] and matches_launch(row, launch)]
+        if len(replacements) == 1:
+            prior = launch[2]["prior_sessions"]
+            retired.update(
+                (host, row["session"]) for row in group if not row["delivery_enabled"] and row["session"] in prior
+            )
+            groups[host] = [row for row in group if (host, row["session"]) not in retired]
+    historical = [native_owner(row["host"], row["session"]) for row in sessions]
+    historical.extend(native_owner(path.parent.name, path.name) for path in roster.glob("*/*"))
+    historical.extend(
+        native_owner(host, session) for host, launch in expected.items() for session in launch[2]["prior_sessions"]
+    )
+    owners = registered_by_session(historical)
     messages = [
         post
         for post in thread["messages"]
@@ -871,12 +894,6 @@ def idle_coverage(
             and team.STALL_ADVISORY_SEGMENT in key
         )
     ]
-    for post in messages:
-        who = message_owner(post, owners)
-        if who:
-            members[who.host].add(who.session)
-        elif post["author"]["kind"] == "agent" and post["author"].get("session"):
-            known = False
 
     # A quiet piece can complete after its peers stop. Only new work/routed input
     # changes the boundary against which their own native stops must be checked.
@@ -885,7 +902,13 @@ def idle_coverage(
     start = next(i for i, post in enumerate(messages) if post["id"] == activity["source"])
     hosts = []
     undated = datetime.max.replace(tzinfo=UTC)
-    for host in sorted(members.keys() | expected.keys()):
+    attributed = all(
+        post["author"]["kind"] != "agent" or not post["author"].get("session") or message_owner(post, owners)
+        for post in messages[start:]
+    )
+    for host in sorted(groups.keys() | expected.keys()):
+        group = groups[host]
+        members = {row["session"] for row in group}
         inputs = [messages[start]]
         assigned = {h.obligation_source for h in handoffs.values() if h.state == "open" and h.owner.host == host}
         for post in messages[start + 1 :]:
@@ -898,13 +921,12 @@ def idle_coverage(
                 or ((recipient := quiet_replies[post["id"]]) is not None and recipient.host == host)
                 or post["id"] in assigned
                 or post["author"]["kind"] == "person"
-                or post["author"].get("session") in members[host]
+                or post["author"].get("session") in members
             ):
                 inputs.append(post)
         # Undated input makes a later stop unverifiable, even if subsequent posts have dates.
         source = max(reversed(inputs), key=lambda post: stamp(post.get("created_at")) or undated)
-        group = [row for row in sessions if row["host"] == host]
-        result = {"host": host, "sessions": sorted(members[host]), "state": "unknown", "source": source["id"]}
+        result = {"host": host, "sessions": sorted(members), "state": "unknown", "source": source["id"]}
         reasons = []
         progress = []
         auth_failures = []
@@ -943,21 +965,15 @@ def idle_coverage(
             )
         if not group:
             reasons.append("missing registration")
-        elif len(group) != 1 or len(members[host]) != 1 or group[0]["session"] not in owners:
+        elif len(group) != 1 or group[0]["session"] not in owners:
             reasons.append("ambiguous registration")
         else:
             (row,) = group
             native = row.get("native") or {}
-            if host in expected:
-                _, attempt, member = expected[host]
-                sid = row["session"]
-                intended = member.get("resumed_session")
-                if (
-                    row.get("project") != attempt["project"]
-                    or attempt.get("dispatch_failure")
-                    or (intended != sid if intended else sid in member["prior_sessions"])
-                ):
-                    reasons.append("launch registration unconfirmed")
+            if host in expected and not matches_launch(row, expected[host]):
+                reasons.append("launch registration unconfirmed")
+            elif known is not None:
+                result["current_session"] = row["session"]
             if row["presence"] != "live":
                 reasons.append(row["presence"])
             if not row["delivery_enabled"]:
@@ -983,9 +999,10 @@ def idle_coverage(
         else:
             result["state"] = "working" if working_sessions else "idle"
         hosts.append(result)
-    known = known and members.keys() <= expected.keys()
+    known = bool(known and attributed and groups.keys() <= expected.keys())
     return {
         "roster_known": known,
+        "retired_sessions": sorted(retired),
         "hosts": hosts,
         "idle": "all_idle"
         if known and hosts and not activity["blockers"] and all(host["state"] == "idle" for host in hosts)

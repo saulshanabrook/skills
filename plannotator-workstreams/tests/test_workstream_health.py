@@ -498,6 +498,28 @@ class ActiveIdleTest(unittest.TestCase):
         )
         self.assertIn("no idle boundary after input", agy["reasons"])
 
+    def test_only_witnessed_disabled_prior_roots_leave_current_coverage(self):
+        current = self.sessions[2]
+        previous = str(UUID(int=9))
+        self.messages.insert(
+            0,
+            record("history", "11:00", "Earlier work.", author={"kind": "agent", "host": "codex", "session": previous}),
+        )
+        older = current | {"session": previous, "delivery_enabled": False}
+        self.sessions.append(older)
+        self.assertIn("ambiguous registration", self.snapshot()["activity"]["hosts"][2]["reasons"])
+        self.members["codex"]["prior_sessions"] = [previous]
+        self.launch.write_text(json.dumps(self.receipt))
+        activity = self.snapshot()["activity"]
+        self.assertEqual(activity["idle"], "all_idle")
+        self.assertEqual(activity["retired_sessions"], [("codex", previous)])
+        self.sessions.pop()
+        self.assertEqual(self.snapshot()["activity"]["idle"], "all_idle")
+        self.sessions.append(older)
+        self.receipt["dispatch_failure"] = {"returncode": 1}
+        self.launch.write_text(json.dumps(self.receipt))
+        self.assertIn("ambiguous registration", self.snapshot()["activity"]["hosts"][2]["reasons"])
+
     def test_pending_delivery_child_or_unconfirmed_host_never_shrinks_quorum(self):
         first = self.sessions[0]
         for replacement in (
