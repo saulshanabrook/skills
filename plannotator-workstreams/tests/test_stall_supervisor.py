@@ -1593,3 +1593,58 @@ def test_unreadable_launch_directory_is_not_evidence_of_absence(running):
         send.assert_not_called()
     finally:
         startup.chmod(0o700)
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_status_command_keeps_original_hostless_handoff_owner(running, monkeypatch, capsys):
+    from plannotator_workstreams import workspace
+
+    worker, root, member, journal, window, _, _, _ = running
+    launch = worker.roster / "startup" / "test.json"
+    receipt = json.loads(launch.read_text())
+    receipt["hosts"]["codex"]["prior_sessions"].append(SECOND_CODEX)
+    team.save(launch, receipt)
+    (member.parent / SECOND_CODEX).mkdir()
+    messages = [
+        event(
+            SOURCE,
+            "2026-11-30T09:00:00Z",
+            body="Handoff: prior accept Original assignment",
+            author={"kind": "agent", "session": SECOND_CODEX},
+        ),
+        event(
+            "msg_new",
+            "2026-11-30T10:30:00Z",
+            body="Handoff: prior accept Later assignment",
+            author={"kind": "agent", "host": "codex", "session": SID},
+        ),
+    ]
+    replace_fixture_posts(window, journal, (member,), messages)
+    monkeypatch.setattr(workspace, "resolve_status_target", lambda *_: (THREAD, root))
+    monkeypatch.setattr(workspace.subprocess, "check_output", lambda *args, **kwargs: str(root))
+    monkeypatch.setattr(workspace, "status_appends", lambda *_: (messages, None))
+    workspace.status_command(THREAD, as_json=True)
+    status = json.loads(capsys.readouterr().out)
+    assert status["handoffs"][0]["owner"] == {"host": "codex", "session": SECOND_CODEX}
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_unreadable_prior_registration_is_not_proof_delivery_is_disabled(running):
+    worker, _, member, _, _, _, send, _ = running
+    registration = write_codex_auth_failure(member)
+    old = member.parent / SECOND_CODEX
+    old.mkdir()
+    team.save(old / "registration.json", registration | {"session": SECOND_CODEX})
+    (old / "enabled").touch()
+    launch = worker.roster / "startup" / "test.json"
+    receipt = json.loads(launch.read_text())
+    receipt["hosts"]["codex"]["prior_sessions"].append(SECOND_CODEX)
+    team.save(launch, receipt)
+    old.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            (old / "enabled").stat()
+        worker.tick(None)
+        send.assert_not_called()
+    finally:
+        old.chmod(0o700)

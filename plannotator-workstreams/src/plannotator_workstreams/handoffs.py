@@ -5,6 +5,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from stat import S_ISREG
 from uuid import UUID
 
 from . import team
@@ -52,11 +53,22 @@ def registered_by_session(owners: Iterable[Owner | None]) -> dict[str, Owner]:
 
 
 def enabled_owners(roster: Path) -> set[Owner]:
-    return {
-        owner
-        for marker in roster.glob("*/*/enabled")
-        if marker.is_file() and (owner := native_owner(marker.parent.parent.name, marker.parent.name))
-    }
+    """List enabled delivery roots without treating unreadable markers as absent."""
+    enabled = set()
+    for host in team.HOSTS:
+        try:
+            members = list((roster / host).iterdir())
+        except FileNotFoundError:
+            continue
+        for member in members:
+            if not (owner := native_owner(host, member.name)):
+                continue
+            try:
+                if S_ISREG((member / "enabled").stat().st_mode):
+                    enabled.add(owner)
+            except FileNotFoundError:
+                continue
+    return enabled
 
 
 def registrations(

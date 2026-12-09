@@ -35,7 +35,7 @@ from .session_live import is_session_live
 from .startup_health import HELLO
 from .team import send_launcher_message
 from .workstream_audit import observe
-from .workstream_health import age, health_question_records
+from .workstream_health import age, health_question_records, historical_handoff_owners, launch_members
 from .workstream_monitor import monitor
 from .workstream_quota import cached_quota, show_quota
 
@@ -832,6 +832,7 @@ def status_evidence(
     *,
     cards_available: bool,
     owners: Mapping[str, Owner],
+    handoff_owners: Mapping[str, Owner] | None = None,
 ) -> tuple[team.DecisionEntries, dict[str, Any]]:
     """Derive retained diagnostic facts at one append boundary."""
     for index, message in enumerate(messages, start=1):
@@ -883,7 +884,9 @@ def status_evidence(
         "open_questions": list(open_questions.values()),
         "handoffs": [
             {"id": handoff_id, **asdict(handoff)}
-            for handoff_id, handoff in project_handoffs(prefix, registered_sessions=owners).items()
+            for handoff_id, handoff in project_handoffs(
+                prefix, registered_sessions=owners if handoff_owners is None else handoff_owners
+            ).items()
             if handoff.state == "open"
         ],
     }
@@ -1182,10 +1185,13 @@ def status_command(
 
     observation = observe(record, inspect_native=as_json, bounded_native=not as_json, data_dir=data_dir)
     owners = registered_by_session(native_owner(row["host"], row["session"]) for row in observation["sessions"])
-    entries, evidence = status_evidence(messages, cards_available=True, owners=owners)
+    now = stamp(observation["as_of"])
+    roster = team.roster_dir(thread)
+    expected, _ = launch_members(roster, now) if now is not None else ({}, False)
+    handoff_owners = historical_handoff_owners(roster, owners.values(), expected)
+    entries, evidence = status_evidence(messages, cards_available=True, owners=owners, handoff_owners=handoff_owners)
     if degraded := stall_supervisor.degraded_status(thread, project):
         observation["stall_supervisor"] = degraded
-    now = stamp(observation["as_of"])
     observation["quota"] = cached_quota(now) if now is not None else {}
     posts = {post["id"]: post for post in messages}
     sessions = {(row["host"], row["session"]): row for row in observation["sessions"]}

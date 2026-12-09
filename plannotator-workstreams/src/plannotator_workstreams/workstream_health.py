@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -874,6 +874,24 @@ class CoverageRoster:
     historical_owners: dict[str, Owner]
 
 
+def historical_handoff_owners(
+    roster: Path,
+    registered: Iterable[Owner | None],
+    expected: Mapping[str, tuple[datetime, dict[str, Any], dict[str, Any]]],
+) -> dict[str, Owner]:
+    return registered_by_session(
+        [
+            *registered,
+            *(native_owner(path.parent.name, path.name) for path in roster.glob("*/*")),
+            *(
+                native_owner(host, session)
+                for host, launch in expected.items()
+                for session in launch[2]["prior_sessions"]
+            ),
+        ]
+    )
+
+
 def coverage_roster(thread: str, sessions: Sequence[dict[str, Any]], now: datetime) -> CoverageRoster:
     roster = team.roster_dir(thread)
     expected, known = launch_members(roster, now)
@@ -882,18 +900,18 @@ def coverage_roster(thread: str, sessions: Sequence[dict[str, Any]], now: dateti
     for row in sessions:
         groups[row["host"]].append(row)
         members[row["host"]].add(row["session"])
-    directories = {owner for path in roster.glob("*/*") if (owner := native_owner(path.parent.name, path.name))}
-    enabled = enabled_owners(roster)
+    try:
+        enabled = enabled_owners(roster)
+    except OSError:
+        enabled = set()
+        known = None
     for owner in enabled:
         # An incomplete or foreign registration on an enabled path can still contradict a sole root.
         members[owner.host].add(owner.session)
 
     retired = set()
-    historical: list[Owner | None] = list(directories)
-    historical.extend(native_owner(row["host"], row["session"]) for row in sessions)
     for host, launch in expected.items():
         prior = [native_owner(host, session) for session in launch[2]["prior_sessions"]]
-        historical.extend(prior)
         if known is None:
             continue
         replacements = [row for row in groups[host] if row["delivery_enabled"] and matches_launch(row, launch)]
@@ -909,7 +927,10 @@ def coverage_roster(thread: str, sessions: Sequence[dict[str, Any]], now: dateti
             )
             members[host].difference_update(session for name, session in retired if name == host)
             groups[host] = [row for row in groups[host] if (host, row["session"]) not in retired]
-    return CoverageRoster(expected, known, members, groups, retired, registered_by_session(historical))
+    historical = historical_handoff_owners(
+        roster, (native_owner(row["host"], row["session"]) for row in sessions), expected
+    )
+    return CoverageRoster(expected, known, members, groups, retired, historical)
 
 
 def idle_coverage(

@@ -341,12 +341,16 @@ class Supervisor:
                 for row in registrations(self.thread, journal, project=self.project).values()
                 if row.host == "codex" and (row.host, row.session) not in retired
             }
+            try:
+                enabled_codex = {row for row in enabled_owners(self.roster) if row.host == "codex"}
+            except OSError:
+                return
             if (
                 fresh["state"] != "active"
                 or fresh.get("person_wait")
                 or verified.get("current_session") != session
                 or registered != {owner}
-                or {row for row in enabled_owners(self.roster) if row.host == "codex"} != {owner}
+                or enabled_codex != {owner}
                 or not timedelta(0) <= datetime.now(UTC) - sampled_at <= MAX_SAMPLE_AGE
             ):
                 return
@@ -464,8 +468,12 @@ class Supervisor:
                 if (row.host, row.session) in retired
             ):
                 return
+            try:
+                enabled = enabled_owners(self.roster)
+            except OSError:
+                return
             if (
-                enabled_owners(self.roster) != set(fresh.candidate.participants)
+                enabled != set(fresh.candidate.participants)
                 or team.watcher_status(self.roster / owner.host / owner.session) != "running"
             ):
                 return
