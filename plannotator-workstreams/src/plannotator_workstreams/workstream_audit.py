@@ -160,7 +160,10 @@ def observe(
         "pending_pieces": snapshot["pending_pieces"],
         "native_checked": inspect_native or bounded_native,
     }
-    ambiguous = sorted(host for host, row in coverage.items() if "ambiguous registration" in row.get("reasons", ()))
+    ambiguous = sorted(
+        set(snapshot["ambiguous_registrations"])
+        | {host for host, row in coverage.items() if "ambiguous registration" in row.get("reasons", ())}
+    )
     if ambiguous:
         result["ambiguous_registrations"] = ambiguous
     if inspect_native:

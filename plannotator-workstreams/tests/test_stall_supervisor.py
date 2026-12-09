@@ -15,6 +15,7 @@ import pytest
 from plannotator_workstreams import stall_supervisor as stalls
 from plannotator_workstreams import team, workstream_health
 from plannotator_workstreams.handoffs import Owner
+from plannotator_workstreams.workspace import status_diagnostics
 from plannotator_workstreams.workstream_audit import observe
 
 THREAD = "msg_stall"
@@ -1410,3 +1411,185 @@ def test_unknown_coverage_after_window_error_keeps_degraded_start(running, monke
         "reason": "Stall supervision cannot verify native idle coverage.",
     }
     send.assert_not_called()
+
+
+SECOND_CODEX = str(UUID(int=8))
+
+
+def write_codex_auth_failure(member):
+    registration = json.loads((member / "registration.json").read_text())
+    log = Path(registration["log"])
+    header, terminal = [json.loads(line) for line in log.read_text().splitlines()]
+    terminal["payload"]["error"] = {"codex_error_info": "unauthorized"}
+    log.write_text(json.dumps(header) + "\n" + json.dumps(terminal) + "\n")
+    return registration
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+@pytest.mark.parametrize("other_reg", ["missing", "foreign_project"])
+def test_enabled_second_codex_without_matching_registration_still_suppresses_auth(running, other_reg):
+    worker, root, member, journal, window, clock, send, _ = running
+    registration = write_codex_auth_failure(member)
+    window["project"] = {"root": str(root)}
+    other = member.parent / SECOND_CODEX
+    other.mkdir()
+    (other / "enabled").touch()
+    if other_reg == "foreign_project":
+        team.save(other / "registration.json", registration | {"session": SECOND_CODEX, "project": str(root.parent)})
+    history = event(
+        "msg_other",
+        "2026-11-30T12:06:00Z",
+        author={"kind": "agent", "host": "codex", "session": SECOND_CODEX},
+        body="Observed reply from the other Codex pane.",
+    )
+    replace_fixture_posts(window, journal, (member,), [window["messages"][0], history])
+    worker.tick(None)
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_status_retains_ambiguity_without_active_work(running):
+    _, _, member, journal, window, clock, _, _ = running
+    registration = write_codex_auth_failure(member)
+    other = member.parent / SECOND_CODEX
+    other.mkdir()
+    (other / "enabled").touch()
+    team.save(other / "registration.json", registration | {"session": SECOND_CODEX})
+    messages = [
+        window["messages"][0],
+        event(
+            "msg_done",
+            "2026-11-30T12:07:00Z",
+            body="all finished",
+            author={"kind": "agent", "host": "codex", "session": SID},
+        ),
+    ]
+    replace_fixture_posts(window, journal, (member,), messages)
+    status = observe(window, now=clock.now(), inspect_native=True)
+    assert status["state"] == "settled"
+    assert status["ambiguous_registrations"] == ["codex"]
+    assert any("Multiple registrations" in line for line in status_diagnostics(status))
+
+
+@pytest.mark.parametrize("running", ["agy"], indirect=True)
+def test_explicit_peer_with_no_local_registration_keeps_quorum_unknown(running):
+    worker, _, member, journal, window, clock, send, _ = running
+    peer = event(
+        "msg_other",
+        "2026-11-30T12:07:00Z",
+        body="A second host responds to the active handoff.",
+        author={"kind": "agent", "host": "codex", "session": SECOND_CODEX},
+    )
+    replace_fixture_posts(window, journal, (member,), [window["messages"][0], peer])
+    previous, _ = worker.tick(None)
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    worker.tick(previous)
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_hostless_recorded_handoff_survives_registration_loss(running):
+    worker, _, member, journal, window, clock, _, _ = running
+    registration = json.loads((member / "registration.json").read_text())
+    launch = worker.roster / "startup" / "test.json"
+    receipt = json.loads(launch.read_text())
+    receipt["hosts"]["codex"]["prior_sessions"].append(SECOND_CODEX)
+    team.save(launch, receipt)
+    old_member = member.parent / SECOND_CODEX
+    old_member.mkdir()
+    old_registration = old_member / "registration.json"
+    team.save(old_registration, registration | {"session": SECOND_CODEX})
+    messages = [
+        event(
+            SOURCE,
+            "2026-11-30T09:00:00Z",
+            body="Handoff: prior accept Original assignment",
+            author={"kind": "agent", "session": SECOND_CODEX},
+        ),
+        event(
+            "msg_hello",
+            "2026-11-30T10:30:00Z",
+            body="Hello: registered and subscribed",
+            author={"kind": "agent", "host": "codex", "session": SID},
+        ),
+    ]
+    replace_fixture_posts(window, journal, (member,), messages)
+    active = workstream_health.stall_evidence(window, clock.now())
+    assert active["basis"] == "handoff prior"
+    old_registration.unlink()
+    active = workstream_health.stall_evidence(window, clock.now())
+    assert active["basis"] == "handoff prior"
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_final_reread_must_confirm_recovery_to_rearm_auth(running):
+    worker, root, member, _, window, clock, send, _ = running
+    registration = write_codex_auth_failure(member)
+    log = Path(registration["log"])
+    first_outage = log.read_text()
+    worker.tick(None)
+    send.assert_called_once()
+    old_advisory = stalls.lease_state(worker.path, root)["advisories"][SID]
+    base_turn = {"type": "task_complete", "thread_id": SID}
+    recovery = {
+        "type": "event_msg",
+        "timestamp": (NOW + timedelta(seconds=1)).isoformat(),
+        "payload": base_turn | {"turn_id": "recovery"},
+    }
+    failure = {
+        "type": "event_msg",
+        "timestamp": (NOW + timedelta(seconds=2)).isoformat(),
+        "payload": base_turn | {"turn_id": "new-failure", "error": {"codex_error_info": "unauthorized"}},
+    }
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    remains_unrecovered = first_outage + json.dumps(failure) + "\n"
+    log.write_text(first_outage + json.dumps(recovery) + "\n" + json.dumps(failure) + "\n")
+    read = team.read_window_decisions
+    initial_count = read.call_count
+
+    def final_window(*args):
+        if read.call_count == initial_count + 2:
+            log.write_text(remains_unrecovered)
+        return window
+
+    read.side_effect = final_window
+    worker.tick(None)
+    send.assert_called_once()
+    assert stalls.lease_state(worker.path, root)["advisories"][SID] == old_advisory
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_final_registration_read_must_still_show_unique_codex(running, monkeypatch):
+    worker, _, member, _, _, _, send, _ = running
+    registration = write_codex_auth_failure(member)
+    lookup = stalls.registrations
+    lookup_count = 0
+
+    def join_during_final_lookup(*args, **kwargs):
+        nonlocal lookup_count
+        lookup_count += 1
+        if lookup_count == 2:
+            other = member.parent / SECOND_CODEX
+            other.mkdir()
+            team.save(other / "registration.json", registration | {"session": SECOND_CODEX})
+            (other / "enabled").touch()
+        return lookup(*args, **kwargs)
+
+    monkeypatch.setattr(stalls, "registrations", join_during_final_lookup)
+    worker.tick(None)
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("running", ["codex"], indirect=True)
+def test_unreadable_launch_directory_is_not_evidence_of_absence(running):
+    worker, _, member, _, _, _, send, _ = running
+    write_codex_auth_failure(member)
+    startup = worker.roster / "startup"
+    startup.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            list(startup.iterdir())
+        worker.tick(None)
+        send.assert_not_called()
+    finally:
+        startup.chmod(0o700)

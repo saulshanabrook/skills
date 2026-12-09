@@ -6,6 +6,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
@@ -16,6 +17,7 @@ from .handoffs import (
     HANDOFF_ID,
     Handoff,
     Owner,
+    enabled_owners,
     journal_owner,
     message_owner,
     native_owner,
@@ -823,7 +825,13 @@ def launch_members(
     expected = {}
     known = False
     try:
-        for path in sorted((roster / "startup").glob("*.json")):
+        receipts = sorted(path for path in (roster / "startup").iterdir() if path.suffix == ".json")
+    except FileNotFoundError:
+        return {}, False
+    except OSError:
+        return {}, None
+    try:
+        for path in receipts:
             attempt = json.loads(path.read_text())
             started = stamp(attempt["started_at"])
             if started is None or attempt["attempt_id"] != path.stem:
@@ -856,36 +864,62 @@ def matches_launch(row: dict[str, Any], launch: tuple[datetime, dict[str, Any], 
     )
 
 
+@dataclass
+class CoverageRoster:
+    expected: dict[str, tuple[datetime, dict[str, Any], dict[str, Any]]]
+    known: bool | None
+    members: dict[str, set[str]]
+    groups: dict[str, list[dict[str, Any]]]
+    retired: set[tuple[str, str]]
+    historical_owners: dict[str, Owner]
+
+
+def coverage_roster(thread: str, sessions: Sequence[dict[str, Any]], now: datetime) -> CoverageRoster:
+    roster = team.roster_dir(thread)
+    expected, known = launch_members(roster, now)
+    groups = defaultdict(list)
+    members = defaultdict(set)
+    for row in sessions:
+        groups[row["host"]].append(row)
+        members[row["host"]].add(row["session"])
+    directories = {owner for path in roster.glob("*/*") if (owner := native_owner(path.parent.name, path.name))}
+    enabled = enabled_owners(roster)
+    for owner in enabled:
+        # An incomplete or foreign registration on an enabled path can still contradict a sole root.
+        members[owner.host].add(owner.session)
+
+    retired = set()
+    historical: list[Owner | None] = list(directories)
+    historical.extend(native_owner(row["host"], row["session"]) for row in sessions)
+    for host, launch in expected.items():
+        prior = [native_owner(host, session) for session in launch[2]["prior_sessions"]]
+        historical.extend(prior)
+        if known is None:
+            continue
+        replacements = [row for row in groups[host] if row["delivery_enabled"] and matches_launch(row, launch)]
+        if len(replacements) == 1:
+            current = replacements[0]["session"]
+            retired.update(
+                (host, owner.session)
+                for owner in prior
+                if owner
+                and owner.session != current
+                and owner not in enabled
+                and not any(row["session"] == owner.session and row["delivery_enabled"] for row in groups[host])
+            )
+            members[host].difference_update(session for name, session in retired if name == host)
+            groups[host] = [row for row in groups[host] if (host, row["session"]) not in retired]
+    return CoverageRoster(expected, known, members, groups, retired, registered_by_session(historical))
+
+
 def idle_coverage(
     thread: dict[str, Any],
     activity: dict[str, Any],
-    sessions: Sequence[dict[str, Any]],
+    roster: CoverageRoster,
     handoffs: Mapping[str, Handoff],
     now: datetime,
 ) -> dict[str, Any]:
-    roster = team.roster_dir(thread["thread_id"])
-    expected, known = launch_members(roster, now)
-    groups = defaultdict(list)
-    for row in sessions:
-        groups[row["host"]].append(row)
-    retired = set()
-    for host, group in groups.items():
-        launch = expected.get(host)
-        if not launch or known is None:
-            continue
-        replacements = [row for row in group if row["delivery_enabled"] and matches_launch(row, launch)]
-        if len(replacements) == 1:
-            prior = launch[2]["prior_sessions"]
-            retired.update(
-                (host, row["session"]) for row in group if not row["delivery_enabled"] and row["session"] in prior
-            )
-            groups[host] = [row for row in group if (host, row["session"]) not in retired]
-    historical = [native_owner(row["host"], row["session"]) for row in sessions]
-    historical.extend(native_owner(path.parent.name, path.name) for path in roster.glob("*/*"))
-    historical.extend(
-        native_owner(host, session) for host, launch in expected.items() for session in launch[2]["prior_sessions"]
-    )
-    owners = registered_by_session(historical)
+    owners = roster.historical_owners
     messages = [
         post
         for post in thread["messages"]
@@ -902,13 +936,18 @@ def idle_coverage(
     start = next(i for i, post in enumerate(messages) if post["id"] == activity["source"])
     hosts = []
     undated = datetime.max.replace(tzinfo=UTC)
-    attributed = all(
-        post["author"]["kind"] != "agent" or not post["author"].get("session") or message_owner(post, owners)
-        for post in messages[start:]
-    )
-    for host in sorted(groups.keys() | expected.keys()):
-        group = groups[host]
-        members = {row["session"] for row in group}
+    memberships = {host: ids.copy() for host, ids in roster.members.items()}
+    attributed = True
+    for post in messages[start:]:
+        if post["author"]["kind"] != "agent" or not post["author"].get("session"):
+            continue
+        if (who := message_owner(post, owners)) is None:
+            attributed = False
+        elif (who.host, who.session) not in roster.retired:
+            memberships.setdefault(who.host, set()).add(who.session)
+    for host in sorted(memberships.keys() | roster.expected.keys()):
+        group = roster.groups.get(host, ())
+        members = memberships.get(host, set())
         inputs = [messages[start]]
         assigned = {h.obligation_source for h in handoffs.values() if h.state == "open" and h.owner.host == host}
         for post in messages[start + 1 :]:
@@ -965,14 +1004,14 @@ def idle_coverage(
             )
         if not group:
             reasons.append("missing registration")
-        elif len(group) != 1 or group[0]["session"] not in owners:
+        elif len(group) != 1 or len(members) != 1 or group[0]["session"] not in owners:
             reasons.append("ambiguous registration")
         else:
             (row,) = group
             native = row.get("native") or {}
-            if host in expected and not matches_launch(row, expected[host]):
+            if host in roster.expected and not matches_launch(row, roster.expected[host]):
                 reasons.append("launch registration unconfirmed")
-            elif known is not None:
+            elif roster.known is not None:
                 result["current_session"] = row["session"]
             if row["presence"] != "live":
                 reasons.append(row["presence"])
@@ -999,10 +1038,10 @@ def idle_coverage(
         else:
             result["state"] = "working" if working_sessions else "idle"
         hosts.append(result)
-    known = bool(known and attributed and groups.keys() <= expected.keys())
+    known = bool(roster.known and attributed and memberships.keys() <= roster.expected.keys())
     return {
         "roster_known": known,
-        "retired_sessions": sorted(retired),
+        "retired_sessions": sorted(roster.retired),
         "hosts": hosts,
         "idle": "all_idle"
         if known and hosts and not activity["blockers"] and all(host["state"] == "idle" for host in hosts)
@@ -1053,7 +1092,8 @@ def stall_evidence(thread: dict[str, Any], now: datetime) -> dict[str, Any]:
     thread, unknown_questions = health_question_records(thread)
     sessions = runtime_and_usage(thread, now, capture_root=True)
     owners = registered_by_session(native_owner(row["host"], row["session"]) for row in sessions)
-    handoffs = project_handoffs(thread["messages"], registered_sessions=owners)
+    roster = coverage_roster(thread["thread_id"], sessions, now)
+    handoffs = project_handoffs(thread["messages"], registered_sessions=roster.historical_owners)
     entries = team.decision_entries(thread)
     activity = workstream_activity(
         thread["messages"],
@@ -1066,7 +1106,8 @@ def stall_evidence(thread: dict[str, Any], now: datetime) -> dict[str, Any]:
         pending=pending_piece_rounds(thread["messages"], entries, owners, now),
     )
     if activity["state"] == "active":
-        activity.update(idle_coverage(thread, activity, sessions, handoffs, now))
+        activity.update(idle_coverage(thread, activity, roster, handoffs, now))
+        activity["historical_owners"] = roster.historical_owners
         activity["person_wait"] = bool(unknown_questions) or any(
             QUESTION_STATES.get(card["state"], UNKNOWN_QUESTION_STATE)[2]
             for post in thread["messages"]
@@ -1093,7 +1134,8 @@ def health_snapshot(
     owners = registered_by_session(registered)
     asks = asks_without_reply(thread["messages"], owners, thread["thread_id"])
     governance.extend(asks)
-    handoffs = project_handoffs(thread["messages"], registered_sessions=owners)
+    roster = coverage_roster(thread["thread_id"], sessions, now)
+    handoffs = project_handoffs(thread["messages"], registered_sessions=roster.historical_owners)
     stopped, coverage = handoff_findings(thread["messages"], registered, owners, handoffs, now)
     activity = workstream_activity(thread["messages"], entries, handoffs, owners, asks, thread["thread_id"])
     activity["blockers"].extend({"reason": "malformed native question", "source": mid} for mid in unknown_questions)
@@ -1103,7 +1145,7 @@ def health_snapshot(
         activity["blockers"].extend(
             {"reason": row["type"], "host": row["host"], "attempt": row["attempt_id"]} for row in startup
         )
-        activity.update(idle_coverage(thread, activity, sessions, handoffs, now))
+        activity.update(idle_coverage(thread, activity, roster, handoffs, now))
         if activity["idle"] == "all_idle":
             findings.append({"type": "all_idle", "source": activity["source"]})
     return {
@@ -1118,6 +1160,7 @@ def health_snapshot(
         if thread.get("resolved_at")
         else pending_piece_rounds(thread["messages"], entries, owners, now),
         "activity": activity,
+        "ambiguous_registrations": sorted(host for host, ids in roster.members.items() if len(ids) > 1),
         "handoff_coverage": coverage,
     }
 

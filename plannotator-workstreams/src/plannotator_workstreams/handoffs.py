@@ -51,6 +51,14 @@ def registered_by_session(owners: Iterable[Owner | None]) -> dict[str, Owner]:
     return {session: next(iter(group)) for session, group in matches.items() if len(group) == 1}
 
 
+def enabled_owners(roster: Path) -> set[Owner]:
+    return {
+        owner
+        for marker in roster.glob("*/*/enabled")
+        if marker.is_file() and (owner := native_owner(marker.parent.parent.name, marker.parent.name))
+    }
+
+
 def registrations(
     thread: str, journal: Path, *, project: Path | None = None, known_sessions: set[str] | None = None
 ) -> dict[str, Owner]:

@@ -16,7 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 from . import team
-from .handoffs import Handoff, Owner, project_handoffs, registrations
+from .handoffs import Handoff, Owner, enabled_owners, project_handoffs, registrations
 from .native_idle import CodexTerminal, agy_idle, codex_idle, file_version, stamp
 from .workstream_health import STATUS_LOG_BYTES, STATUS_NATIVE_SECONDS, stall_evidence, topic_refs
 from .workstream_quota import refresh_quota
@@ -97,7 +97,9 @@ def candidate_for(
         return None
     last_progress = max(value for value in progress if value is not None)
     basis = observation["basis"]
-    handoffs = project_handoffs(thread["messages"], registered_sessions=registered)
+    handoffs = project_handoffs(
+        thread["messages"], registered_sessions=observation.get("historical_owners", registered)
+    )
     assigned = {handoff.owner for handoff in scoped_handoffs(posts, source, basis, handoffs)}
     if not assigned:
         if not isinstance(basis, str) or basis.startswith("handoff "):
@@ -316,18 +318,13 @@ class Supervisor:
                 return
             advisories = state.get("advisories", {})
             previous = advisories.get(session)
-            if previous and (began := stamp(previous["at"])) and recovered and began < recovered <= sampled_at:
-                del advisories[session]
-                team.save(self.path, state)
-                previous = None
-            if (
-                failed_at is None
-                or failed_at > sampled_at
-                or recovered is not None
-                and recovered >= failed_at
-                or previous
-                and previous.get("receipt")
-                or not enabled.is_file()
+            began = stamp(previous["at"]) if previous else None
+            recovery_seen = began is not None and recovered is not None and began < recovered <= sampled_at
+            failure_seen = (
+                failed_at is not None and failed_at <= sampled_at and (not recovered or recovered < failed_at)
+            )
+            if not enabled.is_file() or not (
+                recovery_seen or failure_seen and (not previous or not previous.get("receipt"))
             ):
                 return
             current = team.read_window_decisions(self.inbox, self.thread, self.project)
@@ -336,17 +333,31 @@ class Supervisor:
             reread = self.coverage(current)
             if reread is None:
                 return
-            fresh, _ = reread
+            fresh, fresh_at = reread
             verified = next((row for row in fresh.get("hosts", ()) if row["host"] == "codex"), {})
+            retired = set(fresh.get("retired_sessions", ()))
+            registered = {
+                row
+                for row in registrations(self.thread, journal, project=self.project).values()
+                if row.host == "codex" and (row.host, row.session) not in retired
+            }
             if (
                 fresh["state"] != "active"
                 or fresh.get("person_wait")
                 or verified.get("current_session") != session
-                or failed not in verified.get("auth_failures", ())
-                or not enabled.is_file()
-                or registrations(self.thread, journal, project=self.project).get(session) != owner
+                or registered != {owner}
+                or {row for row in enabled_owners(self.roster) if row.host == "codex"} != {owner}
                 or not timedelta(0) <= datetime.now(UTC) - sampled_at <= MAX_SAMPLE_AGE
             ):
+                return
+            if recovery_seen:
+                confirmed = stamp(verified.get("successful_turns", {}).get(session))
+                if confirmed is None or recovered is None or not recovered <= confirmed <= fresh_at:
+                    return
+                del advisories[session]
+                team.save(self.path, state)
+                previous = None
+            if failed_at is None or not failure_seen or failed not in verified.get("auth_failures", ()):
                 return
             if previous is None:
                 previous = {
@@ -454,10 +465,7 @@ class Supervisor:
             ):
                 return
             if (
-                any(
-                    not (self.roster / row.host / row.session / "enabled").is_file()
-                    for row in fresh.candidate.participants
-                )
+                enabled_owners(self.roster) != set(fresh.candidate.participants)
                 or team.watcher_status(self.roster / owner.host / owner.session) != "running"
             ):
                 return
