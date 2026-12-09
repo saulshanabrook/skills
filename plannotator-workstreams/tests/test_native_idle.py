@@ -142,6 +142,10 @@ class NativeIdleTests(unittest.TestCase):
                     self.assertTrue(observed["working"])
                     self.assertIsNone(observed["idle_completion"])
                     self.assertEqual(observed["progress_at"], LATER)
+                # A fresh modification time does not tie the active row to the new input.
+                db.execute(
+                    "UPDATE conversation_summaries SET last_modified_time=? WHERE conversation_id='root'", (LATER,)
+                )
                 rows.append({"type": "USER_INPUT", "created_at": LATER})
                 self.log.write_text("".join(json.dumps(row) + "\n" for row in rows))
                 observed = native_observations(self.log, "agy", "root", NOW)

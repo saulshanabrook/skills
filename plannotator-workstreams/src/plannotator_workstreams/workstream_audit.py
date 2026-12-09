@@ -80,8 +80,9 @@ def observe(
 ) -> dict[str, Any]:
     """Live evidence, optionally using the status view's bounded native read."""
     now = now or datetime.now(UTC)
-    options = {"data_dir": data_dir} if data_dir is not None else {}
-    sessions = runtime_and_usage(thread, now, include_native=inspect_native, bounded_native=bounded_native, **options)
+    sessions = runtime_and_usage(
+        thread, now, include_native=inspect_native, bounded_native=bounded_native, data_dir=data_dir
+    )
     snapshot = health_snapshot(thread, now=now, sessions=sessions, entries=entries)
     activity = snapshot["activity"]
     visible = {(row["host"], row["sessions"][0]): row for row in activity.get("hosts", ()) if len(row["sessions"]) == 1}

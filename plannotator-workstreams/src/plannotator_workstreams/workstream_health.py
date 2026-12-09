@@ -149,7 +149,7 @@ def native_observations(
     *,
     deadline: float | None = None,
     confirm_idle: bool = True,
-    root_only: bool = False,
+    capture_root: bool = False,
 ) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     read_limit = STATUS_LOG_BYTES if deadline is not None else NATIVE_LOG_BYTES
@@ -295,13 +295,8 @@ def native_observations(
                     elif confirm_idle and (root_end := root.terminal):
                         if root_end.kind == "task_complete" and not root_end.late_children:
                             completion = {"kind": root_end.kind, "at": root_end.at.isoformat()}
-                        idle = codex_idle(
-                            path, session, root_end, now, read_limit, deadline=deadline, root_only=root_only
-                        )
+                        idle = codex_idle(path, session, root_end, now, read_limit, deadline=deadline)
             elif host == "agy":
-                # A truncated tail with no user input cannot bound a lagging summary to this turn.
-                if latest_input is None and tail_only:
-                    latest_input = latest
                 observed = agy_idle(
                     path,
                     session,
@@ -310,7 +305,6 @@ def native_observations(
                     deadline=deadline,
                     observe_working=True,
                     latest_input=latest_input,
-                    root_only=root_only,
                 )
                 if observed and observed["kind"] == "working":
                     if observed_at := stamp(observed["at"]):
@@ -343,6 +337,8 @@ def native_observations(
         evidence["progress_at"] = progress.isoformat()
     if successful_turn_at:
         evidence["successful_turn_at"] = successful_turn_at.isoformat()
+    if idle and capture_root:
+        evidence["root_snapshot"] = (initial, latest)
     if (
         stable
         and confirm_idle
@@ -389,6 +385,7 @@ def runtime_and_usage(
     *,
     include_native: bool = True,
     bounded_native: bool = False,
+    capture_root: bool = False,
     data_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     sessions = []
@@ -441,7 +438,13 @@ def runtime_and_usage(
                 log = Path(registration["log"]).expanduser()
                 if log.is_absolute():
                     observations = native_observations(
-                        log, host, session, now, deadline=deadline, confirm_idle=include_native or presence == "live"
+                        log,
+                        host,
+                        session,
+                        now,
+                        deadline=deadline,
+                        confirm_idle=include_native or presence == "live",
+                        capture_root=capture_root,
                     )
                     if (
                         observations.get("auth_failure")
@@ -973,6 +976,8 @@ def idle_coverage(
                     reasons.append("no idle boundary after input")
                 else:
                     result["completion"] = completion
+                    if snapshot := native.get("root_snapshot"):
+                        result["root_snapshot"] = snapshot
         if reasons:
             result["reasons"] = reasons
         else:
@@ -1029,7 +1034,7 @@ def health_question_records(thread: dict[str, Any]) -> tuple[dict[str, Any], lis
 def stall_evidence(thread: dict[str, Any], now: datetime) -> dict[str, Any]:
     """Read affirmative idle and delivery evidence using the supervisor's explicit-stop policy."""
     thread, unknown_questions = health_question_records(thread)
-    sessions = runtime_and_usage(thread, now)
+    sessions = runtime_and_usage(thread, now, capture_root=True)
     owners = registered_by_session(native_owner(row["host"], row["session"]) for row in sessions)
     handoffs = project_handoffs(thread["messages"], registered_sessions=owners)
     entries = team.decision_entries(thread)

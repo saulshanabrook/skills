@@ -177,7 +177,7 @@ def agy_idle(
                     observe_working
                     and row[0] in ("CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_IDLE")
                     and row[1:3] == (1, 0)
-                    and (latest_input is None or latest_input <= modified)
+                    and (latest_input <= user_input if latest_input is not None else latest <= modified)
                 ):
                     # The active root can precede planner/tool records from the same turn.
                     return {"kind": "working", "at": modified.isoformat()}

@@ -804,7 +804,12 @@ def implementation(running, monkeypatch, request):
         return native(path, native_host, session, now, **options)
 
     monkeypatch.setattr(workstream_health, "native_observations", observation)
-    monkeypatch.setattr(stalls, "native_observations", observation)
+    owner_still_idle = worker.owner_still_idle
+
+    def still_idle(target, row):
+        return target == owner or owner_still_idle(target, row)
+
+    monkeypatch.setattr(worker, "owner_still_idle", still_idle)
     monkeypatch.setattr(
         workstream_health, "is_session_live", lambda reg: reg["session"] == owner.session or presence(reg)
     )
@@ -1286,34 +1291,72 @@ def test_recent_agy_native_progress_defers_advisory(running):
 
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
-def test_final_codex_root_read_rejects_new_queued_work(running):
-    worker, root, _, _, window, clock, send, _ = running
+@pytest.mark.parametrize("change", ["queued", "late_completion"])
+def test_final_codex_root_read_rejects_new_native_progress(running, change):
+    worker, root, member, _, window, clock, send, _ = running
+    clock.now.return_value += stalls.STALL_AFTER
     sample, _ = worker.tick(None)
+    assert sample.candidate.owner == Owner("codex", SID)
     clock.now.return_value += stalls.MIN_SAMPLE_GAP
     read = team.read_window_decisions
 
     def final_window(*args, **kwargs):
-        if read.call_count == 2:
+        if read.call_count != 3:
+            return window
+        if change == "queued":
             with closing(sqlite3.connect(root / "queue_1.sqlite")) as queue, queue:
                 queue.execute("INSERT INTO queued_items VALUES (?)", (SID,))
+        else:
+            log = Path(json.loads((member / "registration.json").read_text())["log"])
+            with log.open("a") as stream:
+                event = {
+                    "type": "event_msg",
+                    "timestamp": clock.now().isoformat(),
+                    "payload": {
+                        "type": "item_completed",
+                        "thread_id": SID,
+                        "turn_id": f"{SID}-turn",
+                        "item": {
+                            "type": "SubAgentActivity",
+                            "kind": "completed",
+                            "id": "child-activity",
+                            "agent_thread_id": str(UUID(int=2)),
+                        },
+                        "started_at_ms": int(CODEX_CHILD_END.timestamp() * 1000),
+                        "completed_at_ms": int(clock.now().timestamp() * 1000),
+                    },
+                }
+                stream.write(json.dumps(event) + "\n")
         return window
 
     read.side_effect = final_window
     worker.tick(sample)
+    assert read.call_count == 3
     send.assert_not_called()
     assert stalls.lease_state(worker.path, worker.project)["last_attempt"] is None
 
 
-@pytest.mark.parametrize("change", ["working", "expired", "unreadable", "none"])
+@pytest.mark.parametrize("change", ["working", "expired", "unreadable", "none", "large_record"])
 def test_final_owner_read_checks_progress_without_spending_cooldown(running, monkeypatch, change):
-    worker, root, _, _, window, clock, send, _ = running
+    worker, root, member, _, window, clock, send, _ = running
+    if change == "large_record":
+        log = Path(json.loads((member / "registration.json").read_text())["log"])
+        row = {
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-11-30T12:09:00Z",
+            "content": "x" * (workstream_health.STATUS_LOG_BYTES + 1),
+        }
+        with log.open("a") as stream:
+            stream.write(json.dumps(row) + "\n")
     sample, _ = worker.tick(None)
+    assert sample.candidate.owner == Owner("agy", SID)
     clock.now.return_value += stalls.MIN_SAMPLE_GAP
     before = clock.now()
     original_read = team.read_window_decisions
 
     def final_window(*args, **kwargs):
-        if original_read.call_count == 2:
+        if original_read.call_count == 3:
             if change == "working":
                 with closing(sqlite3.connect(root / "conversation_summaries.db")) as db, db:
                     db.execute("UPDATE conversation_summaries SET not_fully_idle=1")
@@ -1322,7 +1365,7 @@ def test_final_owner_read_checks_progress_without_spending_cooldown(running, mon
         return window
 
     original_read.side_effect = final_window
-    observe_native = stalls.native_observations
+    observe_native = worker.owner_still_idle
 
     def observe_owner(*args, **kwargs):
         result = observe_native(*args, **kwargs)
@@ -1330,10 +1373,11 @@ def test_final_owner_read_checks_progress_without_spending_cooldown(running, mon
             clock.now.return_value = before + stalls.MAX_SAMPLE_AGE + timedelta(seconds=1)
         return result
 
-    monkeypatch.setattr(stalls, "native_observations", observe_owner)
+    monkeypatch.setattr(worker, "owner_still_idle", observe_owner)
     worker.tick(sample)
+    assert original_read.call_count == 3
     state = stalls.lease_state(worker.path, worker.project)
-    if change == "none":
+    if change in {"none", "large_record"}:
         send.assert_called_once()
     else:
         send.assert_not_called()

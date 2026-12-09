@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from dataclasses import dataclass, replace
@@ -16,8 +17,8 @@ from uuid import uuid4
 
 from . import team
 from .handoffs import Handoff, Owner, project_handoffs, registrations
-from .native_idle import stamp
-from .workstream_health import STATUS_NATIVE_SECONDS, age, native_observations, stall_evidence, topic_refs
+from .native_idle import CodexTerminal, agy_idle, codex_idle, file_version, stamp
+from .workstream_health import STATUS_LOG_BYTES, STATUS_NATIVE_SECONDS, age, stall_evidence, topic_refs
 from .workstream_quota import refresh_quota
 
 SAMPLE_INTERVAL = 30
@@ -480,6 +481,44 @@ class Supervisor:
             raise ValueError(f"Stall {label} unconfirmed")
         return receipt["message_id"]
 
+    def owner_still_idle(self, owner: Owner, row: dict[str, Any]) -> bool:
+        """Refresh the exact native root against the transcript from the full idle sample."""
+        if not (snapshot := row.get("root_snapshot")):
+            return False
+        version, latest = snapshot
+        prior = row["completion"]
+        ended = stamp(prior["at"])
+        if ended is None:
+            return False
+        deadline = monotonic() + STATUS_NATIVE_SECONDS
+        now = datetime.now(UTC)
+        try:
+            registration = json.loads((self.roster / owner.host / owner.session / "registration.json").read_text())
+            log = Path(registration["log"]).expanduser()
+            if not log.is_absolute() or file_version(log) != version:
+                return False
+            if owner.host == "agy":
+                boundary = agy_idle(log, owner.session, latest, now, deadline=deadline, root_only=True)
+            else:
+                boundary = codex_idle(
+                    log,
+                    owner.session,
+                    CodexTerminal(prior["kind"], ended, {}),
+                    now,
+                    STATUS_LOG_BYTES,
+                    deadline=deadline,
+                    root_only=True,
+                )
+            return (
+                boundary is not None
+                and boundary["kind"] == prior["kind"]
+                and stamp(boundary["at"]) == ended
+                and file_version(log) == version
+                and monotonic() < deadline
+            )
+        except OSError, ValueError, KeyError, TypeError, sqlite3.Error:
+            return False
+
     def nudge(self, thread: team.InboxThread, journal: Path, sample: Sample) -> None:
         # Native reads can take time. Do them before the pause/send gate, and reject any intervening progress.
         coverage = self.coverage(thread)
@@ -519,27 +558,11 @@ class Supervisor:
                 or team.watcher_status(self.roster / owner.host / owner.session) != "running"
             ):
                 return
-            # Narrow the window between sampling native state and appending the wake.
             observed, _ = coverage
             (owner_row,) = (
                 row for row in observed["hosts"] if row["host"] == owner.host and row["sessions"] == [owner.session]
             )
-            try:
-                registration = json.loads((self.roster / owner.host / owner.session / "registration.json").read_text())
-                log = Path(registration["log"]).expanduser()
-                if not log.is_absolute():
-                    return
-                boundary = native_observations(
-                    log,
-                    owner.host,
-                    owner.session,
-                    datetime.now(UTC),
-                    deadline=monotonic() + STATUS_NATIVE_SECONDS,
-                    root_only=True,
-                ).get("idle_completion")
-            except OSError, ValueError, KeyError, TypeError:
-                return
-            if not boundary or any(boundary[key] != owner_row["completion"][key] for key in ("kind", "at")):
+            if not self.owner_still_idle(owner, owner_row):
                 return
             now = datetime.now(UTC)
             if not timedelta(0) <= now - fresh.observed_at <= MAX_SAMPLE_AGE:
