@@ -1,3 +1,4 @@
+import hashlib
 import json
 from unittest.mock import patch
 
@@ -131,7 +132,20 @@ def test_preview_noise_links_and_details_are_safe(tmp_path):
 def test_secrets_fail_closed_without_echoing_the_value(tmp_path, value, capsys):
     path = journal(tmp_path, message("msg_safe", T1 + "First"), message("msg_secret", T1 + value))
     out = tmp_path / "output"
-    args = ["workstream-thread", "pr-transcript", ROOT, "--journal", str(path), "--topic", TOPIC, "--out-dir", str(out)]
+    args = [
+        "workstream-thread",
+        "export",
+        ROOT,
+        "--transcript",
+        "--until",
+        "msg_secret",
+        "--journal",
+        str(path),
+        "--topic",
+        TOPIC,
+        "--out-dir",
+        str(out),
+    ]
     with patch("sys.argv", args), pytest.raises(SystemExit) as failed:
         team.main()
     assert failed.value.code == 1
@@ -164,7 +178,18 @@ def test_empty_scope(tmp_path):
 def test_cli_writes_one_local_transcript_and_one_line_attribution(tmp_path, capsys):
     path = journal(tmp_path, message("msg_topic", T1 + "Public discussion."))
     out = tmp_path / "draft"
-    args = ["workstream-thread", "pr-transcript", ROOT, "--journal", str(path), "--topic", TOPIC]
+    args = [
+        "workstream-thread",
+        "export",
+        ROOT,
+        "--transcript",
+        "--until",
+        "msg_topic",
+        "--journal",
+        str(path),
+        "--topic",
+        TOPIC,
+    ]
     with (
         patch("sys.argv", [*args, "--out-dir", str(out)]),
         patch.object(team.subprocess, "run", side_effect=AssertionError),
@@ -182,10 +207,11 @@ def test_cli_writes_one_local_transcript_and_one_line_attribution(tmp_path, caps
     result = json.loads(capsys.readouterr().out)
     assert result["markdown"] == transcript
     assert result["pr_attribution"] == attribution.rstrip()
+    assert result["sha256"] == hashlib.sha256(transcript.encode()).hexdigest()
     assert result["omitted"]["outside_or_ambiguous_scope"] == ["msg_capture"]
 
 
-def test_scope_can_include_verified_person_answer_without_native_card_metadata(tmp_path):
+def test_scope_can_include_verified_person_answer_without_native_card_metadata(tmp_path, fake_gh, capsys):
     path = journal(
         tmp_path,
         message("msg_card", T1 + ":::question\nWhich outcome?\n- [ ] Use it\n:::"),
@@ -215,9 +241,17 @@ def test_scope_can_include_verified_person_answer_without_native_card_metadata(t
         "sent_reply_id": "msg_answer",
         "answer": {"selected": ["NATIVE VALUE"]},
     }
+    args = ["--journal", path, "--topic", TOPIC, "--until", "msg_cutoff"]
+    run_export(*args, "--transcript", "--json")
+    preview = json.loads(capsys.readouterr().out)
     path.with_name("questions.jsonl").write_text(
         json.dumps({"kind": "question", "seq": 45, "id": card["id"], "record": card}) + "\n"
     )
+    with pytest.raises(SystemExit):
+        run_export(*args, "--gist", "--sha256", preview["sha256"])
+    result_output = capsys.readouterr()
+    assert "differs from the approved preview" in result_output.err
+    assert not result_output.out and not fake_gh[0].exists()
     assert "Use the reviewed result." not in draft(path, until="msg_answer").markdown
     result = draft(path, until="msg_cutoff")
     assert "Use the reviewed result." in result.markdown
@@ -315,3 +349,146 @@ def test_native_answer_scope_veto_reaches_decision_followups():
         message("msg_control", T1 + "Independent public discussion."),
     ]
     assert topic_admission(messages, TOPIC) == {"msg_control"}
+
+
+@pytest.fixture
+def fake_gh(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    executable = bin_dir / "gh"
+    executable.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$@" >> "$GH_TEST_CALLS"\n'
+        'printf "%s\\n" "$GH_HOST" "$GH_PROMPT_DISABLED" >> "$GH_TEST_CALLS"\n'
+        '/bin/cat > "$GH_TEST_STDIN"\n'
+        'printf "%s\\n" "$GH_TEST_URL"\n'
+        'printf "%s\\n" "$GH_TEST_ERROR" >&2\n'
+        'exit "${GH_TEST_EXIT:-0}"\n'
+    )
+    executable.chmod(0o700)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setenv("GH_HOST", "wrong-host.example")
+    monkeypatch.setenv("GH_PROMPT_DISABLED", "0")
+    monkeypatch.setenv("GH_TEST_URL", "https://gist.github.com/example/ae210eed")
+    monkeypatch.setenv("GH_TEST_CALLS", str(tmp_path / "calls"))
+    monkeypatch.setenv("GH_TEST_STDIN", str(tmp_path / "stdin"))
+    return tmp_path / "calls", tmp_path / "stdin"
+
+
+def run_export(*args):
+    with patch("sys.argv", ["workstream-thread", "export", ROOT, *map(str, args)]):
+        team.main()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (),
+        ("--json",),
+        ("--topic", TOPIC),
+        ("--after", ROOT, "--until", "msg_capture"),
+        ("--after", ROOT, "--until", "msg_capture", "--json"),
+    ],
+)
+def test_legacy_export_requires_explicit_mode(args, capsys):
+    with pytest.raises(SystemExit) as failed:
+        run_export(*args, "--journal", "/missing")
+    assert failed.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert all(flag in output.err for flag in ("--metadata", "--transcript", "--gist"))
+
+
+def test_removed_command_has_no_alias(capsys):
+    with patch("sys.argv", ["workstream-thread", "pr-transcript", ROOT]), pytest.raises(SystemExit) as failed:
+        team.main()
+    assert failed.value.code != 0
+    assert "pr-transcript" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [(), ("--transcript",)])
+def test_gist_receives_only_the_screened_markdown(tmp_path, fake_gh, capsys, flags):
+    calls, stdin = fake_gh
+    path = journal(tmp_path, message("msg_topic", T1 + "Screened non-ASCII discussion: é."))
+    args = ["--journal", path, "--topic", TOPIC, "--until", "msg_topic"]
+    run_export(*args, "--transcript", "--json")
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["sha256"] == hashlib.sha256(preview["markdown"].encode()).hexdigest()
+    assert not calls.exists()
+    run_export(*args, "--gist", "--sha256", preview["sha256"], "--json", *flags)
+    uploaded = json.loads(capsys.readouterr().out)
+    assert uploaded["gist_url"] == "https://gist.github.com/example/ae210eed"
+    assert uploaded["gist_url"] in uploaded["pr_attribution"]
+    assert "GIST_URL" not in uploaded["pr_attribution"]
+    assert uploaded["sha256"] == preview["sha256"]
+    assert calls.read_text().splitlines() == ["gist", "create", "--filename", "transcript.md", "-", "github.com", "1"]
+    assert stdin.read_bytes() == preview["markdown"].encode()
+    assert str(path) not in uploaded["markdown"]
+    assert uploaded["omitted"]
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (("--sha256", "0" * 64), "differs from the approved preview"),
+        (("--metadata",), "cannot be combined"),
+        (("--after", ROOT), "Supply"),
+    ],
+)
+def test_gist_rejects_invalid_modes_and_digests_before_gh(tmp_path, fake_gh, capsys, flags, expected):
+    calls, _ = fake_gh
+    path = journal(tmp_path, message("msg_topic", T1 + "Discussion."))
+    with pytest.raises(SystemExit):
+        run_export("--journal", path, "--topic", TOPIC, "--until", "msg_topic", "--gist", *flags)
+    output = capsys.readouterr()
+    assert not output.out and not calls.exists()
+    assert expected in output.err
+
+
+@pytest.mark.parametrize(
+    ("body", "diagnostic"),
+    [
+        ("", "No transcript turns were admitted"),
+        (T1 + "ghp_" + "x" * 36, "Possible credential"),
+    ],
+)
+def test_gist_zero_turn_and_credential_guards(tmp_path, fake_gh, capsys, body, diagnostic):
+    calls, _ = fake_gh
+    path = journal(tmp_path, message("msg_topic", body))
+    with pytest.raises(SystemExit):
+        run_export("--journal", path, "--topic", TOPIC, "--until", "msg_topic", "--gist")
+    output = capsys.readouterr()
+    assert diagnostic in output.err and not output.out
+    assert "ghp_" not in output.err and not calls.exists()
+
+
+@pytest.mark.parametrize(
+    ("url", "status"),
+    [
+        ("https://gist.github.com.evil.test/user/abc", "0"),
+        ("https://gist.github.com/user/abc\nsecond line", "0"),
+        ("https://gist.github.com/user/abc", "1"),
+        ("", "0"),
+    ],
+)
+def test_gist_uncertain_result_is_not_retried_or_echoed(tmp_path, fake_gh, monkeypatch, capsys, url, status):
+    calls, _ = fake_gh
+    path = journal(tmp_path, message("msg_topic", T1 + "Discussion."))
+    monkeypatch.setenv("GH_TEST_URL", url)
+    monkeypatch.setenv("GH_TEST_EXIT", status)
+    monkeypatch.setenv("GH_TEST_ERROR", "PRIVATE CHILD DIAGNOSTIC")
+    with pytest.raises(SystemExit):
+        run_export("--journal", path, "--topic", TOPIC, "--until", "msg_topic", "--gist")
+    output = capsys.readouterr()
+    assert "Could not verify" in output.err and "PRIVATE CHILD" not in output.err
+    assert not output.out
+    assert calls.read_text().splitlines().count("gist") == 1
+
+
+def test_gist_reports_missing_gh(tmp_path, monkeypatch, capsys):
+    path = journal(tmp_path, message("msg_topic", T1 + "Discussion."))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(SystemExit):
+        run_export("--journal", path, "--topic", TOPIC, "--until", "msg_topic", "--gist")
+    output = capsys.readouterr()
+    assert "Install GitHub CLI" in output.err and not output.out

@@ -2354,6 +2354,12 @@ class ThreadOptions:
     frozen: Annotated[Path | None, Parameter(metavar="FILE", help="Frozen raw return for a piece")] = None
     journal: Annotated[Path | None, Parameter(metavar="FILE", help="Read a saved Inbox journal")] = None
     out_dir: Annotated[Path | None, Parameter(metavar="DIR", help="Write drafts to a new private directory")] = None
+    metadata: Annotated[bool, Parameter(help="Export the redacted metadata packet")] = False
+    transcript: Annotated[bool, Parameter(help="Export a local readable transcript")] = False
+    gist: Annotated[bool, Parameter(help="Upload the transcript to an unlisted GitHub Gist")] = False
+    sha256: Annotated[
+        str | None, Parameter(metavar="HEX", help="Require the approved preview digest before upload")
+    ] = None
     ready: Annotated[bool, Parameter(help="Print a one-line usage summary")] = False
     limit: Annotated[int | None, Parameter(metavar="COUNT", help="Print the oldest COUNT matching messages")] = None
     tail: Annotated[
@@ -2427,17 +2433,11 @@ def command_app() -> App:
         (
             "export",
             "THREAD",
-            JOURNAL_FLAGS,
-            "Export a redacted review packet. For a private full-body transcript, use history THREAD --markdown.",
-        ),
-        (
-            "pr-transcript",
-            "THREAD",
-            f"{JOURNAL_FLAGS} out_dir",
-            "Prepare local transcript and PR link drafts for public repos and public audiences only. "
-            "Anyone with the URL can read a secret Gist, and public Gists are searchable. "
-            "The best-effort credential check can miss sensitive text. "
-            "Review before publishing.",
+            f"{JOURNAL_FLAGS} metadata transcript gist sha256 out_dir",
+            "Choose --metadata for a redacted packet, --transcript for a local draft, or --gist to upload. "
+            "Use --gist only for public repositories and public audiences. Anyone with the URL can read an unlisted "
+            "Gist. Agents must have person approval of the exact draft and audience. When uploading a preview, "
+            "pass its --sha256 digest. The credential check is best-effort.",
         ),
         (
             "catch-up",
@@ -2501,40 +2501,80 @@ def main() -> None:
         if diagnostics:
             cli_error("\n".join(f"workstream-thread lint: {diagnostic}" for diagnostic in diagnostics))
         return
-    if a.action == "pr-transcript":
-        from .pr_transcript import TranscriptError, prepare_draft
+    if a.action == "export":
+        if not (a.transcript or a.gist or a.metadata):
+            usage_error("Choose --metadata, --transcript, or --gist")
+        if a.metadata and (a.transcript or a.gist or a.out_dir is not None or a.sha256 is not None):
+            usage_error("--metadata cannot be combined with --transcript, --gist, --out-dir, or --sha256")
+    if a.action == "export" and not a.metadata:
+        from .pr_transcript import TranscriptError, create_gist, prepare_draft
 
         if not a.thread or not THREAD_ID.fullmatch(a.thread) or (a.project is not None and a.journal is not None):
             usage_error("Supply a thread ID and at most one of --project or --journal")
-        if a.topic is None and not (a.after and a.until):
-            usage_error("Supply --topic or both --after and --until to select a transcript slice")
+        if (
+            not a.until
+            or not THREAD_ID.fullmatch(a.until)
+            or (a.topic is None) == (a.after is None)
+            or (a.topic is not None and not re.fullmatch(rf"{THREAD_ID.pattern}/{LOCAL_TOPIC.pattern}", a.topic))
+            or (a.after is not None and not THREAD_ID.fullmatch(a.after))
+        ):
+            usage_error("Supply --topic REF --until MSG_ID or --after MSG_ID --until MSG_ID")
         if a.out_dir is not None and a.json:
             usage_error("Use --out-dir or --json to select draft output")
+        if a.sha256 is not None and (not a.gist or not re.fullmatch(r"[0-9a-fA-F]{64}", a.sha256)):
+            usage_error("--sha256 requires --gist and a 64-digit hexadecimal digest")
+        destination = None
+        gist_url = None
         try:
             journal = a.journal or journal_for((a.project or Path.cwd()).expanduser().resolve(strict=True))
-            draft = prepare_draft(
-                journal.expanduser(),
-                a.thread,
-                after=a.after,
-                until=a.until,
-                topic=a.topic,
-            )
+            draft = prepare_draft(journal.expanduser(), a.thread, after=a.after, until=a.until, topic=a.topic)
+            markdown = draft.markdown.encode("utf-8")
+            digest = hashlib.sha256(markdown).hexdigest()
+            if a.gist:
+                if not draft.admitted_turns:
+                    raise TranscriptError("No transcript turns were admitted. No Gist upload was attempted.")
+                if a.sha256 is not None and a.sha256.lower() != digest:
+                    raise TranscriptError(
+                        "Transcript SHA-256 differs from the approved preview. No Gist upload was attempted."
+                    )
             if a.out_dir is not None:
-                destination = a.out_dir.expanduser()
-                destination.mkdir(mode=0o700)
-                (destination / "transcript.md").write_text(draft.markdown, encoding="utf-8")
-                (destination / "pr-attribution.md").write_text(draft.pr_attribution + "\n", encoding="utf-8")
+                target = a.out_dir.expanduser()
+                target.mkdir(mode=0o700)
+                destination = target
+            attribution = draft.pr_attribution
+            if a.gist:
+                gist_url = create_gist(markdown)
+                attribution = attribution.replace("GIST_URL", gist_url)
+                if not a.json:
+                    print(gist_url)
+            if destination is not None:
+                (destination / "transcript.md").write_bytes(markdown)
+                (destination / "pr-attribution.md").write_text(attribution + "\n", encoding="utf-8")
                 (destination / "omissions.json").write_text(
                     json.dumps(draft.omitted, indent=2) + "\n", encoding="utf-8"
                 )
             elif a.json:
-                print(json.dumps(vars(draft), ensure_ascii=False))
-            else:
+                result = {
+                    "markdown": draft.markdown,
+                    "pr_attribution": attribution,
+                    "omitted": draft.omitted,
+                    "sha256": digest,
+                }
+                if gist_url is not None:
+                    result["gist_url"] = gist_url
+                print(json.dumps(result, ensure_ascii=False))
+            elif not a.gist:
                 print(draft.markdown, end="")
-                print(draft.pr_attribution, file=sys.stderr)
-            if draft.omitted and a.out_dir is None and not a.json:
-                print(f"Local transcript omissions: {json.dumps(draft.omitted)}", file=sys.stderr)
+            if not a.json:
+                if destination is None or a.gist:
+                    print(attribution, file=sys.stderr)
+                print(f"Transcript SHA-256: {digest}", file=sys.stderr)
+                if draft.omitted and destination is None:
+                    print(f"Local transcript omissions: {json.dumps(draft.omitted)}", file=sys.stderr)
         except TranscriptError as exc:
+            if destination is not None:
+                with contextlib.suppress(OSError):
+                    destination.rmdir()
             cli_error(str(exc))
         except OSError, subprocess.SubprocessError, ProjectJournalMissing:
             cli_error("Unable to read transcript inputs or write the draft directory")
@@ -2551,7 +2591,8 @@ def main() -> None:
             or (a.topic is not None and (a.after is not None or a.until is not None))
         ):
             usage_error(
-                "Use export THREAD [--project DIR | --journal FILE] [--topic REF | --after ID --until ID] [--json]"
+                "Use export THREAD --metadata [--project DIR | --journal FILE] "
+                "[--topic REF | --after ID --until ID] [--json]"
             )
         try:
             journal = a.journal or journal_for((a.project or Path.cwd()).expanduser().resolve(strict=True))

@@ -187,7 +187,7 @@ flowchart TD
 
 ## Documentation
 
-For a private Markdown transcript, run `workstream-thread history THREAD --markdown > transcript.md`. Use `workstream-thread export THREAD` for a shareable redacted packet.
+For a private Markdown transcript, run `workstream-thread history THREAD --markdown > transcript.md`. Use `workstream-thread export THREAD --metadata` for a shareable redacted packet.
 
 | Need | Read |
 | --- | --- |

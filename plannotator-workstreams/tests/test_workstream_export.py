@@ -167,15 +167,15 @@ def test_private_transcript_discloses_only_selected_bodies_and_names(archive):
     for suffix in ("_SUBJECT", "_ATTACHMENT", "_SECRET", "_PROMPT", "_CHOICE_VALUE", "_FOREIGN", "_AFTER"):
         assert PRIVATE + suffix not in transcript
     assert SESSION not in transcript
-    assert PRIVATE not in successful_output("export", "--project", project)
+    assert PRIVATE not in successful_output("export", "--metadata", "--project", project)
 
 
 def test_export_latest_metadata_markdown_and_json_match_without_private_content(archive, tmp_path):
     journal, _, project = archive
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
-    stdout = successful_output("export", "--journal", journal, "--json")
-    md = successful_output("export", "--journal", journal)
-    assert stdout == successful_output("export", "--project", project, "--json")
+    stdout = successful_output("export", "--metadata", "--journal", journal, "--json")
+    md = successful_output("export", "--metadata", "--journal", journal)
+    assert stdout == successful_output("export", "--metadata", "--project", project, "--json")
     assert PRIVATE not in stdout + md
     assert SESSION not in stdout + md
     assert "msg_foreign" not in stdout + md
@@ -230,7 +230,7 @@ def test_export_exact_selected_interval_and_topic_match_audit_and_leave_history_
         (("--after", "msg_answer", "--until", "msg_choice"), ["msg_choice"]),
         (("--topic", "msg_capture/T1"), ["msg_capture", "msg_answer", "msg_choice", "msg_ship"]),
     ):
-        data = json.loads(successful_output("export", "--journal", journal, "--json", *scope))
+        data = json.loads(successful_output("export", "--metadata", "--journal", journal, "--json", *scope))
         audit = json.loads(successful_output("audit", "--journal", journal, "--json", *scope))
         assert [row["id"] for row in data["timeline"]] == [row["id"] for row in audit["timeline"]] == ids
         assert data["questions"]["waiting_in_prefix"] == audit["interval"]["question_count"] == 1
@@ -257,7 +257,9 @@ def test_export_exact_selected_interval_and_topic_match_audit_and_leave_history_
 
 def test_export_unknown_cards_and_append_cutoff(archive):
     journal, sidecar, _ = archive
-    data = json.loads(successful_output("export", "--journal", journal, "--until", "msg_capture", "--json"))
+    data = json.loads(
+        successful_output("export", "--metadata", "--journal", journal, "--until", "msg_capture", "--json")
+    )
     assert data["cutoff"] == {"mode": "message", "source": "msg_capture", "cursor": 2}
     assert data["questions"] == {
         "boundary": "message cutoff",
@@ -269,12 +271,12 @@ def test_export_unknown_cards_and_append_cutoff(archive):
 
     with journal.open("ab") as stream:
         stream.write(b'{"kind":"message","seq":14,"record":{"body":"DO_NOT_EXPORT_INCOMPLETE')
-    data = json.loads(successful_output("export", "--journal", journal, "--json"))
+    data = json.loads(successful_output("export", "--metadata", "--journal", journal, "--json"))
     assert data["cutoff"] == {"mode": "latest", "source": "msg_capture", "cursor": 13}
     assert data["questions"]["coverage"] == "unknown"
 
     sidecar.write_text(f'{{"record":{{"unexpected":"{PRIVATE}_MALFORMED"}}}}\n', encoding="utf-8")
-    md = successful_output("export", "--journal", journal, "--until", "msg_choice")
+    md = successful_output("export", "--metadata", "--journal", journal, "--until", "msg_choice")
     assert PRIVATE not in md
     assert "Coverage unknown" in md
 
@@ -322,8 +324,8 @@ def test_export_saved_headers_link_only_witnessed_records(archive):
     sent = card | {"revision": 1, "sent_revision": 1, "sent_reply_id": "msg_answer"}
     write_journal(sidecar, [(4, card), (6, sent)], "question")
 
-    stdout = successful_output("export", "--journal", journal, "--json")
-    md = successful_output("export", "--journal", journal)
+    stdout = successful_output("export", "--metadata", "--journal", journal, "--json")
+    md = successful_output("export", "--metadata", "--journal", journal)
     assert FOREIGN not in stdout + md
     assert MISSING not in stdout + md
     data = json.loads(stdout)
@@ -360,8 +362,8 @@ def test_export_unverifiable_sidecar_reply_leaves_coverage_unknown(archive, repl
     card = question("msg_capture", revision=1, **(sent if reply_field == "sent_reply_id" else prose))
     write_journal(sidecar, [(8, card), (14, question("msg_second"))], "question")
 
-    stdout = successful_output("export", "--journal", journal, "--json")
-    md = successful_output("export", "--journal", journal)
+    stdout = successful_output("export", "--metadata", "--journal", journal, "--json")
+    md = successful_output("export", "--metadata", "--journal", journal)
     assert reply not in stdout + md
     assert json.loads(stdout)["questions"] == {
         "boundary": "latest question journal",
@@ -432,7 +434,7 @@ def test_export_cli_rejects_invalid_message_metadata(archive, metadata):
     root = message(THREAD, 1, "Request", kind="person")
     invalid = message("msg_invalid", 2, "Invalid record") | metadata
     write_journal(journal, [(1, root), (2, invalid)], "message")
-    result = cli("export", "--journal", journal, "--json")
+    result = cli("export", "--metadata", "--journal", journal, "--json")
     assert result.returncode == 1
     assert result.stderr == "Invalid Inbox message metadata at append 2\n"
     assert not result.stdout
@@ -452,16 +454,16 @@ def test_export_cli_rejects_invalid_message_metadata(archive, metadata):
 )
 def test_export_rejects_unsupported_options_and_invalid_boundaries(archive, flags):
     journal, _, _ = archive
-    result = cli("export", "--journal", journal, *flags)
+    result = cli("export", "--metadata", "--journal", journal, *flags)
     assert result.returncode != 0
     assert not result.stdout
 
 
 def test_export_rejects_multiple_sources_and_suppresses_bad_record_paths(archive):
     journal, _, project = archive
-    assert cli("export", "--project", project, "--journal", journal).returncode == 2
+    assert cli("export", "--metadata", "--project", project, "--journal", journal).returncode == 2
     journal.unlink()
-    result = cli("export", "--journal", journal)
+    result = cli("export", "--metadata", "--journal", journal)
     assert result.returncode == 1
     assert result.stderr == "Unable to read the selected Inbox journal\n"
     assert not result.stdout

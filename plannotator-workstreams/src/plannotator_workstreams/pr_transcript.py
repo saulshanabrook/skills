@@ -1,6 +1,9 @@
 """Prepare local Markdown drafts for a reviewed PR transcript."""
 
+import os
 import re
+import shutil
+import subprocess
 from collections import defaultdict, deque
 from contextlib import closing
 from dataclasses import dataclass
@@ -55,6 +58,7 @@ class TranscriptError(ValueError):
 class TranscriptDraft:
     markdown: str
     omitted: dict[str, list[str]]
+    admitted_turns: int
     pr_attribution: str = PR_ATTRIBUTION
 
 
@@ -301,4 +305,26 @@ def prepare_draft(
     for mids in omitted.values():
         mids.reverse()
     sections = ["# Workstream transcript", *reversed(turns)]
-    return TranscriptDraft("\n\n".join(sections) + "\n", dict(omitted))
+    return TranscriptDraft("\n\n".join(sections) + "\n", dict(omitted), len(turns))
+
+
+def create_gist(markdown: bytes) -> str:
+    """Send one screened draft and require a single GitHub Gist receipt."""
+    gh = shutil.which("gh")
+    if gh is None:
+        raise TranscriptError("Install GitHub CLI to upload a Gist. No Gist upload was attempted.")
+    uncertain = "Could not verify the Gist upload. Check your Gists before trying again."
+    try:
+        result = subprocess.run(
+            [gh, "gist", "create", "--filename", "transcript.md", "-"],
+            input=markdown,
+            capture_output=True,
+            timeout=30,
+            env=os.environ | {"GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1"},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise TranscriptError(uncertain) from exc
+    url = result.stdout.strip()
+    if result.returncode or not re.fullmatch(rb"https://gist\.github\.com/(?:[A-Za-z0-9-]+/)?[0-9a-fA-F]+", url):
+        raise TranscriptError(uncertain)
+    return url.decode("ascii")

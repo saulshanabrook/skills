@@ -20,7 +20,7 @@
 
 Keep deliverables in the repo and private evidence (snapshots, patches, research archives, fixtures) in `.workstreams/<stream-slug>/` with `.workstreams/.gitignore` containing `*` (outside published skill folders). Pushing private artifacts needs explicit person approval. Never cite scratch as durable evidence.
 
-Use [PR transcript drafts](../../../docs/reference.md#workstream-thread-commands) for approved workstream discussion on a PR. Specify the topic or exact message range. Use Gists for public repositories and public audiences only. Anyone with the link can read a secret Gist. The credential check is best-effort. Review the exact draft and audience under the same publication approval. Keep local omissions and the private history out of publication.
+Use [PR transcript drafts](../../../docs/reference.md#workstream-thread-commands) for approved workstream discussion on a PR. Use `export --transcript` with a topic and cutoff or a bounded message range. An agent uses `--gist --sha256 HEX` after person approval of the exact draft and audience, using the digest reported by the preview. Use Gists for public repositories and public audiences only. Anyone with the link can read a secret Gist. The credential check is best-effort. Review the exact draft and audience under the same publication approval. Keep local omissions and the private history out of publication.
 
 ## Decision records
 

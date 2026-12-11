@@ -1368,7 +1368,7 @@ class SharedThreadTest(unittest.TestCase):
             tail = self.cli("history", "--markdown", "--tail", "3")
             empty = self.cli("history", "--markdown", "--after", "msg_boot")
         self.assertTrue(output.startswith(r"# Fixture \[chat\]"))
-        self.assertIn("workstream-thread export", output)
+        self.assertIn("workstream-thread export --metadata", output)
         self.assertIn("2026-12-01 12:30 UTC", output)
         self.assertIn("decision: Use the existing parser.", output)
         self.assertIn("To: keep my answer as written", output)

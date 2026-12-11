@@ -36,7 +36,7 @@ Before a consequential handoff, verify delivery and scope (steps 1–2) and reco
    - **Status** (verified `Ref:`/`Reach:`, board/steps, checks; standalone `all finished` when done)
    - **What's needed from you** (card/ask, or "Nothing needed")
    - **Next** (owner, action, dependency; quiet peers, no polling).
-   *(Benchmark packets: save `workstream-thread export "$THREAD_ID" --project "$PROJECT"` as `review-packet.md`.)*
+   *(Benchmark packets: save `workstream-thread export "$THREAD_ID" --metadata --project "$PROJECT"` as `review-packet.md`.)*
 
 ## Process audit evidence
 

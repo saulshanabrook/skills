@@ -166,7 +166,7 @@ class ChatMarkdown:
         title = heading_label(root.get("thread_name") or root.get("subject") or "") or "Workstream chat"
         return (
             f"# {title}\n\n"
-            "*Private chat. Review before sharing. Use `workstream-thread export` for a redacted packet.*\n"
+            "*Private chat. Review before sharing. Use `workstream-thread export --metadata` for a redacted packet.*\n"
         )
 
     def prepare_turn(self, message: InboxMessage) -> Turn | None:
