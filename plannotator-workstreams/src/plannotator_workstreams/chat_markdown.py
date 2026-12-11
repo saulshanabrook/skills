@@ -11,7 +11,7 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from .native_idle import stamp
-from .team import HOST_LABEL, InboxMessage, address_recipients, message_content
+from .team import ADDRESS_LINE, HOST_LABEL, InboxMessage, address_recipients, message_content
 
 HOST_NAMES = {
     "agy": "Antigravity",
@@ -52,6 +52,9 @@ def heading_label(text: str) -> str:
 
 def agent_body(body: str) -> str:
     """Remove a leading transport prefix without dropping semantic records."""
+    address = ADDRESS_LINE.match(body)
+    if address and not address_recipients(address[1]):
+        return body
     lines = message_content(body).split("\n")
     for index, line in enumerate(lines):
         # Historical transcripts can also have a bold To header.

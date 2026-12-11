@@ -736,7 +736,7 @@ def address_recipients(raw: str) -> frozenset[str]:
 
 
 def message_content(body: str, *, host_label: re.Pattern[str] = HOST_LABEL) -> str:
-    if (address := ADDRESS_LINE.match(body)) and address_recipients(address[1]):
+    if ADDRESS_LINE.match(body):
         body = body.partition("\n")[2]
     # Old ordinary posts and exact piece receipts carry an explicit sender label.
     return host_label.sub("", body.lstrip("\r\n"), count=1).lstrip("\r\n")
@@ -759,7 +759,8 @@ def record_headers(
             if contiguous:
                 break
             continue
-        if (address := ADDRESS_LINE.fullmatch(line)) and address_recipients(address[1]):
+        if ADDRESS_LINE.fullmatch(line):
+            # Retain records below historical addresses, even when today's routing would reject them.
             continue
         if match := RECORD_HEADER.fullmatch(line) or (historical and HISTORICAL_HEADER.fullmatch(line)):
             name, value = match.groups()

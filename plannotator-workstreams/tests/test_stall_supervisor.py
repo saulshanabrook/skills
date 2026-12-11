@@ -551,6 +551,9 @@ def test_display_blockers_do_not_hide_native_supervisor_eligibility(running, blo
         ("unapplied answer", "msg_answer"),
         ("other person reply", "msg_answer"),
         ("work after closeout", "msg_independent"),
+        ("legacy address", "msg_independent"),
+        ("later partial", "msg_independent"),
+        ("later scoped shipment", "msg_independent"),
     ),
 )
 def test_only_current_blocking_topics_suppress_stall_nudges(running, case, expected_source):
@@ -589,6 +592,8 @@ def test_only_current_blocking_topics_suppress_stall_nudges(running, case, expec
                 questions=[card | {"key": "q-second", "state": "open", "sent_reply_id": None}],
             )
         )
+    if case == "later scoped shipment":
+        posts.insert(1, event("msg_other", "2026-11-30T12:05:10Z", body="T1: Fix cache — Avoid stale results → FIX"))
     if case == "work after closeout":
         posts.append(event("msg_done", "2026-11-30T12:07:00Z", body="All finished."))
     independent = {
@@ -596,6 +601,9 @@ def test_only_current_blocking_topics_suppress_stall_nudges(running, case, expec
         "handoff": "Handoff: review accept Check the candidate",
         "blind round": f"Topic: {waiting}\nPiece round: agy/{SID}\nSynthesis: agy/{SID}\n\nDriver",
         "work after closeout": "T1: Recheck the new patch — Confirm behavior → FIX",
+        "legacy address": "To: release manager, all\n\nT1: Verify Linux — Tests still to run → FIX",
+        "later partial": f"Topic: {waiting}\n\nPartial: Implementation is underway.",
+        "later scoped shipment": "Implements: msg_other/T1\nRef: abcdef0\nReach: main\nShipped: Cache fixed.",
     }.get(case)
     if independent:
         posts.append(event("msg_independent", "2026-11-30T12:08:00Z", body=independent))

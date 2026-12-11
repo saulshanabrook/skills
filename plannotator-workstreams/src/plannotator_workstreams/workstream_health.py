@@ -788,8 +788,8 @@ def workstream_activity(
                     if NONBLOCKING_STOP.match(reason) or (not reason and card.question.get("holds_up")):
                         continue
                     blocking_cards.append(positions[card.message_id])
-                if blocking_cards:
-                    waiting_topics[topic.key] = max(blocking_cards)
+                if blocking_cards and (latest_card := max(blocking_cards)) >= positions[activation]:
+                    waiting_topics[topic.key] = latest_card
                     waiting_kickoffs.update(ref for ref, replies in handled.items() if entry.message_id in replies)
                     continue
         active[activation] = topic.key
@@ -813,9 +813,11 @@ def workstream_activity(
         active = {mid: reason for mid, reason in active.items() if positions[mid] > stop} or {
             mid: reason for mid, reason in obligations.items() if positions[mid] > stop
         }
+        latest_wait = max(waiting_topics.values(), default=-1)
         if (
             not active
-            and any(index > stop for index in waiting_topics.values())
+            and latest_wait > stop
+            and not any(positions[mid] > latest_wait for mid in settled)
             and not any(positions[round_["source"]] > stop for round_ in pending)
         ):
             return {"state": "settled"}
