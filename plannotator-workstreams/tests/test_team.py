@@ -91,6 +91,7 @@ class PostLintTest(unittest.TestCase):
                 self.assertEqual(workstream_audit.addresses(message), expected or [])
                 self.assertEqual(chat_markdown.agent_body(message), message if expected is None else "Review is ready.")
         self.assertEqual(chat_markdown.agent_body("**To:** @claude\r\n\r\nReview is ready."), "Review is ready.")
+        self.assertTrue(team.post_lint("**To:** @claude\n\nReview is ready."))
 
     def test_asks_require_the_requested_hosts_on_the_first_line(self):
         asks = "Asks: person (Decide), agy (Coordinate), Claude (Review), external team (Check)"
@@ -619,6 +620,8 @@ class SharedThreadTest(unittest.TestCase):
         self.post("msg_bad_answer", "claude", body="Quiet review", reply_to="msg_bad_ask")
         self.post("msg_bad_reply", "claude", body="To: agy, @\nClear", reply_to="msg_ask")
         self.post("msg_malformed_reply", "claude", body="To : @agy\nClear", reply_to="msg_ask")
+        self.post("msg_bold_reply", "claude", body="**To:** @codex, @@agy\nClear", reply_to="msg_ask")
+        self.post("msg_bold_valid", "claude", body="**To:** @codex\nClear", reply_to="msg_ask")
         self.post("msg_mixed", "claude", body="To: @agy, codex\nFor both")
         self.post("msg_reply", "claude", body="Clear", reply_to="msg_ask")
         self.post("msg_explicit", "claude", body="To: @codex\nClear", reply_to="msg_ask")
@@ -639,7 +642,7 @@ class SharedThreadTest(unittest.TestCase):
             self.assertTrue(
                 all(
                     f"msg_{bad} " not in batch["text"]
-                    for bad in ("bad_ask", "bad_answer", "bad_reply", "malformed_reply")
+                    for bad in ("bad_ask", "bad_answer", "bad_reply", "malformed_reply", "bold_reply", "bold_valid")
                 )
             )
             self.assertNotIn("msg_blind ", batch["text"])

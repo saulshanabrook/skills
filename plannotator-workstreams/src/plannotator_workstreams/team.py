@@ -546,7 +546,7 @@ ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
 ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"}, "agy": {"agy", "antigravity"}}
 POST_LINT_RECIPIENTS = {"all", "person"}.union(*ADDRESS_ALIASES.values())
 ASK = re.compile(r"(claude|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
-ADDRESS_CANDIDATE = re.compile(r" {0,3}To[ \t]*:", re.IGNORECASE)
+ADDRESS_CANDIDATE = re.compile(r" {0,3}(?:\*\*)?To(?:\*\*)?[ \t]*:", re.IGNORECASE)
 DECISION_LINE = re.compile(
     rf"^(?:{model.DECISION}:|`{model.DECISION}:`|`{model.DECISION}`:)[ \t]+(.+)$",
     re.IGNORECASE,
