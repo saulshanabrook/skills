@@ -9,6 +9,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import unquote
 
 from markdown_it.common.utils import normalizeReference
@@ -313,17 +314,42 @@ def create_gist(markdown: bytes) -> str:
     gh = shutil.which("gh")
     if gh is None:
         raise TranscriptError("Install GitHub CLI to upload a Gist. No Gist upload was attempted.")
+    env = os.environ | {"GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1"}
+    auth_error = (
+        "Could not read GitHub.com authentication. Update GitHub CLI and check its login. No Gist upload was attempted."
+    )
+    try:
+        auth = subprocess.run(
+            [gh, "auth", "token", "--hostname", "github.com", "--no-refresh"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            env=env,
+        )
+    except OSError, subprocess.SubprocessError:
+        raise TranscriptError(auth_error) from None
+    token = auth.stdout.strip()
+    if auth.returncode or not re.fullmatch(rb"[!-~]+", token):
+        raise TranscriptError(auth_error)
+
+    # GitHub CLI's api_host and http_unix_socket configuration can override GH_HOST.
+    config_error = "Could not isolate GitHub CLI configuration. No Gist upload was attempted."
+    try:
+        config = TemporaryDirectory(prefix="workstreams-gist-")
+    except OSError:
+        raise TranscriptError(config_error) from None
     uncertain = "Could not verify the Gist upload. Check your Gists before trying again."
     try:
-        result = subprocess.run(
-            [gh, "gist", "create", "--filename", "transcript.md", "-"],
-            input=markdown,
-            capture_output=True,
-            timeout=30,
-            env=os.environ | {"GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1"},
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise TranscriptError(uncertain) from exc
+        with config as config_dir:
+            result = subprocess.run(
+                [gh, "gist", "create", "--filename", "transcript.md", "-"],
+                input=markdown,
+                capture_output=True,
+                timeout=30,
+                env=env | {"GH_CONFIG_DIR": config_dir, "GH_TOKEN": token.decode("ascii")},
+            )
+    except OSError, subprocess.SubprocessError:
+        raise TranscriptError(uncertain) from None
     url = result.stdout.strip()
     if result.returncode or not re.fullmatch(rb"https://gist\.github\.com/(?:[A-Za-z0-9-]+/)?[0-9a-fA-F]+", url):
         raise TranscriptError(uncertain)

@@ -358,14 +358,28 @@ def fake_gh(tmp_path, monkeypatch):
     executable = bin_dir / "gh"
     executable.write_text(
         "#!/bin/sh\n"
+        'if [ "$1" = auth ]; then\n'
+        '  [ "$*" = "auth token --hostname github.com --no-refresh" ] || exit 90\n'
+        '  [ -f "$GH_CONFIG_DIR/hosts.yml" ] || exit 91\n'
+        "  ! read -r draft || exit 92\n"
+        '  printf "%s\\n" "${GH_TEST_TOKEN-fake-token}"\n'
+        '  exit "${GH_TEST_AUTH_EXIT:-0}"\n'
+        "fi\n"
         'printf "%s\\n" "$@" >> "$GH_TEST_CALLS"\n'
         'printf "%s\\n" "$GH_HOST" "$GH_PROMPT_DISABLED" >> "$GH_TEST_CALLS"\n'
+        '[ "$GH_TOKEN" = "fake-token" ] && [ -d "$GH_CONFIG_DIR" ] || exit 93\n'
+        '[ ! -e "$GH_CONFIG_DIR/hosts.yml" ] && [ ! -e "$GH_CONFIG_DIR/config.yml" ] || exit 94\n'
         '/bin/cat > "$GH_TEST_STDIN"\n'
         'printf "%s\\n" "$GH_TEST_URL"\n'
         'printf "%s\\n" "$GH_TEST_ERROR" >&2\n'
         'exit "${GH_TEST_EXIT:-0}"\n'
     )
     executable.chmod(0o700)
+    config_dir = tmp_path / "gh-config"
+    config_dir.mkdir()
+    (config_dir / "hosts.yml").write_text("github.com:\n    api_host: other.example.invalid\n")
+    (config_dir / "config.yml").write_text("http_unix_socket: /private/custom.sock\n")
+    monkeypatch.setenv("GH_CONFIG_DIR", str(config_dir))
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setenv("GH_HOST", "wrong-host.example")
     monkeypatch.setenv("GH_PROMPT_DISABLED", "0")
@@ -460,6 +474,19 @@ def test_gist_zero_turn_and_credential_guards(tmp_path, fake_gh, capsys, body, d
     output = capsys.readouterr()
     assert diagnostic in output.err and not output.out
     assert "ghp_" not in output.err and not calls.exists()
+
+
+@pytest.mark.parametrize(("token", "status"), [("", "0"), ("private\nmultiline", "0"), ("private", "1")])
+def test_gist_requires_valid_auth_before_upload(tmp_path, fake_gh, monkeypatch, capsys, token, status):
+    calls, stdin = fake_gh
+    path = journal(tmp_path, message("msg_topic", T1 + "Discussion."))
+    monkeypatch.setenv("GH_TEST_TOKEN", token)
+    monkeypatch.setenv("GH_TEST_AUTH_EXIT", status)
+    with pytest.raises(SystemExit):
+        run_export("--journal", path, "--topic", TOPIC, "--until", "msg_topic", "--gist")
+    output = capsys.readouterr()
+    assert "No Gist upload was attempted" in output.err and "private" not in output.err
+    assert not output.out and not calls.exists() and not stdin.exists()
 
 
 @pytest.mark.parametrize(
