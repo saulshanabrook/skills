@@ -613,7 +613,7 @@ def workstream_activity(
     active = {}
     blockers = []
     waiting_topics = {}
-    waiting_kickoffs = set()
+    waiting_inputs = set()
     unapplied_answers = set()
     for index, post in enumerate(messages):
         mid = post["id"]
@@ -773,7 +773,7 @@ def workstream_activity(
                 if answer.question is not None and (reply_id := question_reply_id(answer.question)) in positions:
                     unapplied_answers.add(reply_id)
             if entry.stage == "Waiting":
-                blocking_cards = []
+                blocking_cards = set()
                 for card in topic.questions:
                     if (
                         card.question is None
@@ -787,14 +787,23 @@ def workstream_activity(
                     reason = (stopped_value or "").strip()
                     if NONBLOCKING_STOP.match(reason) or (not reason and card.question.get("holds_up")):
                         continue
-                    blocking_cards.append(positions[card.message_id])
-                if blocking_cards and (latest_card := max(blocking_cards)) >= positions[activation]:
+                    blocking_cards.add(card.message_id)
+                latest_card = max((positions[mid] for mid in blocking_cards), default=-1)
+                if latest_card >= positions[activation]:
                     waiting_topics[topic.key] = latest_card
-                    waiting_kickoffs.update(ref for ref, replies in handled.items() if entry.message_id in replies)
+                    witnesses = blocking_cards | {entry.message_id}
+                    waiting_inputs.update(ref for ref, replies in handled.items() if witnesses & replies)
+                    if topic.process in ("EXPLORE", "CONSENT"):
+                        # Re-add the still-unapplied answers below, including answers shared by more than one topic.
+                        waiting_inputs.update(
+                            ref
+                            for card in topic.questions
+                            if card.question is not None and (ref := question_reply_id(card.question)) is not None
+                        )
                     continue
         active[activation] = topic.key
 
-    for mid in (people - waiting_kickoffs) | unapplied_answers:
+    for mid in (people - waiting_inputs) | unapplied_answers:
         response = max((positions[ref] for ref in handled.get(mid, ())), default=None)
         if mid in unapplied_answers or response is None or response > done:
             active[mid] = "person steering"

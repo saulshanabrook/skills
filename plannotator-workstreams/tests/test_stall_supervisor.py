@@ -540,6 +540,7 @@ def test_display_blockers_do_not_hide_native_supervisor_eligibility(running, blo
         ("open", None),
         ("picked", None),
         ("person kickoff", None),
+        ("card replies to kickoff", None),
         ("sibling first", SOURCE),
         ("sibling last", SOURCE),
         ("optional", SOURCE),
@@ -549,6 +550,7 @@ def test_display_blockers_do_not_hide_native_supervisor_eligibility(running, blo
         ("blind round", "msg_independent"),
         ("fresh answer", "msg_answer"),
         ("unapplied answer", "msg_answer"),
+        ("applied answer", None),
         ("other person reply", "msg_answer"),
         ("work after closeout", "msg_independent"),
         ("legacy address", "msg_independent"),
@@ -567,6 +569,8 @@ def test_only_current_blocking_topics_suppress_stall_nudges(running, case, expec
     if case == "person kickoff":
         posts.append(event(THREAD, "2026-11-30T12:04:00Z", author={"kind": "person"}, body="Help me choose."))
         capture = f"Applies: {THREAD}\n\n{capture}"
+    if case == "card replies to kickoff":
+        posts.append(event("msg_kickoff", "2026-11-30T12:04:00Z", author={"kind": "person"}, body="Help me choose."))
     posts.append(event(SOURCE, body=capture))
 
     card = {"key": "q-choice", "kind": "question", "prompt": "Which route?", "state": "open"}
@@ -576,14 +580,30 @@ def test_only_current_blocking_topics_suppress_stall_nudges(running, case, expec
         card["holds_up"] = "Report wording"
     elif case == "negative stop":
         card["stopped"] = "Optional."
-    elif case in ("fresh answer", "unapplied answer"):
+    elif case in ("fresh answer", "unapplied answer", "applied answer"):
         card.update(state="sent", sent_reply_id="msg_answer")
-    posts.append(event("msg_card", "2026-11-30T12:06:00Z", body=f"Topic: {waiting}", questions=[card]))
-    if case in ("fresh answer", "unapplied answer", "other person reply"):
+    posts.append(
+        event(
+            "msg_card",
+            "2026-11-30T12:06:00Z",
+            body=f"Topic: {waiting}",
+            questions=[card],
+            reply_to="msg_kickoff" if case == "card replies to kickoff" else THREAD,
+        )
+    )
+    if case in ("fresh answer", "unapplied answer", "applied answer", "other person reply"):
         posts.append(
             event("msg_answer", "2026-11-30T12:07:00Z", author={"kind": "person"}, body="Try the small option.")
         )
-    if case == "unapplied answer":
+    if case == "applied answer":
+        posts.append(
+            event(
+                "msg_applied",
+                "2026-11-30T12:07:30Z",
+                body=f"Topic: {waiting}\nApplies: msg_answer\n\nWe'll use the small option.",
+            )
+        )
+    if case in ("unapplied answer", "applied answer"):
         posts.append(
             event(
                 "msg_secondcard",
