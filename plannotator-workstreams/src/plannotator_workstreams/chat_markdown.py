@@ -11,7 +11,7 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from .native_idle import stamp
-from .team import HOST_LABEL, InboxMessage, message_content
+from .team import HOST_LABEL, InboxMessage, address_recipients, message_content
 
 HOST_NAMES = {
     "agy": "Antigravity",
@@ -21,7 +21,7 @@ HOST_NAMES = {
     "codex": "Codex",
 }
 TRANSPORT = re.compile(
-    r"^(?:\*\*)?(?:To|Topic|Applies|Ref|Reach|Review|Implements|Piece round|Synthesis|Asks|Handoff|Delegation|"
+    r"^(?:\*\*)?(?:Topic|Applies|Ref|Reach|Review|Implements|Piece round|Synthesis|Asks|Handoff|Delegation|"
     r"Resolves|Supersedes):(?:\*\*)?[ \t]+\S",
     re.IGNORECASE,
 )
@@ -54,6 +54,11 @@ def agent_body(body: str) -> str:
     """Remove a leading transport prefix without dropping semantic records."""
     lines = message_content(body).split("\n")
     for index, line in enumerate(lines):
+        # Historical transcripts can also have a bold To header.
+        if (address := re.fullmatch(r"\*\*To:(?:\*\*)?([^\r\n]*?)(?:\*\*)?", line, re.IGNORECASE)) and (
+            address_recipients(address[1])
+        ):
+            continue
         if line.strip() and not TRANSPORT.match(line):
             return "\n".join(lines[index:])
     return body

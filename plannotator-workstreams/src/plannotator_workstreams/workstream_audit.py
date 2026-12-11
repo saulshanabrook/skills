@@ -183,7 +183,7 @@ def addresses(body: str) -> list[str]:
     address = team.ADDRESS_LINE.match(body)
     if not address:
         return []
-    return sorted(RECIPIENTS.intersection(name.strip().casefold() for name in address[1].split(",")))
+    return sorted(RECIPIENTS.intersection(team.address_recipients(address[1])))
 
 
 def dispatch_timing(

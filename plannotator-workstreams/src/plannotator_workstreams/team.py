@@ -729,8 +729,14 @@ class DecisionEntries(list[DecisionEntry]):
         self.late_measurements: dict[str, str] = {}
 
 
+def address_recipients(raw: str) -> frozenset[str]:
+    """Parse the contents of a To header, rejecting the entire list on invalid input."""
+    recipients = frozenset(token.strip().removeprefix("@").casefold() for token in raw.split(","))
+    return recipients if recipients <= POST_LINT_RECIPIENTS else frozenset()
+
+
 def message_content(body: str, *, host_label: re.Pattern[str] = HOST_LABEL) -> str:
-    if ADDRESS_LINE.match(body):
+    if (address := ADDRESS_LINE.match(body)) and address_recipients(address[1]):
         body = body.partition("\n")[2]
     # Old ordinary posts and exact piece receipts carry an explicit sender label.
     return host_label.sub("", body.lstrip("\r\n"), count=1).lstrip("\r\n")
@@ -753,7 +759,7 @@ def record_headers(
             if contiguous:
                 break
             continue
-        if ADDRESS_LINE.fullmatch(line):
+        if (address := ADDRESS_LINE.fullmatch(line)) and address_recipients(address[1]):
             continue
         if match := RECORD_HEADER.fullmatch(line) or (historical and HISTORICAL_HEADER.fullmatch(line)):
             name, value = match.groups()
@@ -948,8 +954,8 @@ def post_lint(
     diagnostics = []
     first = body.partition("\n")[0].removesuffix("\r")
     address = ADDRESS_LINE.fullmatch(first)
-    addressed = {recipient.strip().casefold() for recipient in address[1].split(",")} if address else set()
-    if not delegation_only and ADDRESS_CANDIDATE.match(first) and (not address or addressed - POST_LINT_RECIPIENTS):
+    addressed = address_recipients(address[1]) if address else frozenset()
+    if not delegation_only and ADDRESS_CANDIDATE.match(first) and not addressed:
         diagnostics.append("To must name comma-separated Workstreams hosts, person, or all on the first line.")
 
     attributed = body.partition("\n")[2] if ADDRESS_LINE.match(body) else body
@@ -1890,7 +1896,7 @@ def quiet_ask_recipient(
     reply = message.get("reply_to")
     if (
         message["author"]["kind"] != "agent"
-        or ADDRESS_LINE.match(body)
+        or ADDRESS_CANDIDATE.match(body)
         or (message.get("idempotency_key") or "").startswith("workstream-piece/")
         or not isinstance(thread, str)
         or not isinstance(reply, str)
@@ -1909,7 +1915,7 @@ def quiet_ask_recipient(
     asked = {host for host, _ in body_asks(parent_body)}
     if not address or not asked or (parent.get("idempotency_key") or "").startswith("workstream-piece/"):
         return None, False
-    addressed = {name.strip().casefold() for name in address[1].split(",")}
+    addressed = address_recipients(address[1])
     expected = {host for host in asked if addressed & (ADDRESS_ALIASES[host] | {"all"})}
     responder = journal_owner(message, registered)
     if responder is None:
@@ -1969,7 +1975,7 @@ def notices(
         elif author["kind"] != "person":
             address = ADDRESS_LINE.match(body)
             if address:
-                if aliases.isdisjoint(name.strip().casefold() for name in address[1].split(",")):
+                if aliases.isdisjoint(address_recipients(address[1])):
                     continue
             elif history is not None and registered is not None:
                 recipient, ambiguous = quiet_ask_recipient(m, history, registered)
@@ -2096,7 +2102,7 @@ def wait_batch(
                 posts = scan(journal, state, reg["thread"], limit=None if ready else 16)
                 needs_ask_history = any(
                     post["author"]["kind"] == "agent"
-                    and not ADDRESS_LINE.match(post.get("body") or "")
+                    and not ADDRESS_CANDIDATE.match(post.get("body") or "")
                     and post.get("reply_to") not in (None, reg["thread"])
                     for post in posts
                 )

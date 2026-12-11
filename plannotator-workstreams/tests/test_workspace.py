@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -422,6 +423,7 @@ class WorkspaceTest(unittest.TestCase):
         run.assert_not_called()
 
     def test_exact_resume_by_name_and_per_host_directory(self):
+        self.patch(workspace.team, "watcher_status", return_value="running")
         first_dir = self.root / "one host's checkout"
         first_dir.mkdir()
         second_dir = self.root / "override"
@@ -499,6 +501,7 @@ class WorkspaceTest(unittest.TestCase):
         )
 
     def test_ambiguous_session_requires_explicit_selection(self):
+        self.patch(workspace.team, "watcher_status", return_value="running")
         self.register("codex", self.root)
         chosen = self.register("codex", self.root)
         self.register("claude", self.root)
@@ -1038,6 +1041,39 @@ class WorkspaceTest(unittest.TestCase):
             check=True,
         )
 
+    def test_resume_repairs_only_the_selected_enabled_push_watcher_in_its_pane(self):
+        def plan(host, sid):
+            return shlex.split(self.plan("resume", session=[f"{host}={sid}"], dry_run=True)[0][1])
+
+        for host in ("codex", "agy", "claude"):
+            sid = self.register(host, self.root)
+            member = workspace.team.roster_dir(self.thread) / host / sid
+            cursor = member / "cursor.json"
+            cursor.write_text('{"offset": 412, "pending": {"token": "prior"}}')
+            paused = self.register(host, self.root)
+            paused_enabled = member.parent / paused / "enabled"
+            paused_enabled.unlink()
+
+            with self.subTest(host=host):
+                stopped = plan(host, sid)
+                with (member / "watch.lock").open("a+") as guard:
+                    fcntl.flock(guard, fcntl.LOCK_EX)
+                    running = plan(host, sid)
+                    if host == "agy":
+                        workspace.team.save(member / "watcher.json", {"pid": os.getpid(), "ls_address": "127.0.0.1:1"})
+                        with patch.object(workspace.team.socket, "create_connection", side_effect=OSError):
+                            self.assertEqual(plan(host, sid), stopped)
+                self.assertEqual(running[-1], sid)
+                if host == "claude":
+                    self.assertEqual(stopped, running)
+                else:
+                    self.assertIn(f"{workspace.team.HOSTS[host]} equals {sid}", stopped[-1])
+                    self.assertIn(f"workstream-thread start {self.thread} --host {host}", stopped[-1])
+                    self.assertIn("saved cursor", stopped[-1])
+                self.assertFalse(paused_enabled.exists())
+                self.assertEqual(cursor.read_text(), '{"offset": 412, "pending": {"token": "prior"}}')
+        self.stall_start.assert_not_called()
+
     def test_resuming_a_paused_session_restores_its_subscription(self):
         sid = self.register("agy", self.root)
         (workspace.team.roster_dir(self.thread) / "agy" / sid / "enabled").unlink()
@@ -1512,6 +1548,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn(self.thread, output.getvalue())
 
     def test_resume_rejects_ambiguous_names_without_project(self):
+        self.patch(workspace.team, "watcher_status", return_value="running")
         self.register("codex", self.root)
         project = self.root / "another project"
         project.mkdir()

@@ -607,7 +607,7 @@ class ActiveIdleTest(unittest.TestCase):
 
     def test_stall_projection_exposes_person_wait_without_changing_agent_idle_gate(self):
         card = {"key": "q-test", "state": "open", "prompt": "Which option?"}
-        post = record("ask", "12:05", "Topic: msg_topic/T1", author=self.codex)
+        post = record("ask", "12:05", "Which option?", author=self.codex)
         self.messages.append(post)
         thread = {"thread_id": THREAD, "messages": self.messages}
         for questions, waiting in (
@@ -633,7 +633,7 @@ class ActiveIdleTest(unittest.TestCase):
         claude = {"kind": "agent", "host": "claude", "session": self.sessions[1]["session"]}
         self.messages += [
             record("ask", "12:04", "To: claude\nAsks: claude (Review)", author=self.codex, thread_id=THREAD),
-            record("response", "12:16", "To: agy\nClear.", author=claude, thread_id=THREAD, reply_to="msg_ask"),
+            record("response", "12:16", "To: @agy\nClear.", author=claude, thread_id=THREAD, reply_to="msg_ask"),
         ]
         for host in self.sessions[:2]:
             host["native"] = {"idle_completion": self.boundary | {"at": "2026-11-30T12:17:00Z"}}

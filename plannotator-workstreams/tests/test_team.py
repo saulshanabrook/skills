@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from markdown_it import MarkdownIt
 
-from plannotator_workstreams import team
+from plannotator_workstreams import chat_markdown, team, workstream_audit
 from plannotator_workstreams.handoffs import Owner, registrations
 from plannotator_workstreams.question_archive import archived_questions
 from plannotator_workstreams.routing_compliance import TABLE_PIN
@@ -71,12 +71,34 @@ class PostLintTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(team.post_lint(body), [])
 
+    def test_prefixed_recipient_lists_share_lint_audit_and_transcript_semantics(self):
+        for raw, expected in (
+            ("@codex, @Claude Code, agy, @person", ["agy", "claude code", "codex"]),
+            ("@all", ["all"]),
+            ("@antigravity", ["antigravity"]),
+            ("@claude", ["claude"]),
+            ("@agy", ["agy"]),
+            ("@codex, @@agy", None),
+            ("@codex, @", None),
+            ("@codex,, @agy", None),
+            ("@codex, @unregistered", None),
+            ("@codex,", None),
+            ("", None),
+        ):
+            with self.subTest(raw=raw):
+                message = f"To: {raw}\n\nReview is ready."
+                self.assertEqual(bool(team.post_lint(message)), expected is None)
+                self.assertEqual(workstream_audit.addresses(message), expected or [])
+                self.assertEqual(chat_markdown.agent_body(message), message if expected is None else "Review is ready.")
+
     def test_asks_require_the_requested_hosts_on_the_first_line(self):
         asks = "Asks: person (Decide), agy (Coordinate), Claude (Review), external team (Check)"
         for address, missing in (
             ("", ["agy", "claude"]),
             ("To: Claude Code, person\r\n", ["agy"]),
             ("To: Antigravity, CLAUDE CODE\n", []),
+            ("To: @antigravity, @CLAUDE CODE, person\n\n", []),
+            ("To: @all\n", []),
             ("To: all\n", []),
         ):
             with self.subTest(address=address):
@@ -591,21 +613,34 @@ class SharedThreadTest(unittest.TestCase):
         team.save(alternate / "registration.json", reg | {"session": alternate_session})
         team.save(alternate / "cursor.json", json.loads((main / "cursor.json").read_text()))
         (alternate / "enabled").touch()
-        self.post("msg_ask", "agy", body="To: Claude Code\nAsks: claude (Review)")
+        self.post("msg_ask", "agy", body="To: @Claude Code\nAsks: claude (Review)")
+        self.post("msg_bad_ask", "agy", body="To: @claude, @@agy\nAsks: claude (Review)")
+        self.post("msg_bad_answer", "claude", body="Quiet review", reply_to="msg_bad_ask")
+        self.post("msg_bad_reply", "claude", body="To: agy, @\nClear", reply_to="msg_ask")
+        self.post("msg_malformed_reply", "claude", body="To : @agy\nClear", reply_to="msg_ask")
+        self.post("msg_mixed", "claude", body="To: @agy, codex\nFor both")
         self.post("msg_reply", "claude", body="Clear", reply_to="msg_ask")
-        self.post("msg_explicit", "claude", body="To: codex\nClear", reply_to="msg_ask")
+        self.post("msg_explicit", "claude", body="To: @codex\nClear", reply_to="msg_ask")
         self.post("msg_blind", "claude", body="Clear", reply_to="msg_ask", idempotency_key="workstream-piece/one/sid")
         self.post("msg_fence", "agy", body="To: claude\n```\nAsks: claude (Example)\n```")
         self.post("msg_example", "claude", body="Clear", reply_to="msg_fence")
         self.post("msg_unasked", "codex", body="Clear", reply_to="msg_ask")
         self.post("msg_dangling", "claude", body="Clear", reply_to="msg_absent")
-        self.post("msg_final", "codex", body="To: all\nDelivery sentinel")
+        self.post("msg_final", "codex", body="To: @all\nDelivery sentinel")
         for host in ("agy", "claude", "codex"):
             member = team.roster_dir(self.thread) / host / self.ids[host]
             batch = team.wait_batch(member)
             self.assertEqual(team.wait_batch(member), batch)
             self.assertEqual("msg_reply " in batch["text"], host == "agy")
             self.assertEqual("msg_explicit " in batch["text"], host == "codex")
+            self.assertEqual("msg_mixed " in batch["text"], host != "claude")
+            self.assertEqual("msg_final " in batch["text"], host != "codex")
+            self.assertTrue(
+                all(
+                    f"msg_{bad} " not in batch["text"]
+                    for bad in ("bad_ask", "bad_answer", "bad_reply", "malformed_reply")
+                )
+            )
             self.assertNotIn("msg_blind ", batch["text"])
             self.assertNotIn("msg_example ", batch["text"])
             self.assertNotIn("msg_unasked ", batch["text"])
@@ -664,7 +699,7 @@ class SharedThreadTest(unittest.TestCase):
         self.post("later-line", "agy", body="FYI\nTo: Codex, Claude, agy")
         self.post("quoted", "claude", body="> To: Codex")
         self.post("self", "codex", body="To: Codex\nA note to myself.")
-        self.post("broadcast", "codex", body="TO: somebody, ALL\nPlease read this.")
+        self.post("broadcast", "codex", body="TO: @ALL\nPlease read this.")
         self.post("person", body="To: nobody\nPlease read this.")
         rows = team.project_history(self.journal, self.thread)
         posts = [record for _, record in list(rows.values())[1:]]

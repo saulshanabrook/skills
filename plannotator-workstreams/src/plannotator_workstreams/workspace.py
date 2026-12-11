@@ -523,15 +523,21 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                 f"{HELLO!r} before triaging work. "
                 f"The Inbox thread name is {title}. Use that name for this session if supported."
             )
-        # A selected registration comes from the roster for this thread and session.
-        elif not (
-            team.roster_dir(thread) / host / sid / "enabled"  # ty: ignore[invalid-argument-type, unsupported-operator]
-        ).exists():
+        elif thread is not None and sid is not None:
+            member = team.roster_dir(thread) / host / sid
             project_arg = shlex.quote(str(project_path))
-            prompt = (
-                f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
-                "Restore this session's subscription and catch up from its saved cursor."
-            )
+            if not (member / "enabled").exists():
+                prompt = (
+                    f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
+                    "Restore this session's subscription and catch up from its saved cursor."
+                )
+            elif args.action == "resume" and host in ("codex", "agy") and team.watcher_status(member) != "running":
+                prompt = (
+                    f"Use plannotator-workstreams in {project_arg}. "
+                    f"Only if this pane's {team.HOSTS[host]} equals {sid}, "
+                    f"run workstream-thread start {thread} --host {host} from here, "
+                    "then catch up from the saved cursor. Leave paused subscriptions alone."
+                )
         if host == task_host and task_message:
             task_prompt = f"Read and triage the person's Inbox task {task_message} addressed to {host}."
             prompt = f"{prompt} {task_prompt}" if prompt else task_prompt

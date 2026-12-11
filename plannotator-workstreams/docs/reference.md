@@ -28,7 +28,7 @@ workstream resume 'My task thread' --project "$PROJECT"
 - `workstream list` sorts active streams by latest Inbox post; `--all` includes archived streams.
 - `workstream status`, `pause`, and `resume` resolve names or IDs across projects.
 - `workstream pause` stops wakes and disables stall supervision (even when pausing one host) while preserving read cursors. A participating host records the [pause handoff](../src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) and closes its pane separately.
-- `workstream resume` reopens paused sessions using the native session's launch directory when available, then the saved join directory or project; pass `--cwd HOST=DIR` to override.
+- `workstream resume` reopens paused sessions using the native session's launch directory when available, then the saved join directory or project; pass `--cwd HOST=DIR` to override. A selected, enabled Codex or Antigravity session with a stopped or stale watcher is prompted to restart delivery from its resumed pane and catch up from its saved cursor.
 
 Run `workstream start --help`, `workstream pause --help`, or `workstream resume --help` for the complete option lists (`--host`, `--session`, `--cwd`, `--layout`, `--agy-model`, `--task`, `--dry-run`, `--no-codex-memory`, and `--project`).
 
@@ -108,7 +108,7 @@ Run `workstream status THREAD --json` for the bumped-schema diagnostic payload (
 - Samples every 30 seconds and can send one nudge per source after two samples, at least 30 seconds apart, both following 60 seconds without progress (normally ~90–120 seconds total).
 - Every expected session must be verifiably idle with delivery caught up and no pending child.
 - An exact handoff routes to its owner when that host has a supported watcher. Without an assigned handoff, unassigned work and eligible pending blind-piece rounds route to the uniquely registered, live, and enabled Antigravity session. Only Codex and Antigravity have supported nudge watchers.
-- A whole-thread `all finished` or an open `Stopped:` card holds supervision while it is the last real message from the registered `agy` coordinator (or any registered host if no `agy` is registered). A later person or agent message lifts it; the supervisor's own nudge leaves it in effect. Ordinary questions, `Holds up:` cards, and unanswered steering can coexist with a nudge. A scoped shipment can still receive one nudge if the thread ends without a whole-thread closeout or explicit stop.
+- A whole-thread `all finished` or an open `Stopped:` card holds supervision while it is the last real message from the registered `agy` coordinator (or any registered host if no `agy` is registered). A later person or agent message lifts it; the supervisor's own nudge leaves it in effect. The supervisor also stays quiet when the only open work is waiting on a linked, blocking Inbox question. Independent work, unapplied answers, unlinked questions, and optional `Holds up:` cards can coexist with a nudge. A scoped shipment can still receive one nudge if the thread ends without a whole-thread closeout or explicit stop.
 - Attempts stay at least 15 minutes apart. A source keeps its first attempted recipient, and an unconfirmed send retries with the same key while it still qualifies.
 - `workstream pause` disables supervision even when pausing one host; resolving the Inbox thread ends its supervisor. Check the thread's `stall.log` in Workstreams state for sampling or delivery errors.
 

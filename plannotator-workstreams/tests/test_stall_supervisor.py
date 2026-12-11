@@ -534,6 +534,89 @@ def test_display_blockers_do_not_hide_native_supervisor_eligibility(running, blo
     send.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    ("case", "expected_source"),
+    (
+        ("open", None),
+        ("picked", None),
+        ("person kickoff", None),
+        ("sibling first", SOURCE),
+        ("sibling last", SOURCE),
+        ("optional", SOURCE),
+        ("negative stop", SOURCE),
+        ("standalone decision", "msg_independent"),
+        ("handoff", "msg_independent"),
+        ("blind round", "msg_independent"),
+        ("fresh answer", "msg_answer"),
+        ("unapplied answer", "msg_answer"),
+        ("other person reply", "msg_answer"),
+        ("work after closeout", "msg_independent"),
+    ),
+)
+def test_only_current_blocking_topics_suppress_stall_nudges(running, case, expected_source):
+    worker, _, member, journal, window, clock, send, _ = running
+    waiting = f"{SOURCE}/T1"
+    capture = "T1: Choose a direction — Needs a decision → CONSENT"
+    if case.startswith("sibling"):
+        sibling = "T2: Verify the build — Independent check → FIX"
+        capture = f"{sibling}\n{capture}" if case == "sibling first" else f"{capture}\n{sibling}"
+    posts = []
+    if case == "person kickoff":
+        posts.append(event(THREAD, "2026-11-30T12:04:00Z", author={"kind": "person"}, body="Help me choose."))
+        capture = f"Applies: {THREAD}\n\n{capture}"
+    posts.append(event(SOURCE, body=capture))
+
+    card = {"key": "q-choice", "kind": "question", "prompt": "Which route?", "state": "open"}
+    if case == "picked":
+        card["state"] = "picked"
+    elif case == "optional":
+        card["holds_up"] = "Report wording"
+    elif case == "negative stop":
+        card["stopped"] = "Optional."
+    elif case in ("fresh answer", "unapplied answer"):
+        card.update(state="sent", sent_reply_id="msg_answer")
+    posts.append(event("msg_card", "2026-11-30T12:06:00Z", body=f"Topic: {waiting}", questions=[card]))
+    if case in ("fresh answer", "unapplied answer", "other person reply"):
+        posts.append(
+            event("msg_answer", "2026-11-30T12:07:00Z", author={"kind": "person"}, body="Try the small option.")
+        )
+    if case == "unapplied answer":
+        posts.append(
+            event(
+                "msg_secondcard",
+                "2026-11-30T12:08:00Z",
+                body=f"Topic: {waiting}",
+                questions=[card | {"key": "q-second", "state": "open", "sent_reply_id": None}],
+            )
+        )
+    if case == "work after closeout":
+        posts.append(event("msg_done", "2026-11-30T12:07:00Z", body="All finished."))
+    independent = {
+        "standalone decision": "decision: Implement the unrelated fix",
+        "handoff": "Handoff: review accept Check the candidate",
+        "blind round": f"Topic: {waiting}\nPiece round: agy/{SID}\nSynthesis: agy/{SID}\n\nDriver",
+        "work after closeout": "T1: Recheck the new patch — Confirm behavior → FIX",
+    }.get(case)
+    if independent:
+        posts.append(event("msg_independent", "2026-11-30T12:08:00Z", body=independent))
+
+    replace_fixture_posts(window, journal, (member,), posts)
+    activity = workstream_health.stall_evidence(window, NOW)
+    if expected_source is None:
+        assert activity == {"state": "settled"}
+        assert worker.tick(None) == (None, True)
+        clock.now.return_value += stalls.MIN_SAMPLE_GAP
+        assert worker.tick(None) == (None, True)
+        send.assert_not_called()
+    else:
+        assert (activity["state"], activity["source"]) == ("active", expected_source)
+        first, _ = worker.tick(None)
+        assert first.candidate.source == expected_source
+        clock.now.return_value += stalls.MIN_SAMPLE_GAP
+        worker.tick(first)
+        send.assert_called_once()
+
+
 @pytest.mark.parametrize("stop", ("all_finished", "stopped_card", "picked_stop"))
 def test_explicit_stop_lifts_on_new_work_or_a_completed_answer(running, stop):
     worker, _, member, journal, window, clock, send, _ = running

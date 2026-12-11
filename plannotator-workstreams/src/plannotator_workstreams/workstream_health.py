@@ -588,6 +588,9 @@ def handoff_findings(
     }
 
 
+NONBLOCKING_STOP = re.compile(r"(?:no|none|optional)(?:[.!?:;,]|\s*$)", re.IGNORECASE)
+
+
 def workstream_activity(
     messages: Sequence[team.InboxMessage],
     entries: team.DecisionEntries,
@@ -609,6 +612,9 @@ def workstream_activity(
     settled = []
     active = {}
     blockers = []
+    waiting_topics = {}
+    waiting_kickoffs = set()
+    unapplied_answers = set()
     for index, post in enumerate(messages):
         mid = post["id"]
         key = post.get("idempotency_key") or ""
@@ -673,7 +679,7 @@ def workstream_activity(
                 and (waiting or card["state"] in ("sent", "answered_in_reply"))
                 and isinstance(reason := card.get("stopped"), str)
                 and reason.strip()
-                and not re.match(r"(?:no|none|optional)(?:[.!?:;,]|\s*$)", reason.lstrip(), re.IGNORECASE)
+                and not NONBLOCKING_STOP.match(reason.lstrip())
             ):
                 stopped = index
                 if waiting:
@@ -690,6 +696,13 @@ def workstream_activity(
 
     for entry in entries:
         if not entry.topic:
+            if (
+                for_stall
+                and entry.agreement
+                and not entry.agreement.no_delivery
+                and entry.stage not in COMPLETED_STAGES
+            ):
+                active[entry.message_id] = "decision awaiting delivery"
             continue
         topic = entry.topic
         sources = {entry.message_id, *topic.sources, *topic.revisions}
@@ -755,11 +768,35 @@ def workstream_activity(
                 mid for mid in topic.sources if team.record_headers(messages[positions[mid]].get("body") or "")[3]
             ]
             activation = max([activation, *reopened], key=positions.__getitem__)
+        if for_stall:
+            for answer in topic.pending_questions:
+                if answer.question is not None and (reply_id := question_reply_id(answer.question)) in positions:
+                    unapplied_answers.add(reply_id)
+            if entry.stage == "Waiting":
+                blocking_cards = []
+                for card in topic.questions:
+                    if (
+                        card.question is None
+                        or not QUESTION_STATES.get(card.question["state"], UNKNOWN_QUESTION_STATE)[2]
+                        or journal_owner(messages[positions[card.message_id]], owners) is None
+                    ):
+                        continue
+                    stopped_value = card.question.get("stopped")
+                    if stopped_value is not None and not isinstance(stopped_value, str):
+                        continue
+                    reason = (stopped_value or "").strip()
+                    if NONBLOCKING_STOP.match(reason) or (not reason and card.question.get("holds_up")):
+                        continue
+                    blocking_cards.append(positions[card.message_id])
+                if blocking_cards:
+                    waiting_topics[topic.key] = max(blocking_cards)
+                    waiting_kickoffs.update(ref for ref, replies in handled.items() if entry.message_id in replies)
+                    continue
         active[activation] = topic.key
 
-    for mid in people:
+    for mid in (people - waiting_kickoffs) | unapplied_answers:
         response = max((positions[ref] for ref in handled.get(mid, ())), default=None)
-        if response is None or response > done:
+        if mid in unapplied_answers or response is None or response > done:
             active[mid] = "person steering"
     obligations = {}
     for key, handoff in handoffs.items():
@@ -776,6 +813,12 @@ def workstream_activity(
         active = {mid: reason for mid, reason in active.items() if positions[mid] > stop} or {
             mid: reason for mid, reason in obligations.items() if positions[mid] > stop
         }
+        if (
+            not active
+            and any(index > stop for index in waiting_topics.values())
+            and not any(positions[round_["source"]] > stop for round_ in pending)
+        ):
+            return {"state": "settled"}
         if not active:
             # A later scoped delivery can witness new work without a whole-thread closeout.
             active = {mid: "tracked work" for mid in settled if positions[mid] > stop}
@@ -987,7 +1030,7 @@ def idle_coverage(
         for post in messages[start + 1 :]:
             address = team.ADDRESS_LINE.match(post.get("body") or "")
             routed = address and (team.ADDRESS_ALIASES[host] | {"all"}).intersection(
-                name.strip().casefold() for name in address[1].split(",")
+                team.address_recipients(address[1])
             )
             if (
                 routed
