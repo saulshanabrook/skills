@@ -90,6 +90,7 @@ class PostLintTest(unittest.TestCase):
                 self.assertEqual(bool(team.post_lint(message)), expected is None)
                 self.assertEqual(workstream_audit.addresses(message), expected or [])
                 self.assertEqual(chat_markdown.agent_body(message), message if expected is None else "Review is ready.")
+        self.assertEqual(chat_markdown.agent_body("**To:** @claude\r\n\r\nReview is ready."), "Review is ready.")
 
     def test_asks_require_the_requested_hosts_on_the_first_line(self):
         asks = "Asks: person (Decide), agy (Coordinate), Claude (Review), external team (Check)"

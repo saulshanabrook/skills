@@ -58,9 +58,9 @@ def agent_body(body: str) -> str:
     lines = message_content(body).split("\n")
     for index, line in enumerate(lines):
         # Historical transcripts can also have a bold To header.
-        if (address := re.fullmatch(r"\*\*To:(?:\*\*)?([^\r\n]*?)(?:\*\*)?", line, re.IGNORECASE)) and (
-            address_recipients(address[1])
-        ):
+        if (
+            address := re.fullmatch(r"\*\*To:(?:\*\*)?([^\r\n]*?)(?:\*\*)?", line.removesuffix("\r"), re.IGNORECASE)
+        ) and (address_recipients(address[1])):
             continue
         if line.strip() and not TRANSPORT.match(line):
             return "\n".join(lines[index:])
