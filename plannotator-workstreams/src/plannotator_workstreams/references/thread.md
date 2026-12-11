@@ -20,6 +20,8 @@
 
 Keep deliverables in the repo and private evidence (snapshots, patches, research archives, fixtures) in `.workstreams/<stream-slug>/` with `.workstreams/.gitignore` containing `*` (outside published skill folders). Pushing private artifacts needs explicit person approval. Never cite scratch as durable evidence.
 
+Use [PR transcript drafts](../../../docs/reference.md#workstream-thread-commands) for approved workstream discussion on a PR. Specify the topic or exact message range. Use Gists for public repositories and public audiences only. Anyone with the link can read a secret Gist. The credential check is best-effort. Review the exact draft and audience under the same publication approval. Keep local omissions and the private history out of publication.
+
 ## Decision records
 
 Inbox is the **single store** — no separate decision ledgers. Active topic/decision markers (checked by `post_lint` and pinned bidirectionally to the parser):

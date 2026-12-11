@@ -2353,6 +2353,7 @@ class ThreadOptions:
     round: Annotated[str | None, Parameter(metavar="MSG_ID", help="Driver message for a piece round")] = None
     frozen: Annotated[Path | None, Parameter(metavar="FILE", help="Frozen raw return for a piece")] = None
     journal: Annotated[Path | None, Parameter(metavar="FILE", help="Read a saved Inbox journal")] = None
+    out_dir: Annotated[Path | None, Parameter(metavar="DIR", help="Write drafts to a new private directory")] = None
     ready: Annotated[bool, Parameter(help="Print a one-line usage summary")] = False
     limit: Annotated[int | None, Parameter(metavar="COUNT", help="Print the oldest COUNT matching messages")] = None
     tail: Annotated[
@@ -2430,6 +2431,15 @@ def command_app() -> App:
             "Export a redacted review packet. For a private full-body transcript, use history THREAD --markdown.",
         ),
         (
+            "pr-transcript",
+            "THREAD",
+            f"{JOURNAL_FLAGS} out_dir",
+            "Prepare local transcript and PR link drafts for public repos and public audiences only. "
+            "Anyone with the URL can read a secret Gist, and public Gists are searchable. "
+            "The best-effort credential check can miss sensitive text. "
+            "Review before publishing.",
+        ),
+        (
             "catch-up",
             "[THREAD]",
             f"{HISTORY_FLAGS} {SESSION_FLAGS} mark_read",
@@ -2490,6 +2500,46 @@ def main() -> None:
             diagnostics = post_lint(stream.read(POST_LINT_BODY_LIMIT + 1), context=context)
         if diagnostics:
             cli_error("\n".join(f"workstream-thread lint: {diagnostic}" for diagnostic in diagnostics))
+        return
+    if a.action == "pr-transcript":
+        from .pr_transcript import TranscriptError, prepare_draft
+
+        if not a.thread or not THREAD_ID.fullmatch(a.thread) or (a.project is not None and a.journal is not None):
+            usage_error("Supply a thread ID and at most one of --project or --journal")
+        if a.topic is None and not (a.after and a.until):
+            usage_error("Supply --topic or both --after and --until to select a transcript slice")
+        if a.out_dir is not None and a.json:
+            usage_error("Use --out-dir or --json to select draft output")
+        try:
+            journal = a.journal or journal_for((a.project or Path.cwd()).expanduser().resolve(strict=True))
+            draft = prepare_draft(
+                journal.expanduser(),
+                a.thread,
+                after=a.after,
+                until=a.until,
+                topic=a.topic,
+            )
+            if a.out_dir is not None:
+                destination = a.out_dir.expanduser()
+                destination.mkdir(mode=0o700)
+                (destination / "transcript.md").write_text(draft.markdown, encoding="utf-8")
+                (destination / "pr-attribution.md").write_text(draft.pr_attribution + "\n", encoding="utf-8")
+                (destination / "omissions.json").write_text(
+                    json.dumps(draft.omitted, indent=2) + "\n", encoding="utf-8"
+                )
+            elif a.json:
+                print(json.dumps(vars(draft), ensure_ascii=False))
+            else:
+                print(draft.markdown, end="")
+                print(draft.pr_attribution, file=sys.stderr)
+            if draft.omitted and a.out_dir is None and not a.json:
+                print(f"Local transcript omissions: {json.dumps(draft.omitted)}", file=sys.stderr)
+        except TranscriptError as exc:
+            cli_error(str(exc))
+        except OSError, subprocess.SubprocessError, ProjectJournalMissing:
+            cli_error("Unable to read transcript inputs or write the draft directory")
+        except KeyError, TypeError, AttributeError, UnicodeError, ValueError:
+            cli_error("Invalid transcript input or Inbox journal record")
         return
     if a.action == "export":
         from .workstream_export import export_evidence, export_markdown
