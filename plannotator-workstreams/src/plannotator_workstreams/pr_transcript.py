@@ -1,7 +1,7 @@
 """Prepare local Markdown drafts for a reviewed PR transcript."""
 
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
 from contextlib import closing
 from dataclasses import dataclass
 from html import unescape
@@ -33,12 +33,14 @@ INBOX_URL = re.compile(
 )
 CREDENTIAL = re.compile(
     r"(?<![\w-])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
-    r"|sk-(?:[A-Za-z0-9_-]{16,})|(?:AKIA|ASIA)[A-Z0-9]{16})\b"
+    r"|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}"
+    r"|xox[baprs]-[A-Za-z0-9-]{16,}|glpat-[A-Za-z0-9_-]{16,})\b"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
     r"|(?i:\bBearer[ \t]+[A-Za-z0-9._~+/=-]{12,})"
-    r"|\bANTIGRAVITY_CSRF_TOKEN[\"']?[ \t]*(?:=|:)[ \t]*[\"']?[A-Za-z0-9_.+/=-]{8,}",
+    r"|\bANTIGRAVITY_CSRF_TOKEN[\"']?[ \t]*(?:=|:)[ \t]*[\"']?[A-Za-z0-9_.+/=-]{8,}"
+    r"|(?i:\baws_secret_access_key)[\"']?[ \t]*(?:=|:)[ \t]*[\"']?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])",
 )
-BRACKET_LABEL = re.compile(r"(?<!\\)\[((?:\\.|[^\[\]\\]){1,999})\]")
+BRACKET_LABEL = re.compile(r"\[((?:\\.|[^\[\]\\]){1,999})\]")
 PIECE_RECEIPT = re.compile(
     rf"\A\*\*(?:codex|claude|agy):\*\* Topic: [^\n]+\nPiece: {team.THREAD_ID.pattern}\n"
     r"Frozen return: `[^\n`]+` \(SHA-256 [0-9a-f]{64}\)\n\n"
@@ -71,39 +73,127 @@ def topic_admission(messages: list[team.InboxMessage], topic: str) -> set[str]:
     """Admit witnessed sources and veto messages associated with other topics."""
     membership: dict[str, set[str]] = defaultdict(set)
     witnesses: set[str] = set()
+    dependents: dict[str, set[str]] = defaultdict(set)
     entries = team.decision_entries({"messages": messages})
     if not any(entry.topic is not None and entry.topic.key == topic for entry in entries):
         raise TranscriptError("Topic is outside this thread")
-    person_posts = {post["id"] for post in messages if post["author"]["kind"] == "person"}
+    posts = {post["id"]: post for post in messages}
     for entry in entries:
-        if entry.topic is None:
-            continue
-        for mid in topic_sources(entry):
-            membership[mid].add(entry.topic.key)
-        if entry.topic.key == topic:
-            for card in entry.topic.questions:
-                if card.question is not None and (reply := question_reply_id(card.question)) and reply in person_posts:
-                    witnesses.add(reply)
-    for post in messages:
+        if entry.topic is not None:
+            for mid in topic_sources(entry):
+                membership[mid].add(entry.topic.key)
+    linked: dict[str, dict[str, str | list[str]]] = {}
+
+    def resolve_ref(mid: str, ref: str) -> set[str]:
+        if team.LOCAL_TOPIC.fullmatch(ref):
+            return {f"{mid}/{ref.upper()}"}
+        return membership.get(ref) or {ref}
+
+    for mid, post in posts.items():
         if post["author"]["kind"] != "agent":
             continue
-        mid = post["id"]
-        headers, _, _, _, body = team.record_headers(post.get("body") or "")
-        explicit = set()
+        diagnostics: list[str] = []
+        headers, _, _, _, body = team.record_headers(post.get("body") or "", link_diagnostics=diagnostics)
+        linked[mid] = headers
+        topics_in_header = {
+            scope
+            for ref in headers.get("topic", ())
+            for scope in (
+                resolve_ref(mid, ref) if ref in entries.revisions or team.LOCAL_TOPIC.fullmatch(ref) else {ref}
+            )
+        }
+        explicit = topics_in_header | set(headers.get("resolves", ()))
+        for ref in headers.get("topic", ()):
+            if ref in entries.revisions:
+                dependents[ref].add(mid)
         for line in team.unfenced_lines(body, skip_cards=True):
             if line and (capture := team.CAPTURE_LINE.fullmatch(line)):
-                explicit.add(f"{mid}/{capture[1].upper()}")
-        for field in ("topic", "resolves", "implements"):
-            for ref in headers.get(field, ()):
-                if team.LOCAL_TOPIC.fullmatch(ref):
-                    explicit.add(f"{mid}/{ref.upper()}")
-                elif "/" in ref or ref not in membership:
-                    explicit.add(ref)
-                else:
-                    explicit.update(membership[ref])
+                slot = capture[1].upper()
+                # One explicitly scoped Tn line can reclassify that existing topic.
+                if len(topics_in_header) != 1 or not next(iter(topics_in_header)).endswith(f"/{slot}"):
+                    explicit.add(f"{mid}/{slot}")
         if topic in explicit:
             witnesses.add(mid)
         membership[mid].update(explicit)
+        # A card can carry its own Topic header inside a message for another topic.
+        # Check these source lines even when the saved question journal is incomplete.
+        in_card = False
+        for line in team.unfenced_lines(body):
+            if line is None:
+                continue
+            if QUESTION.fullmatch(line):
+                in_card = True
+            elif line.strip() == ":::":
+                in_card = False
+            elif in_card and re.match(r"^ {0,3}Topic[ \t]*:", line, re.IGNORECASE):
+                context = team.record_headers(line.lstrip(), link_diagnostics=diagnostics)[0]
+                refs = context.get("topic", ()) or ("",)
+                membership[mid].update(
+                    f"{mid}/{ref.upper()}" if team.LOCAL_TOPIC.fullmatch(ref) else ref for ref in refs
+                )
+        if diagnostics or any(not headers[field] for field in ("supersedes", "topic", "resolves") if field in headers):
+            membership[mid].add("")
+
+    # Resolve decision pointers before collecting native card ownership and replies.
+    for mid, headers in linked.items():
+        for ref in headers.get("implements", ()):
+            if ref in posts:
+                dependents[ref].add(mid)
+            scopes = resolve_ref(mid, ref)
+            if topic in scopes and (ref == topic or ref in entries.revisions):
+                witnesses.add(mid)
+            membership[mid].update(scopes)
+        for ref in headers.get("supersedes", ()):
+            if ref in posts:
+                dependents[ref].add(mid)
+            membership[mid].update(resolve_ref(mid, ref))
+
+    card_scopes = {}
+    card_replies = []
+    for mid in linked:
+        for card in posts[mid].get("questions") or ():
+            diagnostics = []
+            context = team.record_headers(card.get("context") or "", link_diagnostics=diagnostics)[0]
+            explicit = {
+                f"{mid}/{ref.upper()}" if team.LOCAL_TOPIC.fullmatch(ref) else ref for ref in context.get("topic", ())
+            }
+            if diagnostics or ("topic" in context and not explicit):
+                explicit.add("")
+            # Ambiguous cards still veto their answers, even if the board leaves them unlinked.
+            membership[mid].update(explicit)
+            card_scopes[f"{mid}/{card['key']}"] = (mid, explicit)
+            if reply := question_reply_id(card):
+                card_replies.append((mid, explicit, reply))
+
+    # Applies is a veto only. It never admits the referenced message to the transcript.
+    for mid, headers in linked.items():
+        for ref in headers.get("applies", ()):
+            if "/" not in ref:
+                if ref in posts:
+                    dependents[ref].add(mid)
+                else:
+                    membership[mid].add(ref)
+            elif card := card_scopes.get(ref):
+                card_mid, explicit = card
+                dependents[card_mid].add(mid)
+                membership[mid].update(explicit | membership[card_mid] or {""})
+            else:
+                membership[mid].add("")
+    for mid, explicit, reply in card_replies:
+        dependents[mid].add(reply)
+        scopes = explicit | membership[mid]
+        membership[reply].update(scopes or {""})
+        if topic in scopes and reply in posts and posts[reply]["author"]["kind"] == "person":
+            witnesses.add(reply)
+    # Propagate competing scope through typed links without admitting any new post.
+    # This also covers a decision that cites a native answer established later in replay.
+    pending = deque(membership)
+    while pending:
+        source = pending.popleft()
+        for mid in dependents.get(source, ()):
+            if extra := membership[source] - membership[mid]:
+                membership[mid].update(extra)
+                pending.append(mid)
     return {mid for mid in witnesses if membership[mid] == {topic}}
 
 
@@ -128,18 +218,18 @@ def message_body(post: team.InboxMessage) -> str | None:
 
 def strip_witnessed_previews(raw: str, later_cards: set[str], renderer: ChatMarkdown) -> str:
     """Remove a literal preview only when its complete text was sent later as a card."""
-    lines = raw.splitlines(keepends=True)
+    lines = raw.split("\n")
     for token in reversed(renderer.parser.parse(raw)):
-        if (
-            token.type == "fence"
-            and token.level == 0
-            and token.map
-            and len(token.markup) >= 4
-            and token.content.strip() in later_cards
-        ):
+        if token.type == "fence" and token.level == 0 and token.map and len(token.markup) >= 4:
             start, end = token.map
-            del lines[start:end]
-    return "".join(lines)
+            closing_fence = rf" {{0,3}}{re.escape(token.markup)}{re.escape(token.markup[0])}*[ \t]*"
+            if (
+                end - start > 2
+                and re.fullmatch(closing_fence, lines[end - 1])
+                and "\n".join(lines[start + 1 : end - 1]).rstrip("\n") in later_cards
+            ):
+                del lines[start:end]
+    return "\n".join(lines)
 
 
 def safe_turn(post: team.InboxMessage, body: str, renderer: ChatMarkdown) -> str | None:
@@ -185,7 +275,7 @@ def prepare_draft(
     _, selected, _, _ = inbox_interval({"messages": messages}, after, until)
     admitted = None
     if topic:
-        cards = archived_questions(journal, thread, boundary[0], expected_posts=messages)
+        cards = archived_questions(journal, thread, boundary[0] if until else None, expected_posts=messages)
         scoped = [post | {"questions": (cards or {}).get(post["id"], [])} for post in messages]
         admitted = topic_admission(scoped, topic)
 
@@ -207,7 +297,7 @@ def prepare_draft(
         if body and (turn := safe_turn(post, body, renderer)) is not None:
             turns.append(turn)
         if body == raw and any(QUESTION.fullmatch(line) for line in team.unfenced_lines(raw) if line is not None):
-            later_cards.add(raw.strip())
+            later_cards.add(raw.rstrip("\n"))
     for mids in omitted.values():
         mids.reverse()
     sections = ["# Workstream transcript", *reversed(turns)]

@@ -5,7 +5,7 @@ import pytest
 
 from plannotator_workstreams import team
 from plannotator_workstreams.chat_markdown import ChatMarkdown, walk_tokens
-from plannotator_workstreams.pr_transcript import TranscriptError, prepare_draft
+from plannotator_workstreams.pr_transcript import TranscriptError, prepare_draft, topic_admission
 
 ROOT = "msg_thread"
 TOPIC = "msg_capture/T1"
@@ -47,6 +47,8 @@ def test_strict_topic_excludes_shared_and_unlinked_messages(tmp_path):
         message("msg_pair", T1.replace("/T1", "/T1, msg_capture/T2") + "UNRELATED CANARY"),
         message("msg_topic", T1 + "Read this at /Users/demo/project.", attachments=[{"path": "PRIVATE ATTACHMENT"}]),
         message("msg_reply", "UNLINKED REPLY", reply_to="msg_topic"),
+        message("msg_bare", "Topic: msg_topic\n\nUNLINKED BARE TOPIC"),
+        message("msg_cardscope", T1 + ":::question\nTopic: msg_capture/T2\nPRIVATE RAW CARD\n:::"),
     )
     result = draft(path)
     part = result.markdown
@@ -62,9 +64,17 @@ def test_strict_topic_excludes_shared_and_unlinked_messages(tmp_path):
         "PRIVATE ATTACHMENT",
         "Private local name",
         "UNLINKED REPLY",
+        "UNLINKED BARE TOPIC",
+        "PRIVATE RAW CARD",
     ):
         assert private not in part
-    assert set(result.omitted["outside_or_ambiguous_scope"]) == {"msg_capture", "msg_pair", "msg_reply"}
+    assert set(result.omitted["outside_or_ambiguous_scope"]) == {
+        "msg_capture",
+        "msg_pair",
+        "msg_reply",
+        "msg_bare",
+        "msg_cardscope",
+    }
 
 
 def test_inclusive_cutoff_uses_first_append_and_bounds_are_supported(tmp_path):
@@ -113,6 +123,9 @@ def test_preview_noise_links_and_details_are_safe(tmp_path):
         "-----BEGIN OPENSSH PRIVATE KEY-----",
         "Authorization: Bearer " + "x" * 20,
         "ANTIGRAVITY_CSRF_TOKEN=local-fixture-12345",
+        "xoxb-" + "1" * 22,
+        "glpat-" + "x" * 20,
+        "AWS_SECRET_ACCESS_KEY=" + "x" * 39 + "+",
     ],
 )
 def test_secrets_fail_closed_without_echoing_the_value(tmp_path, value, capsys):
@@ -209,3 +222,96 @@ def test_scope_can_include_verified_person_answer_without_native_card_metadata(t
     result = draft(path, until="msg_cutoff")
     assert "Use the reviewed result." in result.markdown
     assert all(detail not in result.markdown for detail in ("PRIVATE PERSON", "Native-only prompt", "NATIVE VALUE"))
+    path.write_text("".join(json.dumps(event) + "\n" for event in appends[:-1]))
+    assert "Use the reviewed result." in draft(path).markdown
+
+
+def test_strict_scope_vetoes_linked_siblings_and_keeps_reclassification(tmp_path):
+    posts = [
+        message("msg_old", "Resolves: msg_capture/T2\ndecision: Earlier sibling choice"),
+        message("msg_class", T1 + "T1: Public change — Update requirement → CONSENT"),
+        message(
+            "msg_supersede",
+            "Resolves: msg_capture/T1\ndecision: Compare\nSupersedes: msg_old\n\nPRIVATE SIBLING CHANGE",
+        ),
+        message("msg_malformed", "Topic: msg_capture/T1\nResolves: msg_capture/T2, TBD\n\nPRIVATE MALFORMED CHANGE"),
+        message("msg_direct", "Implements: msg_capture/T1\n\nPublic delivery."),
+        message("msg_choice", "Resolves: msg_capture/T1\ndecision: Keep the tested change."),
+        message("msg_unscoped", "decision: Unscoped decision"),
+        message("msg_mixtopic", "Topic: msg_capture/T1, msg_unscoped\n\nPRIVATE UNSCOPED TOPIC"),
+        message("msg_mixdelivery", "Implements: msg_choice, msg_unscoped\n\nPRIVATE UNSCOPED DELIVERY"),
+        message("msg_outcome", "Topic: msg_choice\nMeasured: working — Verified public result."),
+        message("msg_taintedcheck", "Topic: msg_supersede\nMeasured: working — PRIVATE FOLLOWUP"),
+        message("msg_tainteddelivery", "Implements: msg_supersede\n\nPRIVATE CHAINED DELIVERY"),
+    ]
+    part = draft(journal(tmp_path, *posts)).markdown
+    assert "Update requirement" in part
+    assert "Public delivery." in part
+    assert "Verified public result." in part
+    assert "PRIVATE SIBLING CHANGE" not in part
+    assert "PRIVATE MALFORMED CHANGE" not in part
+    assert "PRIVATE UNSCOPED TOPIC" not in part
+    assert "PRIVATE UNSCOPED DELIVERY" not in part
+    assert "PRIVATE FOLLOWUP" not in part
+    assert "PRIVATE CHAINED DELIVERY" not in part
+
+
+def test_scope_vetoes_applied_foreign_card_and_shared_native_answer():
+    answer = message("msg_answer", "PRIVATE SHARED ANSWER", author={"kind": "person"})
+    first = {"key": "q-first", "kind": "single", "state": "sent", "prompt": "First?", "sent_reply_id": answer["id"]}
+    other = first | {"key": "q-other", "prompt": "Other?"}
+    messages = [
+        message(ROOT, "PRIVATE ROOT"),
+        message("msg_capture", "T1: Public — Show result → FIX\nT2: Private — Evaluate separately → FIX"),
+        message("msg_first", T1 + "First?", questions=[first]),
+        message("msg_mixed", "Topic: msg_capture/T1, msg_capture/T2\n\nOther?", questions=[other]),
+        message("msg_applies", "Topic: msg_capture/T1\nApplies: msg_mixed/q-other\n\nPRIVATE APPLIED CARD"),
+        answer,
+    ]
+    messages.insert(
+        -1,
+        message(
+            "msg_context",
+            T1 + "Question with mixed context",
+            questions=[first | {"key": "q-context", "context": "Topic: msg_capture/T1, msg_capture/T2"}],
+        ),
+    )
+    admitted = topic_admission(messages, TOPIC)
+    assert "msg_context" not in admitted
+    assert "msg_first" in admitted
+    assert not {"msg_mixed", "msg_applies", "msg_answer"} & admitted
+
+
+def test_preview_elision_requires_verbatim_content_and_closed_fence(tmp_path):
+    card = T1 + ":::question\nWhich path?\n- [ ] One\n- [ ] Two\n:::"
+    path = journal(
+        tmp_path,
+        message("msg_exact", T1 + f"Before\u2028separator\n\n````\n{card}\n````\nAfter."),
+        message("msg_indented", T1 + f"````\n {card}\n````"),
+        message("msg_open", T1 + f"````\n{card}"),
+        message("msg_card", card),
+    )
+    part = draft(path).markdown
+    assert part.count("Which path?") == 3
+    assert "After." in part
+
+
+def test_native_answer_scope_veto_reaches_decision_followups():
+    answer = message("msg_answer", "Sibling answer", author={"kind": "person"})
+    messages = [
+        message(ROOT, "Root"),
+        message("msg_capture", "T1: Public — Show result → FIX\nT2: Sibling — Evaluate separately → FIX"),
+        message(
+            "msg_card",
+            "Topic: msg_capture/T2\n\nQuestion for sibling scope.",
+            questions=[
+                {"key": "q-other", "kind": "single", "state": "sent", "prompt": "Other?", "sent_reply_id": answer["id"]}
+            ],
+        ),
+        answer,
+        message("msg_decision", "Resolves: msg_capture/T1\nApplies: msg_answer\ndecision: Mixed decision"),
+        message("msg_check", "Topic: msg_decision\nMeasured: working — Mixed check."),
+        message("msg_deliver", "Implements: msg_decision\n\nMixed delivery."),
+        message("msg_control", T1 + "Independent public discussion."),
+    ]
+    assert topic_admission(messages, TOPIC) == {"msg_control"}
