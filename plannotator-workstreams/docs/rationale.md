@@ -21,6 +21,12 @@ These anonymized patterns from multi-host sessions and live dogfooding motivate 
 | Over-defensive guards and mutation sweeps added code and latency without catching real defects, while silent stalls and missing env preflights caused real outages. | Apply the hardening tradeoff: harden against silent, unrecoverable, data-loss, and privacy/consent failures; accept loud fail-fast errors that surface immediately. |
 | An exploratory rewrite kept both implementations to satisfy parity checks. Reviews repeatedly fixed the same edge-case class before questioning the design boundary. | Test the proposed structure through a representative replacement, including removal of the displaced path. Apply the full correctness and compatibility bar when refining the settled design. |
 
+### Design questions and evidence (2026-12-12)
+
+We tested the [design-card guidance](../src/plannotator_workstreams/references/thread.md) on one historical case with the owner's priority already stated and one synthetic consolidation that preserved caller behavior. Eight isolated GPT-6.3 Astra turns at medium effort covered two repetitions per case and wording. Only the final design instruction varied. Two independent graders reconciled scores before seeing the assignments.
+
+All four historical drafts distinguished the measured change from the untested ownership question and gave a caller consequence. Both original-guidance drafts also described two line counts as a reduction without evidence of direction. That unsupported claim voided both scores under the predeclared rule (0 and 0 versus 2 and 2). All four control drafts accepted the consolidation without needless questions or holds. The revised wording passed on factual accuracy alone. This small screen leaves open whether it helps discover unstated priorities or works on other hosts. Reassess after two multi-host design-card rounds.
+
 ## Evidence for model-routing starting choices
 
 - **Mechanical — provider guidance and inference.** OpenAI recommends Luna high for explicit lightweight children. Anthropic recommends Haiku medium for routine work including extraction. The native `flash_lite` choice is provisional for tasks whose results can be counted or compared. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) · [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort)
