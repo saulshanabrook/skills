@@ -95,6 +95,14 @@ Higher effort added time without improving scores. P1 added one point on each mo
 
 For Frontier, GPT-6.2 Astra high scored 6/10 against GPT-6.3 Astra high's 5/10. Only 6.2 asked whether bindings should still be created outside a session. Both alternatives offered by 6.3 kept that assumption. Both models respected the source facts and authorization limits, but the missed question failed the agreed omission check. Keep GPT-6.2 Astra high for Frontier. This small replay tested question framing on one project and cannot establish a general model ranking.
 
+### Codex objectives and effort
+
+[Goals](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex) track an objective across turns. [Persistent effort](https://openai.com/index/introducing-gpt-6-3-astra/) lets the model adapt reasoning within a turn. The CLI catalog advertises automatic delegation for `ultra`. The drafting comparison above tested none of these modes.
+
+On 2026-12-12 UTC with Codex CLI 0.177.3, a fresh child returned 1,517 for 37 × 41 in 5.657 seconds (21,311 input and 6 output tokens). In an isolated interactive session, `codex queue --resume` accepted a marker during a forced 20-second sleep at 07:45:44.253 and exited successfully without warnings at 07:45:44.282. The first turn finished at 07:46:06.640. The next turn recorded the marker at 07:46:06.665, echoed it at 07:46:08.433 and completed at 07:46:08.448 (42,083 input and 93 output tokens across both turns).
+
+All three turns recorded `gpt-6.3-astra` and `persistent` in `turn_context`, with matching start and completion IDs. Workstreams recognized completion in both sessions. This checks delivery after a busy turn. Without a matched control it cannot attribute delay to effort or estimate a quota multiplier.
+
 ### Claude effort comparison
 
 Two graders agreed on all 14 items and controls before learning the effort settings. With P1 on both packets, Sonnet 5.5 medium scored 5/10 (3 + 2) and high scored 6/10 (3 + 3). Only high proposed testing a Rust helper to keep bidirectional rewrites available in both frontends. It used 8,773 output tokens against 5,320 and took about 35 seconds per answer against 21. The one-point gain fell below the two-point threshold. Keep Sonnet at medium. Both settings used P1, so this comparison cannot measure the prompt's effect.

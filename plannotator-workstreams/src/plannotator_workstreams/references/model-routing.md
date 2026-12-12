@@ -41,7 +41,9 @@ Route table pin 2026-12-03 (`post`/`piece` auto-stamp when omitted) requires a N
 | Frontier | `gpt-6.2-astra` high | `fable` high | `inherit` (verified Neon-high parent only) |
 
 ### Codex
-Documentation checked 2026-12-12. Fallbacks: Mechanical → `gpt-6.2-sol` medium. Bounded or Deep → `gpt-6.2-astra` medium. Frontier → `gpt-6.2-sol` xhigh. Native `persistent` is an adaptive mode, incomparable with fixed efforts in the audit.
+Documentation checked 2026-12-12. Fallbacks: Mechanical → `gpt-6.2-sol` medium. Bounded or Deep → `gpt-6.2-astra` medium. Frontier → `gpt-6.2-sol` xhigh.
+
+Keep coordination at `medium` and use `/goal` when a bounded objective needs multiple turns. Reserve `gpt-6.3-astra` at `persistent` for explicit escalation on one checkable task, preferably in a fresh child (adaptive single-turn effort, incomparable with fixed efforts in the audit). Use `ultra` only with explicit delegation authority because it can delegate automatically.
 
 ### Claude Code
 Documentation checked 2026-11-30. Different-model children do not inherit parent effort; start Fable at `high` (`max` only with explicit request or measured reason). Fallbacks: Mechanical → `sonnet` medium. Bounded → `opus` medium. Deep → `sonnet` xhigh. Frontier → `opus` xhigh.
