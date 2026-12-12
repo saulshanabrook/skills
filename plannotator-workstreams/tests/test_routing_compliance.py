@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 
 from plannotator_workstreams.routing_compliance import (
-    DOC_CHECK_PIN,
+    DOC_CHECK_PINS,
     FALLBACK,
     FALLBACK_2026_11_30,
     LEAVES,
@@ -94,14 +94,14 @@ class RoutingComplianceTest(unittest.TestCase):
             ("claude", "Claude Code", tuple(leaf.title() for leaf in LEAVES)),
         ):
             body = source.split(f"### {section}\n", 1)[1].split("\n### ", 1)[0]
-            self.assertIn(f"Documentation checked {DOC_CHECK_PIN}.", body)
+            self.assertIn(f"Documentation checked {DOC_CHECK_PINS[host]}.", body)
             for group in groups:
                 settings = [FALLBACK[host][LEAVES.index(leaf.lower())] for leaf in group.split(" or ")]
                 self.assertEqual(len(set(settings)), 1)
                 model, effort = settings[0]
                 self.assertIn(f"{group} → `{model}` {effort}.", body)
         body = source.split("### Antigravity\n", 1)[1].split("\n### ", 1)[0]
-        self.assertIn(f"Checked {DOC_CHECK_PIN} on Antigravity CLI", body)
+        self.assertIn(f"Checked {DOC_CHECK_PINS['agy']} on Antigravity CLI", body)
         self.assertIn(f"Route table pin {TABLE_PIN}", source)
         mechanical, bounded, *higher = FALLBACK["agy"]
         self.assertIn(f"Mechanical falls back to `{mechanical}` and Bounded to `{bounded}`", body)
@@ -124,6 +124,22 @@ class RoutingComplianceTest(unittest.TestCase):
             with self.subTest(leaf=leaf, model=model, effort=effort):
                 node = {"settings": {"model": model, "effort": effort}}
                 self.assertEqual(classify_route("codex", leaf, node, table_pin=TABLE_PIN)["verdict"], verdict)
+
+    def test_codex_persistent_is_accepted_without_fixed_effort_rank(self):
+        record = parse_delegation(
+            "Delegation: leaf=Frontier model=gpt-6.3-astra effort=persistent; reason=Audit a long run."
+        )
+        self.assertTrue(record.canonical)
+        node = {
+            "requested_settings": {"model": "gpt-6.3-astra", "effort": "persistent"},
+            "settings": {"model": "gpt-6.3-astra", "effort": "persistent"},
+        }
+        self.assertEqual(
+            classify_route("codex", "frontier", node, table_pin=TABLE_PIN),
+            {"verdict": "incomparable", "reason": "persistent_is_adaptive", "table_pin": TABLE_PIN},
+        )
+        node["settings"]["effort"] = "high"
+        self.assertEqual(classify_route("codex", "frontier", node, table_pin=TABLE_PIN)["verdict"], "unknown")
 
     def test_claude_alias_and_resolution(self):
         for requested, observed, effort, expected in (

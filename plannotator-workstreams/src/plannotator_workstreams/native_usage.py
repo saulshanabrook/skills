@@ -15,7 +15,7 @@ from uuid import UUID
 from . import team
 from .handoffs import message_owner, native_owner, registered_by_session
 from .native_idle import codex_top_level, file_version, native_database, stamp
-from .routing_compliance import AGY_TIERS
+from .routing_compliance import AGY_TIERS, CODEX_EFFORTS, EFFORTS
 from .session_live import session_root
 from .workstream_health import TOKEN_FIELDS
 
@@ -32,7 +32,6 @@ MODELS = {
         r"gemini-[0-9](?:\.[0-9])?-(?:flash(?:-lite)?|pro|neon-(?:high|medium)|hydrogen-tiered-(?:high|xhigh))"
     ),
 }
-EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 CLAUDE_ALIASES = {"haiku", "sonnet", "opus", "fable", "inherit"}
 CLAUDE_AGENT = re.compile(r"a[0-9a-f]{6,40}")
 CLAUDE_COMPLETION = re.compile(rf"\A<task-notification>\s*<task-id>({CLAUDE_AGENT.pattern})</task-id>")
@@ -247,10 +246,11 @@ def read_node(
     meter_reasons = set()
     observed_models, observed_efforts = set(), set()
     requested_models, requested_efforts = set(), set()
+    allowed_efforts = CODEX_EFFORTS if host == "codex" else EFFORTS
 
     def observe_settings(model: object, effort: str | None = None) -> None:
         observed_models.add(model if isinstance(model, str) and MODELS[host].fullmatch(model) else None)
-        observed_efforts.add(effort if effort in EFFORTS else None)
+        observed_efforts.add(effort if effort in allowed_efforts else None)
 
     baseline = end = birth_baseline = None
     header_at = terminal_at = completed_at = latest_event = None

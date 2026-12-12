@@ -6,12 +6,14 @@ from typing import TypedDict
 
 # Snapshots of references/model-routing.md. A route-table pin names one revision of the
 # normative rows and fallbacks, so a dispatch that cites an older pin keeps its original
-# classification. The host documentation check dates are separate (DOC_CHECK_PIN).
+# classification. Host documentation check dates are independent of the route.
 # The current rows, fallbacks and review dates are checked in test_routing_compliance.
 TABLE_PIN = "2026-12-03"
-DOC_CHECK_PIN = "2026-11-30"
+DOC_CHECK_PINS = {"codex": "2026-12-12", "claude": "2026-11-30", "agy": "2026-11-30"}
 LEAVES = ("mechanical", "bounded", "deep", "frontier")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+PERSISTENT = "persistent"
+CODEX_EFFORTS = (*EFFORTS, PERSISTENT)
 PRIMARY = {
     "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "high")),
     "claude": (("haiku", "medium"), ("sonnet", "medium"), ("opus", "high"), ("fable", "high")),
@@ -140,7 +142,8 @@ def parse_delegation(line: str) -> Delegation | None:
     redacted = fields.get("child") == HOST_REDACTED_CHILD
     if not usable or (redacted and not (model in CLAUDE_ALIASES or NATIVE_MODEL["claude"].fullmatch(model))):
         missing.append("settings")
-    if (redacted or "effort" in fields) and fields.get("effort") not in EFFORTS:
+    allowed_efforts = CODEX_EFFORTS if NATIVE_MODEL["codex"].fullmatch(model) else EFFORTS
+    if (redacted or "effort" in fields) and fields.get("effort") not in allowed_efforts:
         missing.append("effort")
     first_word, field_assignment, _ = reason.strip().partition("=")
     explicit_reason = bool(separator and reason_key.casefold() == "reason" and assignment)
@@ -209,7 +212,8 @@ def classify_route(
         actual = tier
     else:
         model, effort = observed.get("model"), observed.get("effort")
-        if not isinstance(model, str) or effort not in EFFORTS:
+        allowed_efforts = CODEX_EFFORTS if host == "codex" else EFFORTS
+        if not isinstance(model, str) or effort not in allowed_efforts:
             return result("unknown", "missing_observed_settings")
         if not NATIVE_MODEL[host].fullmatch(model):
             return result("unknown", "unverified_native_model")
@@ -219,6 +223,8 @@ def classify_route(
         model_request = requested.get("model")
         if model_request not in (None, model, family) or requested.get("effort") not in (None, effort):
             return result("unknown", "conflicting_settings")
+        if effort == PERSISTENT:
+            return result("incomparable", "persistent_is_adaptive")
         actual = (family, effort)
     if actual == expected:
         return result("primary", "matches_primary")

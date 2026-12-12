@@ -1136,6 +1136,15 @@ class NativeUsageTests(unittest.TestCase):
         self.assertEqual(node["errors"], {"error": 1})
         self.assertEqual(node["tokens"]["input_tokens"], 2)
 
+    def test_codex_persistent_effort_is_preserved_in_native_settings(self):
+        context = {
+            "type": "turn_context",
+            "timestamp": AT,
+            "payload": {"model": "gpt-6.3-astra", "effort": "persistent"},
+        }
+        self.codex_log(context, self.counter(AT, 2, 1))
+        self.assertEqual(self.snapshot()["nodes"][0]["settings"], {"model": "gpt-6.3-astra", "effort": "persistent"})
+
     def test_agy_straddling_revised_request_has_no_known_delta(self):
         path = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
         self.register("agy", path)
