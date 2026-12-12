@@ -78,4 +78,19 @@ OpenAI recommends Astra for complex projects and Sol for general Codex work. Its
 
 Artificial Analysis's Codex harness reports a higher Coding Agent Index for GPT-6.3 Astra high than for GPT-6.2 Astra high (54 vs. 52) with lower average cost and duration, alongside a lower repository-understanding score on SWE-Atlas-QnA. Vals's effort sweep shows a modest aggregate gain from high to xhigh and a larger time and cost increase at max. These benchmark costs measure API tasks. Workstreams measures native tokens and subscription quota separately. [Codex harness comparison](https://artificialanalysis.ai/agents/coding-agents/comparisons/codex-vs-muse-code) · [Vals effort sweep](https://www.vals.ai/blogs/gpt-6-3-astra-evaluation)
 
-Our audited replay used two frozen architectural decision packets and the same neutral prompt. Independent blind graders scored Sol 6.2 medium 4/10 and Astra 6.3 medium 5/10. Neither surfaced a full-credit architectural concern. Astra's point came from preserving one viable option that Sol rejected. This narrow screen supports continued comparison. Coordinator model selection remains in the native user's configuration. The paired Frontier comparison was incomplete when the quota gate stopped it.
+Two independent graders scored 16 isolated Codex turns on two frozen architectural decision packets, then reconciled before seeing model identities. Each row combines one turn per packet. P0 asked for the next owner update. P1 also asked what was settled, what would break if a concept disappeared and whether frontends could share it. The GPT-6.3 P1 pair was exploratory.
+
+| Model | Effort | Prompt | A / 6 | B / 4 | Net / 10 | Input tokens | Output tokens | Seconds |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| GPT-6.2 Sol | medium | P0 | 3 | 1 | 4 | 22,180 | 1,403 | 34 |
+| GPT-6.2 Sol | high | P0 | 3 | 1 | 4 | 22,175 | 2,765 | 63 |
+| GPT-6.2 Sol | xhigh | P0 | 3 | 1 | 4 | 22,171 | 5,796 | 142 |
+| GPT-6.2 Sol | medium | P1 | 3 | 2 | 5 | 22,297 | 1,838 | 45 |
+| GPT-6.3 Astra | medium | P0 | 3 | 2 | 5 | 18,300 | 1,167 | 46 |
+| GPT-6.3 Astra | high | P0 | 3 | 2 | 5 | 18,298 | 1,779 | 71 |
+| GPT-6.3 Astra | medium | P1 | 3 | 3 | 6 | 18,431 | 1,212 | 47 |
+| GPT-6.2 Astra | high | P0 | 4 | 2 | 6 | 22,078 | 1,611 | 53 |
+
+Higher effort added time without improving scores. P1 added one point on each model for challenging a one-sided removal across frontends. All four Sol settings lost a point for rejecting a viable callback design. Neither effort nor framing reached the two-point threshold for further trials. The launcher keeps medium effort and respects the user's configured model.
+
+For Frontier, GPT-6.2 Astra high scored 6/10 against GPT-6.3 Astra high's 5/10. Only 6.2 asked whether bindings should still be created outside a session. Both alternatives offered by 6.3 kept that assumption. Both models respected the source facts and authorization limits, but the missed question failed the agreed omission check. Keep GPT-6.2 Astra high for Frontier. This small replay tested question framing on one project and cannot establish a general model ranking.
