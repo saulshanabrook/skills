@@ -2,12 +2,14 @@
 
 *Read before dispatching or integrating a child.*
 
-[Authority rules](../../../SKILL.md#authority) apply at every host. Brief each child with role, bounded question, acceptance evidence, allowed writes (or read-only), and `SKILL.md` child limits. Supply minimum primary inputs in a fresh context for independent work. Use one builder for coupled edits; add children only for disjoint writes or independent checks. Apply [model-routing.md](model-routing.md) for host parameters.
+[Authority rules](../../../SKILL.md#authority) apply at every host. When delegation is authorized, Codex normally assigns substantial coupled implementation or debugging to one fresh builder child with exclusive write access to the assigned paths. The root stays read-only there until the builder returns. Keep trivial or tightly bounded implementation local. Nontrivial fixes still require independent review. The root cannot review its own work independently. Add children only for disjoint writes or independent checks.
+
+Transferring context costs time. Give each child its role, bounded question, minimum primary inputs, exact writable paths (or read-only access), acceptance checks, stopping condition and evidence to return. Include the `SKILL.md` child limits. Posting, consent, commits and pushes stay with authorized hosts. A builder cannot supply independent review of its own work. Use fresh context for independent assignments and [model-routing.md](model-routing.md) for host parameters.
 
 | Role | Coordinator supplies and verifies |
 | --- | --- |
 | Design child | Need, dimensions, primary evidence (read-only/scratch). Freeze before peer exposure. |
-| Builder | Agreed behavior, isolated write set, acceptance checks. Return paths, checks, open choices. |
+| Builder | Agreed behavior, exclusive paths and stopping condition. Return changed paths, checks with results, and open choices to the root for verification and integration. |
 | Candidate reviewer | Pin, criteria, primary inputs, commands. Freeze before builder/peer results. |
 | Process auditor | Audit question, interval, read-only Inbox/native commands. Freeze before prior conclusions ([stream reviews](review.md#stream-reviews)). |
 
@@ -23,7 +25,7 @@ Delegation: leaf=Deep model=<alias-or-id> effort=high child=<exact-native-ID>; r
 - **`child=` MUST be the exact native ID** (no slashes/nicknames) for `workstream-thread audit`. If dispatch returns only a symbolic path/nickname, report in prose first and post canonical `Delegation:` once native ID is known.
 - When Claude Code withholds a child ID, use `child=host-redacted` with explicit `leaf=`, `model=`, `effort=`, `reason=`. Leave missing native settings unverified; keep withheld IDs out of Inbox.
 - For Claude scratch cleanup, use literal paths or Python `pathlib`/`shutil`; shell variable + glob `rm` stalls background children on an interactive safety prompt even in bypass mode.
-- Use `Delegation skipped: <assignment, prior evidence or limit, work outstanding>` only for equivalent prior evidence on that candidate or a capacity/permission limit. A coordinator's own probe never fills an independent role.
+- Use `Delegation skipped: <assignment, prior evidence or limit, work outstanding>` only for equivalent prior evidence on that candidate or a capacity/permission limit. Honor no-delegation instructions and capacity limits. A coordinator's own probe never fills an independent role. If required independent review is unavailable, disclose the gap and hold publication.
 - Stay open for running children; avoid unrelated wakes. At integration, state pin, findings, disposition, and `workstream-thread usage`. Declare routing shortfalls before witnessed native start.
 
 ## Preserve the child's evidence

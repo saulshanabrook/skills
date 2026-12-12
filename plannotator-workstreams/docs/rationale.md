@@ -109,6 +109,12 @@ On 2026-12-12 UTC a fresh child on a running Codex 0.177.1 host returned 1,517 f
 
 All three turns recorded `gpt-6.3-astra` and `persistent` in `turn_context`, with matching start and completion IDs. Workstreams recognized completion in both sessions. This checks delivery after a busy turn. Without a matched control it cannot attribute delay to effort or estimate a quota multiplier.
 
+In one workstream, advice to keep coupled edits with one writer treated the coordinator as that writer. The owner then manually changed the running root to `persistent`. The setting took effect 23.855 seconds before the goal update. We observed no `/goal` bug. One fresh builder child can keep the edits together while the root handles the thread, checks the return and commissions independent review.
+
+Workstreams compares the `SKILL.md` digest on a host's next real delivery and prompts a reread when it changes. A prompt on one delivery cannot establish that every active peer received or reread the revision. Keep the root effort named in the guide in sync with the launcher if its default changes.
+
+On 2026-12-12, two independent graders agreed on all 12 shuffled plans from isolated `gpt-6.3-astra` turns at `medium`. Both 2.0.12 and the revised guidance passed 2/2 on each case. Plans assigned a coupled repair to one exclusive writer while the root coordinated, kept a typo local, and honored a delegation ban while holding publication for missing review. The gate required both revised plans to pass in every case. The tie shows no measured improvement. The prompt cued the single-writer objection, graders could infer the variant, and no plan executed. We clarified the rule because of the observed misunderstanding. On the next substantial coupled build, check who actually writes and whether the root stays responsive.
+
 ### Claude effort comparison
 
 Two graders agreed on all 14 items and controls before learning the effort settings. With P1 on both packets, Sonnet 5.5 medium scored 5/10 (3 + 2) and high scored 6/10 (3 + 3). Only high proposed testing a Rust helper to keep bidirectional rewrites available in both frontends. It used 8,773 output tokens against 5,320 and took about 35 seconds per answer against 21. The one-point gain fell below the two-point threshold. Keep Sonnet at medium. Both settings used P1, so this comparison cannot measure the prompt's effect.

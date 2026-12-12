@@ -43,7 +43,9 @@ Route table pin 2026-12-03 (`post`/`piece` auto-stamp when omitted) requires a N
 ### Codex
 Documentation checked 2026-12-12. Fallbacks: Mechanical → `gpt-6.2-sol` medium. Bounded or Deep → `gpt-6.2-astra` medium. Frontier → `gpt-6.2-sol` xhigh.
 
-Keep coordination at `medium` and use `/goal` when a bounded objective needs multiple turns. Reserve `gpt-6.3-astra` at `persistent` for explicit escalation on one checkable task, preferably in a fresh child (adaptive single-turn effort, incomparable with fixed efforts in the audit). Use `ultra` only with explicit delegation authority because it can delegate automatically.
+Default the coordinating root to `medium`. It keeps `/goal` for bounded objectives spanning turns, handles Inbox and approvals, verifies and integrates returns, commissions independent review and owns publication. Honor the person's chosen settings throughout. Never reset a running root automatically.
+
+When authorized, assign substantial coupled implementation or debugging to one fresh builder child with exclusive paths. Choose its model and effort by the task's leaf. Keep trivial or tightly bounded edits local and commission independent review for nontrivial `FIX` work. Reserve `gpt-6.3-astra` at `persistent` for explicit escalation on one scoped, checkable task in a fresh child (adaptive single-turn effort, incomparable with fixed efforts in the audit). Use `ultra` only with explicit delegation authority because it can delegate automatically.
 
 ### Claude Code
 Documentation checked 2026-11-30. Different-model children do not inherit parent effort; start Fable at `high` (`max` only with explicit request or measured reason). Fallbacks: Mechanical → `sonnet` medium. Bounded → `opus` medium. Deep → `sonnet` xhigh. Frontier → `opus` xhigh.
