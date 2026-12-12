@@ -94,3 +94,9 @@ Two independent graders scored 16 isolated Codex turns on two frozen architectur
 Higher effort added time without improving scores. P1 added one point on each model for challenging a one-sided removal across frontends. All four Sol settings lost a point for rejecting a viable callback design. Neither effort nor framing reached the two-point threshold for further trials. The launcher keeps medium effort and respects the user's configured model.
 
 For Frontier, GPT-6.2 Astra high scored 6/10 against GPT-6.3 Astra high's 5/10. Only 6.2 asked whether bindings should still be created outside a session. Both alternatives offered by 6.3 kept that assumption. Both models respected the source facts and authorization limits, but the missed question failed the agreed omission check. Keep GPT-6.2 Astra high for Frontier. This small replay tested question framing on one project and cannot establish a general model ranking.
+
+### Claude effort comparison
+
+Two graders agreed on all 14 items and controls before learning the effort settings. With P1 on both packets, Sonnet 5.5 medium scored 5/10 (3 + 2) and high scored 6/10 (3 + 3). Only high proposed testing a Rust helper to keep bidirectional rewrites available in both frontends. It used 8,773 output tokens against 5,320 and took about 35 seconds per answer against 21. The one-point gain fell below the two-point threshold. Keep Sonnet at medium. Both settings used P1, so this comparison cannot measure the prompt's effect.
+
+By whitespace count all four Claude answers exceeded the requested limit of 550 words (554–595). All 16 Codex answers stayed under it (327–437). Length was outside the scoring rubric. The Claude harness also retained account email context. Compare effort within each host cautiously given one sample per packet and setting.
