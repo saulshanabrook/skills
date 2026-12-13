@@ -74,7 +74,9 @@ def check_secrets(text: str, source: str) -> None:
             decoded = unquote(unescape(decoded))
 
 
-def topic_admission(messages: list[team.InboxMessage], topic: str) -> set[str]:
+def topic_admission(
+    messages: list[team.InboxMessage], topic: str, *, unlinked_replies: set[str] | None = None
+) -> set[str]:
     """Admit witnessed sources and veto messages associated with other topics."""
     membership: dict[str, set[str]] = defaultdict(set)
     witnesses: set[str] = set()
@@ -199,7 +201,19 @@ def topic_admission(messages: list[team.InboxMessage], topic: str) -> set[str]:
             if extra := membership[source] - membership[mid]:
                 membership[mid].update(extra)
                 pending.append(mid)
-    return {mid for mid in witnesses if membership[mid] == {topic}}
+    admitted = {mid for mid in witnesses if membership[mid] == {topic}}
+    # Links to admissible posts explain some omissions without admitting the replies.
+    if unlinked_replies is not None:
+        target_scope = {topic}
+        for mid, post in posts.items():
+            if mid in admitted or membership[mid] - target_scope:
+                continue
+            parent = post.get("reply_to")
+            reply_to_admitted = isinstance(parent, str) and parent in admitted
+            applies = linked.get(mid, {}).get("applies", ())
+            if reply_to_admitted or (applies and all(ref in admitted for ref in applies)):
+                unlinked_replies.add(mid)
+    return admitted
 
 
 def message_body(post: team.InboxMessage) -> str | None:
@@ -237,11 +251,16 @@ def strip_witnessed_previews(raw: str, later_cards: set[str], renderer: ChatMark
     return "\n".join(lines)
 
 
-def safe_turn(post: team.InboxMessage, body: str, renderer: ChatMarkdown) -> str | None:
+def safe_turn(
+    post: team.InboxMessage, body: str, renderer: ChatMarkdown, *, workstream_task: bool = False
+) -> str | None:
     speaker = post["author"]
     generic = "Person" if speaker["kind"] == "person" else HOST_NAMES.get(speaker.get("host"), "Agent")
     text = INBOX_URL.sub("#", body)
-    turn = renderer.prepare_turn(post | {"body": text, "author": {"kind": speaker["kind"], "name": generic}})
+    turn = renderer.prepare_turn(
+        post | {"body": text, "author": {"kind": speaker["kind"], "name": generic}},
+        task=text if workstream_task else None,
+    )
     if turn is None or not turn.body.strip():
         return None
     tokens = renderer.parser.parse(turn.body)
@@ -279,10 +298,11 @@ def prepare_draft(
         team.validate_message(post, index)
     _, selected, _, _ = inbox_interval({"messages": messages}, after, until)
     admitted = None
+    unlinked_replies: set[str] = set()
     if topic:
         cards = archived_questions(journal, thread, boundary[0] if until else None, expected_posts=messages)
         scoped = [post | {"questions": (cards or {}).get(post["id"], [])} for post in messages]
-        admitted = topic_admission(scoped, topic)
+        admitted = topic_admission(scoped, topic, unlinked_replies=unlinked_replies)
 
     omitted: dict[str, list[str]] = defaultdict(list)
     later_cards: set[str] = set()
@@ -291,8 +311,20 @@ def prepare_draft(
         mid = post["id"]
         if mid == thread or post["author"]["kind"] not in ("person", "agent"):
             continue
+        launch = team.launcher_task(post, thread)
         if admitted is not None and mid not in admitted:
-            omitted["outside_or_ambiguous_scope"].append(mid)
+            if launch is not None:
+                reason = "launcher_task"
+            elif mid in unlinked_replies:
+                reason = "unlinked_reply"
+            else:
+                reason = "outside_or_ambiguous_scope"
+            omitted[reason].append(mid)
+            continue
+        if launch is not None:
+            check_secrets(post["body"], f"message {mid}")
+            if (turn := safe_turn(post, launch, renderer, workstream_task=True)) is not None:
+                turns.append(turn)
             continue
         raw = message_body(post)
         if raw is None:

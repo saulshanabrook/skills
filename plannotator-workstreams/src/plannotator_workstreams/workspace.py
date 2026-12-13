@@ -343,14 +343,8 @@ def first_task_host(thread: str | None, planned: set[str], selected: Iterable[st
     raise ValueError("--task needs a live or newly launched host. Select a host or resume its registered session.")
 
 
-def launcher_task_key(thread: str, task: str, host: str) -> str:
-    # Keep existing agy retry keys. Other recipients cannot reuse an agy post.
-    target = [thread, task] if host == "agy" else [thread, task, host]
-    return f"workstream-task/{uuid5(NAMESPACE_URL, json.dumps(target))}"
-
-
 def prior_launcher_task(thread: str, task: str, project: Path) -> tuple[str, str] | None:
-    keys = {launcher_task_key(thread, task, host): host for host in team.HOSTS}
+    keys = {team.launcher_task_key(thread, task, host): host for host in team.HOSTS}
     journal = team.journal_for(project.resolve(strict=True))
     for _, record in team.project_history(journal, thread).values():
         key = record.get("idempotency_key")
@@ -503,7 +497,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                     "project_path": str(project_path),
                     "reply_to": thread,
                     "body": f"To: {task_host}\n\n{task}",
-                    "idempotency_key": launcher_task_key(thread, task, task_host),
+                    "idempotency_key": team.launcher_task_key(thread, task, task_host),
                 }
             )
             if not isinstance(response, dict) or response.get("thread_id") != thread:

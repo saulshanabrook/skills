@@ -11,7 +11,7 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from .native_idle import stamp
-from .team import ADDRESS_LINE, HOST_LABEL, InboxMessage, address_recipients, message_content
+from .team import ADDRESS_LINE, HOST_LABEL, InboxMessage, address_recipients, launcher_task, message_content
 
 HOST_NAMES = {
     "agy": "Antigravity",
@@ -169,19 +169,24 @@ class ChatMarkdown:
             "*Private chat. Review before sharing. Use `workstream-thread export --metadata` for a redacted packet.*\n"
         )
 
-    def prepare_turn(self, message: InboxMessage) -> Turn | None:
+    def prepare_turn(self, message: InboxMessage, *, task: str | None = None) -> Turn | None:
         author = message["author"]
-        raw = (message.get("body") or "").replace("\r\n", "\n")
-        body = raw
-        host = author.get("host")
-        if author.get("kind") == "agent":
-            if inferred := HOST_LABEL.match(raw.lstrip("\r\n")):
-                host = host or inferred[1]
-            body = agent_body(raw)
-            if body.strip() in BOOTSTRAP:
-                return None
-        fallback = "Person" if author.get("kind") == "person" else HOST_NAMES.get(host, "Agent")
-        name = heading_label(author.get("name") or "") or fallback
+        if task is not None:
+            body = task.replace("\r\n", "\n")
+            name = "Workstream task"
+        else:
+            body = (message.get("body") or "").replace("\r\n", "\n")
+            host = author.get("host")
+            if author.get("kind") == "agent":
+                if inferred := HOST_LABEL.match(body.lstrip("\r\n")):
+                    host = host or inferred[1]
+                body = agent_body(body)
+                if body.strip() in BOOTSTRAP:
+                    return None
+            fallback = "Person" if author.get("kind") == "person" else HOST_NAMES.get(host, "Agent")
+            name = heading_label(author.get("name") or "") or fallback
+            if author.get("kind") == "agent" and " ".join(name.split()).casefold() in {"person", "workstream task"}:
+                name += " (agent)"
         time = stamp(message.get("created_at"))
         heading = f"## {name}" + (f" · {time:%Y-%m-%d %H:%M} UTC" if time else "")
         source = visible_text(body, multiline=True)
@@ -202,7 +207,11 @@ class ChatMarkdown:
 
     def render(self, root: InboxMessage, messages: Iterable[InboxMessage]) -> Iterator[str]:
         yield self.title(root)
-        turns = [turn for message in messages if (turn := self.prepare_turn(message)) is not None]
+        turns = []
+        for message in messages:
+            task = launcher_task(message, root["id"])
+            if (turn := self.prepare_turn(message, task=task)) is not None:
+                turns.append(turn)
         if not turns:
             yield "No messages match this selection."
             return

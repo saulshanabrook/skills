@@ -762,7 +762,7 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_start_ignores_similar_journal_posts_without_the_exact_launcher_assignment(self):
         body = "To: agy\n\nInvestigate"
-        key = workspace.launcher_task_key(self.thread, "Investigate", "agy")
+        key = workspace.team.launcher_task_key(self.thread, "Investigate", "agy")
         for mid, reply, text, idempotency in (
             ("msg_wrong_body", self.thread, body + ".", key),
             ("msg_wrong_parent", "msg_reply", body, key),

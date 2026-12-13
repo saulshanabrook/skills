@@ -29,7 +29,7 @@ from itertools import chain, islice
 from pathlib import Path
 from textwrap import indent
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, NotRequired, TextIO, TypedDict, cast
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from cyclopts import App, Parameter
 from rich.console import Console
@@ -330,6 +330,36 @@ def validate_message(message: object, index: int) -> None:
         ):
             return
     raise ValueError(f"Invalid Inbox message metadata at append {index}")
+
+
+def launcher_task_key(thread: str, task: str, host: str) -> str:
+    # Keep existing agy retry keys. Other recipients cannot reuse an agy post.
+    target = [thread, task] if host == "agy" else [thread, task, host]
+    return f"workstream-task/{uuid5(NAMESPACE_URL, json.dumps(target))}"
+
+
+def launcher_task(message: InboxMessage, thread: str) -> str | None:
+    """Identify a launcher task from its unmodified journal record."""
+    mid = message.get("id")
+    author = message.get("author")
+    body = message.get("body")
+    if (
+        not isinstance(mid, str)
+        or mid == thread
+        or not THREAD_ID.fullmatch(mid)
+        or message.get("reply_to") != thread
+        or not isinstance(author, Mapping)
+        or author.get("kind") != "agent"
+        or {"host", "session", "name"}.intersection(author)
+        or not isinstance(body, str)
+        or not body.startswith("To: ")
+    ):
+        return None
+    address, _, task = body.partition("\n\n")
+    host = address.removeprefix("To: ")
+    if host in HOSTS and task.strip() and message.get("idempotency_key") == launcher_task_key(thread, task, host):
+        return task
+    return None
 
 
 def journal_messages(

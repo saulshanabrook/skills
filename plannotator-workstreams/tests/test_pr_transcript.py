@@ -1,6 +1,7 @@
 import hashlib
 import json
 from unittest.mock import patch
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 
@@ -21,6 +22,17 @@ def message(mid, body, **fields):
         "author": {"kind": "agent", "host": "codex", "name": "Private local name"},
         "body": body,
     } | fields
+
+
+def launcher_message(mid, host, task):
+    target = [ROOT, task] if host == "agy" else [ROOT, task, host]
+    return message(
+        mid,
+        f"To: {host}\n\n{task}",
+        author={"kind": "agent"},
+        reply_to=ROOT,
+        idempotency_key=f"workstream-task/{uuid5(NAMESPACE_URL, json.dumps(target))}",
+    )
 
 
 def journal(tmp_path, *posts):
@@ -69,13 +81,118 @@ def test_strict_topic_excludes_shared_and_unlinked_messages(tmp_path):
         "PRIVATE RAW CARD",
     ):
         assert private not in part
-    assert set(result.omitted["outside_or_ambiguous_scope"]) == {
-        "msg_capture",
-        "msg_pair",
-        "msg_reply",
-        "msg_bare",
-        "msg_cardscope",
+    assert result.omitted == {
+        "outside_or_ambiguous_scope": ["msg_capture", "msg_pair", "msg_bare", "msg_cardscope"],
+        "unlinked_reply": ["msg_reply"],
     }
+
+
+@pytest.mark.parametrize("host", ["agy", "claude", "codex"])
+def test_launcher_task_turn_preserves_leading_headers_and_closes_fences(tmp_path, host):
+    url = "http://localhost:63253/#thread=msg_private"
+    task = f"Review: acceptance criteria\nTopic: {TOPIC}\n\n[Inbox]({url})\n\n```text\nopen example"
+    seed = launcher_message("msg_task", host, task)
+    end = message("msg_end", "Following turn.")
+    root = message(ROOT, "Root")
+    private = "\n".join(ChatMarkdown().render(root, [seed, end]))
+    public = draft(journal(tmp_path, seed, end), after=ROOT, until=end["id"], topic=None).markdown
+
+    for markdown in (private, public):
+        assert "## Workstream task · " in markdown
+        assert f"Review: acceptance criteria\nTopic: {TOPIC}" in markdown
+        assert f"To: {host}" not in markdown
+        assert "```text\nopen example\n```\n\n## " in markdown
+        assert "Following turn." in markdown
+    assert url in private
+    assert "[Inbox](#)" in public and "msg_private" not in public
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"author": {"kind": "person"}},
+        {"author": {"kind": "agent", "host": "codex"}},
+        {"author": {"kind": "agent", "session": "named-session"}},
+        {"author": {"kind": "agent", "name": None}},
+        {"author": {"kind": "agent", "name": "Workstream task"}},
+        {"reply_to": "msg_other"},
+        {"idempotency_key": "workstream-task/not-a-uuid"},
+        {"idempotency_key": team.launcher_task_key(ROOT, "Another task", "codex")},
+        {"body": "To: codex\r\n\r\nReview: requested work\nDo the work."},
+        {"body": "To: Codex\n\nReview: requested work\nDo the work."},
+        {
+            "body": "To: other\n\nReview: requested work\nDo the work.",
+            "idempotency_key": team.launcher_task_key(ROOT, "Review: requested work\nDo the work.", "other"),
+        },
+        {"body": "To: codex\n\n  ", "idempotency_key": team.launcher_task_key(ROOT, "  ", "codex")},
+    ],
+)
+def test_both_renderers_reject_launcher_task_lookalikes(tmp_path, fields):
+    seed = launcher_message("msg_task", "codex", "Review: requested work\nDo the work.") | fields
+    private = "\n".join(ChatMarkdown().render(message(ROOT, "Root"), [seed]))
+    public = draft(journal(tmp_path, seed), after=ROOT, until=seed["id"], topic=None).markdown
+    assert "## Workstream task · " not in private
+    assert "## Workstream task · " not in public
+
+
+def test_private_history_qualifies_reserved_agent_names():
+    root = launcher_message(ROOT, "agy", "Root")
+    posts = [
+        root,
+        message("msg_agent", "Message from an agent.", author={"kind": "agent", "name": " pErSoN "}),
+        message("msg_named", "Another agent.", author={"kind": "agent", "name": " wOrKsTrEaM  TaSk "}),
+        message("msg_person", "Message from a person.", author={"kind": "person", "name": "Person"}),
+    ]
+    private = "\n".join(ChatMarkdown().render(root, posts))
+    assert "## Workstream task · " not in private
+    assert "## pErSoN (agent) · " in private
+    assert "## wOrKsTrEaM  TaSk (agent) · " in private
+    assert "## Person · " in private
+
+
+def test_topic_omission_buckets_and_bounded_range(tmp_path):
+    path = journal(
+        tmp_path,
+        launcher_message("msg_launch", "agy", "Unscoped launch task."),
+        message("msg_review", T1 + "Scoped review."),
+        message("msg_second", T1 + "Another scoped review."),
+        message("msg_reply", "Bare peer reply.", reply_to="msg_review"),
+        message("msg_applies", "Applies: msg_review, msg_second\n\nApplies-only peer reply."),
+        message("msg_outside", "Topic: msg_capture/T2\n\nCompeting-scope reply.", reply_to="msg_review"),
+        message("msg_competing", "Applies: msg_review, msg_outside\n\nCompeting Applies targets."),
+        message("msg_lookalike", "To: agy\n\nLauncher lookalike.", reply_to=ROOT),
+        launcher_message("msg_tagged", "claude", T1 + "Explicitly scoped launch task."),
+        message("msg_end", "Replies to a withheld post.", reply_to="msg_reply"),
+    )
+    result = draft(path, until="msg_end")
+    assert result.omitted == {
+        "launcher_task": ["msg_launch"],
+        "unlinked_reply": ["msg_reply", "msg_applies"],
+        "outside_or_ambiguous_scope": ["msg_capture", "msg_outside", "msg_competing", "msg_lookalike", "msg_end"],
+    }
+    assert result.admitted_turns == 3
+    assert f"## Workstream task · 2026-12-11 18:00 UTC\n\n{T1}Explicitly scoped launch task." in result.markdown
+    for private in (
+        "Unscoped launch task.",
+        "Bare peer reply.",
+        "Applies-only peer reply.",
+        "Competing-scope reply.",
+        "Competing Applies targets.",
+    ):
+        assert private not in result.markdown
+
+    ranged = draft(path, after=ROOT, until="msg_end", topic=None)
+    assert ranged.omitted == {}
+    assert "Unscoped launch task." in ranged.markdown and "Bare peer reply." in ranged.markdown
+
+
+def test_launcher_task_credential_screen_runs_before_url_scrubbing(tmp_path):
+    secret = "%67hp_" + "x" * 36
+    task = f"Review: [Inbox](http://localhost:63253/#thread={secret})"
+    path = journal(tmp_path, launcher_message("msg_task", "agy", task))
+    with pytest.raises(TranscriptError, match=r"Possible credential in message msg_task, line 3") as exc:
+        draft(path, after=ROOT, until="msg_task", topic=None)
+    assert secret not in str(exc.value)
 
 
 def test_inclusive_cutoff_uses_first_append_and_bounds_are_supported(tmp_path):
