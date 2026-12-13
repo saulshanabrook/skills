@@ -26,7 +26,7 @@ Delegation: leaf=Deep model=<alias-or-id> effort=high child=<exact-native-ID>; r
 - When Claude Code withholds a child ID, use `child=host-redacted` with explicit `leaf=`, `model=`, `effort=`, `reason=`. Leave missing native settings unverified; keep withheld IDs out of Inbox.
 - For Claude scratch cleanup, use literal paths or Python `pathlib`/`shutil`; shell variable + glob `rm` stalls background children on an interactive safety prompt even in bypass mode.
 - Use `Delegation skipped: <assignment, prior evidence or limit, work outstanding>` only for equivalent prior evidence on that candidate or a capacity/permission limit. Honor no-delegation instructions and capacity limits. A coordinator's own probe never fills an independent role. If required independent review is unavailable, disclose the gap and hold publication.
-- Stay open for running children; avoid unrelated wakes. At integration, state pin, findings, disposition, and `workstream-thread usage`. Declare routing shortfalls before witnessed native start.
+- Stay open for running children; avoid unrelated wakes. At integration, state pin, findings, disposition, and `workstream-thread usage`. Use only `workstream-thread usage` or `audit` output for child metering, preserving scope and `unknown`/`incomplete` qualifiers and leaving unmetered children unverified even when delegation matches. Declare routing shortfalls before witnessed native start.
 
 ## Preserve the child's evidence
 
