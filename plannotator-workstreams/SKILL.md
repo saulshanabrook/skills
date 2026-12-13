@@ -33,7 +33,7 @@ See [workspace commands](README.md#how-to-guides) and [pause handoff](src/planno
 **Governance** closes on *authority* (safe enough to try); **Evidence** closes on *truth*. Refutation changes belief, never authority. Person directs peer hosts. Include child limits in briefs.
 
 - **Antigravity (`agy`), Facilitator & Secretary:** intake, synthesis, light research, human docs, person `:::question`, `steps`.
-- **Codex, Builder & Sole Publisher:** Medium-effort root owns `/goal`, Inbox, approvals, verification, commissioning independent review, integration and sole push authority (other hosts commit only on isolated branches; PRs and [private artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) need person approval). When authorized, assign substantial coupled implementation or debugging to one fresh scoped builder child with exclusive writes. Root stays read-only there until return. Keep trivial or tightly bounded edits local.
+- **Codex, Builder & Sole Publisher:** Medium-effort root owns `/goal`, Inbox, approvals, verification, commissioning independent review, integration and sole push authority (other hosts commit only on isolated branches; PRs and [private artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) need person approval). Assign substantial coupled implementation or debugging to one fresh scoped builder child with exclusive writes unless barred. Root stays read-only there until return. Keep trivial or tightly bounded edits local.
 - **Claude Code, Proposal Drafter & Independent Reviewer:** minimal-surface proposals, `Not included:`, candidate review per routing.
 
 Agree on disjoint paths before parallel edits.
