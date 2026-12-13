@@ -350,7 +350,7 @@ def launcher_task(message: InboxMessage, thread: str) -> str | None:
         or message.get("reply_to") != thread
         or not isinstance(author, Mapping)
         or author.get("kind") != "agent"
-        or {"host", "session", "name"}.intersection(author)
+        or any(author.get(field) is not None for field in ("host", "session", "name"))
         or not isinstance(body, str)
         or not body.startswith("To: ")
     ):

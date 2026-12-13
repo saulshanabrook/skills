@@ -29,7 +29,7 @@ def launcher_message(mid, host, task):
     return message(
         mid,
         f"To: {host}\n\n{task}",
-        author={"kind": "agent"},
+        author={"kind": "agent", "host": None, "session": None, "name": None},
         reply_to=ROOT,
         idempotency_key=f"workstream-task/{uuid5(NAMESPACE_URL, json.dumps(target))}",
     )
@@ -113,7 +113,7 @@ def test_launcher_task_turn_preserves_leading_headers_and_closes_fences(tmp_path
         {"author": {"kind": "person"}},
         {"author": {"kind": "agent", "host": "codex"}},
         {"author": {"kind": "agent", "session": "named-session"}},
-        {"author": {"kind": "agent", "name": None}},
+        {"author": {"kind": "agent", "name": ""}},
         {"author": {"kind": "agent", "name": "Workstream task"}},
         {"reply_to": "msg_other"},
         {"idempotency_key": "workstream-task/not-a-uuid"},
