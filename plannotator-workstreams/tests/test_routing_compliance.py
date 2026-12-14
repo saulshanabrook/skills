@@ -85,45 +85,60 @@ class RoutingComplianceTest(unittest.TestCase):
             tier = PRIMARY["agy"][i]
             agy = f"`{tier}`"
             if i == 0:
-                agy += f" if offered, otherwise `{FALLBACK['agy'][i]}`"
+                (fallback,) = FALLBACK["agy"][i]
+                agy += f" if offered, otherwise `{fallback}`"
             if tier == "inherit":
                 agy += " (verified Neon-high parent only)"
             self.assertIn(f"| {leaf.title()} | `{codex[0]}` {codex[1]} | `{claude[0]}` {claude[1]} | {agy} |", source)
-        for host, section, groups in (
-            ("codex", "Codex", ("Mechanical", "Bounded or Deep", "Frontier")),
-            ("claude", "Claude Code", tuple(leaf.title() for leaf in LEAVES)),
-        ):
+        for host, section in (("codex", "Codex"), ("claude", "Claude Code")):
             body = source.split(f"### {section}\n", 1)[1].split("\n### ", 1)[0]
             self.assertIn(f"Documentation checked {DOC_CHECK_PINS[host]}.", body)
-            for group in groups:
-                settings = [FALLBACK[host][LEAVES.index(leaf.lower())] for leaf in group.split(" or ")]
-                self.assertEqual(len(set(settings)), 1)
-                model, effort = settings[0]
-                self.assertIn(f"{group} → `{model}` {effort}.", body)
+            for leaf, (first_fallback, *alternates) in zip(LEAVES, FALLBACK[host], strict=True):
+                model, effort = first_fallback
+                self.assertIn(f"{leaf.title()} → `{model}` {effort}.", body)
+                if alternates:
+                    [(model, effort)] = alternates
+                    self.assertIn(
+                        f"If neither Astra setting is available for {leaf.title()}, use `{model}` {effort}.", body
+                    )
         body = source.split("### Antigravity\n", 1)[1].split("\n### ", 1)[0]
         self.assertIn(f"Checked {DOC_CHECK_PINS['agy']} on Antigravity CLI", body)
         self.assertIn(f"Route table pin {TABLE_PIN}", source)
-        mechanical, bounded, *higher = FALLBACK["agy"]
+        (mechanical,), (bounded,), *higher = FALLBACK["agy"]
         self.assertIn(f"Mechanical falls back to `{mechanical}` and Bounded to `{bounded}`", body)
         self.assertIn("Frontier uses `inherit` only with a verified `gemini-4-neon-high` coordinator.", body)
-        self.assertEqual(higher, [None, None])
+        self.assertEqual(higher, [(), ()])
 
     def test_codex_direction_and_overlapping_fallback(self):
         for leaf, model, effort, verdict in (
-            ("Deep", "gpt-6.2-sol", "high", "primary"),
-            ("Deep", "gpt-6.2-sol", "low", "below"),
-            ("Deep", "gpt-6.2-sol", "xhigh", "above"),
-            ("Deep", "gpt-6.2-astra", "medium", "fallback"),
+            ("Mechanical", "gpt-6-luna", "high", "primary"),
             ("Mechanical", "gpt-6.2-sol", "medium", "fallback"),
-            ("Mechanical", "gpt-6.2-astra", "high", "above"),
-            ("Mechanical", "gpt-6.2-astra", "medium", "off-table"),
-            ("Frontier", "gpt-6-luna", "high", "below"),
+            ("Mechanical", "gpt-6.3-astra", "high", "above"),
+            ("Bounded", "gpt-6.2-sol", "medium", "primary"),
+            ("Bounded", "gpt-6.3-astra", "medium", "fallback"),
+            ("Deep", "gpt-6.3-astra", "high", "primary"),
+            ("Deep", "gpt-6.3-astra", "low", "below"),
+            ("Deep", "gpt-6.3-astra", "xhigh", "above"),
+            ("Deep", "gpt-6.2-sol", "high", "fallback"),
+            ("Deep", "gpt-6.2-astra", "medium", "off-table"),
+            ("Frontier", "gpt-6.3-astra", "xhigh", "primary"),
+            ("Frontier", "gpt-6.3-astra", "high", "below"),
+            ("Frontier", "gpt-6.2-astra", "high", "fallback"),
             ("Frontier", "gpt-6.2-sol", "xhigh", "fallback"),
+            ("Frontier", "gpt-6-luna", "high", "below"),
             ("Bounded", "gpt-5.6-sol", "high", "off-table"),
         ):
             with self.subTest(leaf=leaf, model=model, effort=effort):
                 node = {"settings": {"model": model, "effort": effort}}
                 self.assertEqual(classify_route("codex", leaf, node, table_pin=TABLE_PIN)["verdict"], verdict)
+
+    def test_new_and_prior_pins_have_the_same_claude_and_agy_rows(self):
+        previous_rows = POLICIES["2026-12-03"]
+        current_rows = POLICIES[TABLE_PIN]
+        for previous, current in zip(previous_rows, current_rows, strict=True):
+            self.assertIsNot(previous, current)
+            for host in ("claude", "agy"):
+                self.assertEqual(previous[host], current[host])
 
     def test_codex_persistent_is_accepted_without_fixed_effort_rank(self):
         record = parse_delegation(
@@ -226,7 +241,7 @@ class RoutingComplianceTest(unittest.TestCase):
                 seen[model] = effort
 
     def test_older_pin_keeps_its_own_classification(self):
-        self.assertEqual(set(POLICIES), {"2026-11-30", "2026-12-02", TABLE_PIN})
+        self.assertEqual(set(POLICIES), {"2026-11-30", "2026-12-02", "2026-12-03", TABLE_PIN})
         # The historical rows are explicit data, never derived from the current table.
         self.assertEqual(
             PRIMARY_2026_11_30["codex"],
@@ -238,17 +253,27 @@ class RoutingComplianceTest(unittest.TestCase):
             ),
         )
         self.assertEqual(PRIMARY_2026_11_30["claude"], PRIMARY["claude"])
-        self.assertEqual(FALLBACK_2026_11_30["codex"][3], ("gpt-6.2-sol", "xhigh"))
+        self.assertEqual(FALLBACK_2026_11_30["codex"][3], (("gpt-6.2-sol", "xhigh"),))
         self.assertIsNot(PRIMARY_2026_11_30, PRIMARY)
         self.assertIsNot(FALLBACK_2026_11_30, FALLBACK)
-        for model, effort, old, new in (
-            ("gpt-6.2-astra", "medium", "primary", "below"),
-            ("gpt-6.2-astra", "high", "above", "primary"),
+        for leaf, model, effort, november, december, current in (
+            ("Bounded", "gpt-6.2-astra", "medium", "fallback", "fallback", "off-table"),
+            ("Deep", "gpt-6.2-sol", "high", "primary", "primary", "fallback"),
+            ("Deep", "gpt-6.3-astra", "high", "off-table", "off-table", "primary"),
+            ("Frontier", "gpt-6.2-astra", "medium", "primary", "below", "off-table"),
+            ("Frontier", "gpt-6.2-astra", "high", "above", "primary", "fallback"),
+            ("Frontier", "gpt-6.2-sol", "xhigh", "fallback", "fallback", "fallback"),
+            ("Frontier", "gpt-6.3-astra", "xhigh", "off-table", "off-table", "primary"),
         ):
             node = {"settings": {"model": model, "effort": effort}}
-            with self.subTest(model=model, effort=effort):
-                self.assertEqual(classify_route("codex", "Frontier", node, table_pin="2026-11-30")["verdict"], old)
-                self.assertEqual(classify_route("codex", "Frontier", node, table_pin=TABLE_PIN)["verdict"], new)
+            for pin, verdict in (
+                ("2026-11-30", november),
+                ("2026-12-02", december),
+                ("2026-12-03", december),
+                (TABLE_PIN, current),
+            ):
+                with self.subTest(leaf=leaf, model=model, effort=effort, pin=pin):
+                    self.assertEqual(classify_route("codex", leaf, node, table_pin=pin)["verdict"], verdict)
         node = {"settings": {"model": "gpt-6.2-astra", "effort": "high"}}
         unknown = classify_route("codex", "Frontier", node, table_pin="2026-01-01")
         self.assertEqual(unknown["reason"], "unverified_table_pin")

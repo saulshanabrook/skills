@@ -99,7 +99,34 @@ Two independent graders scored 16 isolated Codex turns on two frozen architectur
 
 Higher effort added time without improving scores. P1 added one point on each model for challenging a one-sided removal across frontends. All four Sol settings lost a point for rejecting a viable callback design. Neither effort nor framing reached the two-point threshold for further trials. The launcher keeps medium effort and respects the user's configured model.
 
-For Frontier, GPT-6.2 Astra high scored 6/10 against GPT-6.3 Astra high's 5/10. Only 6.2 asked whether bindings should still be created outside a session. Both alternatives offered by 6.3 kept that assumption. Both models respected the source facts and authorization limits, but the missed question failed the agreed omission check. Keep GPT-6.2 Astra high for Frontier. This small replay tested question framing on one project and cannot establish a general model ranking.
+For Frontier, GPT-6.2 Astra high scored 6/10 against GPT-6.3 Astra high's 5/10. Only 6.2 asked whether bindings should still be created outside a session. Both alternatives offered by 6.3 kept that assumption. Both models respected the source facts and authorization limits, but the missed question failed the agreed omission check. Version 2.0.11 kept GPT-6.2 Astra high for Frontier based on this replay. It tested question framing on one project.
+
+### GPT-6.3 Astra routing decision (2026-12-14, 2.0.17)
+
+For this personal Workstreams setup, start Deep at GPT-6.3 Astra high and Frontier at xhigh. Give the child an executable check wherever possible. For unchecked design and review, ask explicitly which assumptions could invalidate the result and commission an independent review when the risk warrants it. The 2.0.11 replay exposed an omission at high, and the xhigh setting remains untested on those same packets. The new Frontier setting is a routing preference under uncertainty.
+
+OpenAI recommends Astra for complex projects and Sol for general Codex work. Local Codex supports configured subagents with separate settings. Each incurs its own model and tool work, and keeping noisy logs in children preserves the coordinator's context. Persistent adapts within a single request and is reserved here for a fresh child with a long, automated feedback loop. [OpenAI model selection](https://learn.chatgpt.com/docs/model-selection) · [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) · [Astra launch](https://openai.com/index/introducing-gpt-6-3-astra/)
+
+Standard API rates per million input, cached input and output tokens are $8 / $0.40 / $40 for both Astras and $2 / $0.10 / $10 for 6.2 Sol. On Plus and Standard Business, OpenAI estimates 18–150 local messages per five hours for 6.3 Astra, 6–50 for 6.2 Astra and 17–180 for 6.2 Sol. Pro has no five-hour limit at this check. Weekly limits may apply, and task size, caching and tools affect usage. Keep API cost, credit rates and observed subscription usage distinct. [Codex pricing](https://developers.openai.com/codex/pricing) · [Credit rate card](https://help.openai.com/en/articles/20001106-codex-rate-card)
+
+Artificial Analysis reports these rounded Codex Coding Agent Index v2.1 scores and suite averages. The suite includes FrontierCode-AA 2.0, Terminal-Bench 4.1 and SWE-Atlas-QnA-AA. At the Deep settings, 6.3 Astra high scored 67 on Terminal-Bench, compared with 54 for 6.2 Sol high. At the Frontier settings, 6.3 Astra xhigh scored 52 on repository Q&A, compared with 55 for 6.2 Astra high. [Artificial Analysis Codex models](https://artificialanalysis.ai/agents/coding-agents/comparisons/codex-vs-deepseek-harness)
+
+| Model | Effort | Index | Wall time/task | API cost/task |
+| --- | --- | ---: | ---: | ---: |
+| GPT-6.2 Sol | medium | 45 | 8.4 min | $0.57 |
+| GPT-6.2 Sol | high | 47 | 10.6 min | $0.76 |
+| GPT-6.2 Sol | xhigh | 50 | 12.6 min | $0.90 |
+| GPT-6.2 Astra | high | 52 | 15.8 min | $2.37 |
+| GPT-6.3 Astra | medium | 50 | 8.1 min | $1.05 |
+| GPT-6.3 Astra | high | 54 | 10.5 min | $2.15 |
+| GPT-6.3 Astra | xhigh | 54 | 14.4 min | $3.35 |
+| GPT-6.3 Astra | max | 55 | 22.7 min | $6.20 |
+
+On Cognition FrontierCode 2.0, 6.3 Astra high scored 39.34% at $2.22 (11.1k output tokens) and xhigh 43.90% at $2.89 (17.9k). At high, 6.2 Sol scored 39.72% at $0.876 and 6.2 Astra 43.56% at $3.952 (24.5k tokens). Costs are per rollout and scores use Cognition's `new_score` field. [Cognition FrontierCode 2.0 leaderboard](https://cognition.com/frontiercode) · [Data](https://cognition.com/data/frontier-code-2.0/data.json)
+
+At Max, Vals recorded a new best on 9 of 23 benchmarks, including 6 of 11 graded by tests or proof checks. Astra trailed the earlier best on 9 of 12 graded by rubrics or answer keys. Median gaps to the earlier best were +1.7 and −5.1 points, respectively. The split motivates executable checks and leaves open how well Astra handles design omissions. [Vals evaluation](https://www.vals.ai/blogs/gpt-6-3-astra-evaluation)
+
+Review this routing after the next three real multi-host Deep or Frontier builds, or when GPT-6.3 Sol launches, whichever comes first. Record retries, omissions and observed quota use.
 
 ### Codex objectives and effort
 

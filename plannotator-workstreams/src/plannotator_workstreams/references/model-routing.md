@@ -31,21 +31,25 @@ Core multi-domain redesigns keep both non-author clearances. Follow [candidate r
 
 ## Starting choices by host
 
-Route table pin 2026-12-03 (`post`/`piece` auto-stamp when omitted) requires a Neon-high Antigravity parent for Frontier `inherit`. Use the primary setting; if unavailable, use fallback and note why in `Delegation:` (cheaper quota choice is budget lowering, not fallback). Never silently substitute a person-required model.
+Route table pin 2026-12-14 (`post`/`piece` auto-stamp when omitted) requires a Neon-high Antigravity parent for Frontier `inherit`. Use the primary setting. Use a listed fallback only if the primary is unavailable, and record why in `Delegation:`. Report any proposed budget reduction explicitly and honor person-required settings.
 
 | Leaf | Codex `spawn_agent` (`fork_turns="none"`, `model`, `reasoning_effort`) | Claude `Agent` (explicit `model` alias + `effort`) | Antigravity `invoke_subagent` (`tier`; no per-call effort) |
 | --- | --- | --- | --- |
 | Mechanical | `gpt-6-luna` high | `haiku` medium | `flash_lite` if offered, otherwise `flash` |
 | Bounded | `gpt-6.2-sol` medium | `sonnet` medium | `flash` |
-| Deep | `gpt-6.2-sol` high | `opus` high | `pro` |
-| Frontier | `gpt-6.2-astra` high | `fable` high | `inherit` (verified Neon-high parent only) |
+| Deep | `gpt-6.3-astra` high | `opus` high | `pro` |
+| Frontier | `gpt-6.3-astra` xhigh | `fable` high | `inherit` (verified Neon-high parent only) |
 
 ### Codex
-Documentation checked 2026-12-12. Fallbacks: Mechanical → `gpt-6.2-sol` medium. Bounded or Deep → `gpt-6.2-astra` medium. Frontier → `gpt-6.2-sol` xhigh.
+Documentation checked 2026-12-14. Fallbacks: Mechanical → `gpt-6.2-sol` medium. Bounded → `gpt-6.3-astra` medium. Deep → `gpt-6.2-sol` high. Frontier → `gpt-6.2-astra` high. If neither Astra setting is available for Frontier, use `gpt-6.2-sol` xhigh.
 
 Default the coordinating root to `medium`. It keeps `/goal` for bounded objectives spanning turns, handles Inbox and approvals, verifies and integrates returns, commissions independent review and owns publication. Honor the person's chosen settings throughout. Never reset a running root automatically.
 
-For substantial coupled implementation or debugging, Codex assigns one fresh builder child exclusive write access to the agreed paths. This needs no separate delegation approval. Honor explicit delegation restrictions and host or capacity limits. Choose its model and effort by the task's leaf. Keep trivial or tightly bounded edits local and commission independent review for nontrivial `FIX` work. Reserve `gpt-6.3-astra` at `persistent` for explicit escalation on one scoped, checkable task in a fresh child (adaptive single-turn effort, incomparable with fixed efforts in the audit). Use `ultra` only with explicit delegation authority because it can delegate automatically.
+For substantial coupled implementation or debugging, Codex assigns one fresh builder child exclusive write access to the agreed paths. This needs no separate delegation approval. Honor explicit delegation restrictions and host or capacity limits. Choose its model and effort by the task's leaf. Keep trivial or tightly bounded edits local and commission independent review for nontrivial `FIX` work. Use `ultra` only with explicit delegation authority because it can delegate automatically.
+
+Give Astra executable checks that can fail. Keep scripts first and noisy logs in children. Effort labels do not imply equal budgets. On Cognition FrontierCode 2.0 at high, 6.3 Astra used 11.1k output tokens vs 24.5k for 6.2 Astra.
+
+Reserve `gpt-6.3-astra` at `persistent` for explicit escalation in a fresh child on a scoped task with long, repeated build/test/fix cycles and an automated check that can falsify the result. Keep it out of coordinator sessions and unchecked design work. The audit treats this adaptive single-turn effort as incomparable with fixed efforts.
 
 ### Claude Code
 Documentation checked 2026-11-30. Different-model children do not inherit parent effort; start Fable at `high` (`max` only with explicit request or measured reason). Fallbacks: Mechanical → `sonnet` medium. Bounded → `opus` medium. Deep → `sonnet` xhigh. Frontier → `opus` xhigh.

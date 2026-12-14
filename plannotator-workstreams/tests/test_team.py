@@ -1817,14 +1817,15 @@ class SharedThreadTest(unittest.TestCase):
                 )
 
     def test_post_pins_only_unpinned_canonical_delegations(self):
-        session = self.ids["claude"]
+        session = self.ids["codex"]
         receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread})
-        fields = "Delegation: leaf=Deep model=opus effort=high child=a012345678"
+        fields = f"Delegation: leaf=Frontier model=gpt-6.3-astra effort=xhigh child={NATIVE_CHILD}"
         dispatch = f"{fields}; reason=Check the actual CLI."
-        correction = fields.replace("effort=high", "effort=xhigh")
-        historical = "Delegation: (child=a012345678 leaf=Deep). Earlier format."
+        correction = fields.replace("effort=xhigh", "effort=high")
+        earlier = fields.replace("gpt-6.3-astra effort=xhigh", "gpt-6.2-astra effort=high")
+        historical = f"Delegation: (child={NATIVE_CHILD} leaf=Frontier). Earlier format."
         unchanged = (
-            f"{fields} route-table=2026-11-30; reason=Earlier dispatch.\r\n"
+            f"{earlier} route-table=2026-12-03; reason=Earlier dispatch.\r\n"
             f"{correction} route-table={TABLE_PIN}; reason=Correct the recorded effort.\n"
             f"{fields} route-table=2026-12-31; reason=Future pin.\n"
             f"> {dispatch}\n"
@@ -1837,8 +1838,8 @@ class SharedThreadTest(unittest.TestCase):
                 f"{fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\r\n{unchanged}",
             ),
             (
-                f"To: codex\n{dispatch}\n{unchanged}",
-                f"To: codex\n\n{fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\n{unchanged}",
+                f"To: claude\n{dispatch}\n{unchanged}",
+                f"To: claude\n\n{fields} route-table={TABLE_PIN}; reason=Check the actual CLI.\n{unchanged}",
             ),
             (f"**agy:**\n{dispatch}", f"> **agy:**\n> {dispatch}"),
             (historical, historical),
@@ -1850,7 +1851,7 @@ class SharedThreadTest(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()) as err,
             ):
                 flags = ("--force",) if source == historical else ()
-                self.cli("post", "--host", "claude", "--session", session, "--key", "dispatch", *flags)
+                self.cli("post", "--host", "codex", "--session", session, "--key", "dispatch", *flags)
                 self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], stored)
                 self.assertEqual(err.getvalue(), "")
 

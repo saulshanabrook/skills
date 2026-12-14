@@ -332,8 +332,8 @@ def test_piece_warns_on_malformed_delegation_and_pins_canonical_records(stream):
     stream.append(DRIVER, driver_body())
     raw = stream.path / "codex.raw"
     summary = (
-        "Delegation: leaf=Deep model=gpt-6.2-sol effort=high; reason=Check the proposal.\n"
-        "Delegation: leaf=Deep model=gpt-6.2-sol effort=high route-table=2026-11-30; reason=Recheck history.\n"
+        "Delegation: leaf=Deep model=gpt-6.3-astra effort=high; reason=Check the proposal.\n"
+        "Delegation: leaf=Deep model=gpt-6.2-sol effort=high route-table=2026-12-03; reason=Recheck history.\n"
         "Delegation: leaf=Deep model=opus effort=default child=private-root/private-agent; reason=Check references.\n"
         "Shipped: This piece mentions a result.\n"
         "```text\nDelegation: leaf=Deep model=gpt-6.2-sol effort=high; reason=Example.\nDelegation: Example.\n```\n"
@@ -358,7 +358,7 @@ def test_piece_warns_on_malformed_delegation_and_pins_canonical_records(stream):
     assert len(stream.calls.read_text().splitlines()) == 1
 
 
-@pytest.mark.parametrize("stored_pin", ["", " route-table=2026-11-30"])
+@pytest.mark.parametrize("stored_pin", ["", " route-table=2026-11-30", " route-table=2026-12-03"])
 def test_piece_retry_preserves_pending_summary_from_earlier_installs(stream, stored_pin):
     stream.append(DRIVER, driver_body())
     summary = "Delegation: leaf=Deep model=gpt-6.2-sol effort=high; reason=Check the proposal."

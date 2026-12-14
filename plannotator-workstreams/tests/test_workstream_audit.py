@@ -15,6 +15,7 @@ from plannotator_workstreams import workstream_audit as audit
 from plannotator_workstreams import workstream_health as health
 from plannotator_workstreams.handoffs import Owner
 from plannotator_workstreams.question_archive import archived_questions
+from plannotator_workstreams.routing_compliance import TABLE_PIN
 
 SKILL = Path(__file__).resolve().parents[1]
 ROOT = "53d1df66-19b0-4bb7-bb41-923d26fbaf83"
@@ -169,6 +170,32 @@ class WorkstreamAuditTest(unittest.TestCase):
         self.assertEqual(pending["routing"]["verdict"], "unknown")
         self.assertEqual(pending["routing"]["reason"], "unverified_table_pin")
         self.assertNotIn("RAW_REASON", json.dumps(result))
+
+    def test_usage_and_audit_follow_the_declared_route_pin_for_linked_children(self):
+        for model, effort, pin, verdict, reason in (
+            ("gpt-6.2-astra", "high", "2026-12-03", "primary", "matches_primary"),
+            ("gpt-6.3-astra", "xhigh", TABLE_PIN, "primary", "matches_primary"),
+            ("gpt-6.2-astra", "high", TABLE_PIN, "fallback", "matches_fallback"),
+            ("gpt-6.2-sol", "xhigh", TABLE_PIN, "fallback", "matches_fallback"),
+            ("gpt-6.3-astra", "persistent", TABLE_PIN, "incomparable", "persistent_is_adaptive"),
+            ("gpt-6.3-astra", "xhigh", None, "unknown", "unverified_table_pin"),
+        ):
+            pin_field = f" route-table={pin}" if pin else ""
+            self.thread["messages"][2]["body"] = (
+                f"Delegation: child={CHILD} leaf=Frontier model={model} effort={effort}{pin_field}; "
+                "reason=Check the diff."
+            )
+            child = node(CHILD, child=True) | {"settings": {"model": model, "effort": effort}}
+            observed = self.usage | {"nodes": [node(ROOT), child]}
+            for audit_mode in (False, True):
+                with (
+                    self.subTest(model=model, effort=effort, pin=pin, audit=audit_mode),
+                    patch.object(audit, "usage_snapshot", return_value=observed),
+                ):
+                    result = audit.report(self.thread, until="msg_dispatch", as_of=OBSERVED, audit=audit_mode)
+                    (record,) = result["delegation"]["records"]
+                    self.assertEqual(record["native_id"], f"codex:{CHILD}")
+                    self.assertEqual(record["routing"], {"verdict": verdict, "reason": reason, "table_pin": pin})
 
     def test_below_table_route_requires_witnessed_dispatch_timing(self):
         self.thread["messages"][2]["body"] = (

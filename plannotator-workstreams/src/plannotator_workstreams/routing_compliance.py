@@ -8,26 +8,44 @@ from typing import TypedDict
 # normative rows and fallbacks, so a dispatch that cites an older pin keeps its original
 # classification. Host documentation check dates are independent of the route.
 # The current rows, fallbacks and review dates are checked in test_routing_compliance.
-TABLE_PIN = "2026-12-03"
-DOC_CHECK_PINS = {"codex": "2026-12-12", "claude": "2026-11-30", "agy": "2026-11-30"}
+TABLE_PIN = "2026-12-14"
+DOC_CHECK_PINS = {"codex": "2026-12-14", "claude": "2026-11-30", "agy": "2026-11-30"}
 LEAVES = ("mechanical", "bounded", "deep", "frontier")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 PERSISTENT = "persistent"
 CODEX_EFFORTS = (*EFFORTS, PERSISTENT)
 PRIMARY = {
+    "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.3-astra", "high"), ("gpt-6.3-astra", "xhigh")),
+    "claude": (("haiku", "medium"), ("sonnet", "medium"), ("opus", "high"), ("fable", "high")),
+    "agy": ("flash_lite", "flash", "pro", "inherit"),
+}
+# Fallbacks are ordered choices for each leaf. Classification checks the witnessed settings,
+# while dispatch guidance specifies when to use each choice.
+FALLBACK = {
+    "codex": (
+        (("gpt-6.2-sol", "medium"),),
+        (("gpt-6.3-astra", "medium"),),
+        (("gpt-6.2-sol", "high"),),
+        (("gpt-6.2-astra", "high"), ("gpt-6.2-sol", "xhigh")),
+    ),
+    "claude": ((("sonnet", "medium"),), (("opus", "medium"),), (("sonnet", "xhigh"),), (("opus", "xhigh"),)),
+    "agy": (("flash",), ("pro",), (), ()),
+}
+# Keep prior snapshots as literal data, independent of the current rows.
+PRIMARY_2026_12_03 = {
     "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "high")),
     "claude": (("haiku", "medium"), ("sonnet", "medium"), ("opus", "high"), ("fable", "high")),
     "agy": ("flash_lite", "flash", "pro", "inherit"),
 }
-FALLBACK = {
+FALLBACK_2026_12_03 = {
     "codex": (
-        ("gpt-6.2-sol", "medium"),
-        ("gpt-6.2-astra", "medium"),
-        ("gpt-6.2-astra", "medium"),
-        ("gpt-6.2-sol", "xhigh"),
+        (("gpt-6.2-sol", "medium"),),
+        (("gpt-6.2-astra", "medium"),),
+        (("gpt-6.2-astra", "medium"),),
+        (("gpt-6.2-sol", "xhigh"),),
     ),
-    "claude": (("sonnet", "medium"), ("opus", "medium"), ("sonnet", "xhigh"), ("opus", "xhigh")),
-    "agy": ("flash", "pro", None, None),
+    "claude": ((("sonnet", "medium"),), (("opus", "medium"),), (("sonnet", "xhigh"),), (("opus", "xhigh"),)),
+    "agy": (("flash",), ("pro",), (), ()),
 }
 PRIMARY_2026_12_02 = {
     "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "high")),
@@ -36,16 +54,14 @@ PRIMARY_2026_12_02 = {
 }
 FALLBACK_2026_12_02 = {
     "codex": (
-        ("gpt-6.2-sol", "medium"),
-        ("gpt-6.2-astra", "medium"),
-        ("gpt-6.2-astra", "medium"),
-        ("gpt-6.2-sol", "xhigh"),
+        (("gpt-6.2-sol", "medium"),),
+        (("gpt-6.2-astra", "medium"),),
+        (("gpt-6.2-astra", "medium"),),
+        (("gpt-6.2-sol", "xhigh"),),
     ),
-    "claude": (("sonnet", "medium"), ("opus", "medium"), ("sonnet", "xhigh"), ("opus", "xhigh")),
-    "agy": ("flash", "pro", None, None),
+    "claude": ((("sonnet", "medium"),), (("opus", "medium"),), (("sonnet", "xhigh"),), (("opus", "xhigh"),)),
+    "agy": (("flash",), ("pro",), (), ()),
 }
-# The 2026-11-30 revision is frozen as literal data. It must never be derived from the current
-# rows or fallbacks, so a later table revision cannot rewrite how older dispatches are classified.
 PRIMARY_2026_11_30 = {
     "codex": (("gpt-6-luna", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"), ("gpt-6.2-astra", "medium")),
     "claude": (("haiku", "medium"), ("sonnet", "medium"), ("opus", "high"), ("fable", "high")),
@@ -53,17 +69,18 @@ PRIMARY_2026_11_30 = {
 }
 FALLBACK_2026_11_30 = {
     "codex": (
-        ("gpt-6.2-sol", "medium"),
-        ("gpt-6.2-astra", "medium"),
-        ("gpt-6.2-astra", "medium"),
-        ("gpt-6.2-sol", "xhigh"),
+        (("gpt-6.2-sol", "medium"),),
+        (("gpt-6.2-astra", "medium"),),
+        (("gpt-6.2-astra", "medium"),),
+        (("gpt-6.2-sol", "xhigh"),),
     ),
-    "claude": (("sonnet", "medium"), ("opus", "medium"), ("sonnet", "high"), ("opus", "high")),
-    "agy": ("flash", "pro", None, None),
+    "claude": ((("sonnet", "medium"),), (("opus", "medium"),), (("sonnet", "high"),), (("opus", "high"),)),
+    "agy": (("flash",), ("pro",), (), ()),
 }
 POLICIES = {
     "2026-11-30": (PRIMARY_2026_11_30, FALLBACK_2026_11_30),
     "2026-12-02": (PRIMARY_2026_12_02, FALLBACK_2026_12_02),
+    "2026-12-03": (PRIMARY_2026_12_03, FALLBACK_2026_12_03),
     TABLE_PIN: (PRIMARY, FALLBACK),
 }
 
@@ -228,7 +245,7 @@ def classify_route(
         actual = (family, effort)
     if actual == expected:
         return result("primary", "matches_primary")
-    if actual == fallback_rows[host][index]:
+    if actual in fallback_rows[host][index]:
         return result("fallback", "matches_fallback")
     if actual in primary:
         direction = "above" if primary.index(actual) > index else "below"
