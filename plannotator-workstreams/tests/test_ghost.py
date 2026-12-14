@@ -120,7 +120,14 @@ def test_conflicting_companion_history_never_merges(inbox):
     other = root | {"record": root["record"] | {"ghost_of": "msg_elsewhere"}}
     export = ["export", thread, "--journal", journal, "--transcript", "--after", thread, "--until", end["id"]]
     audit = ["audit", thread, "--journal", journal, "--json"]
-    for edits in ([root, other, reply, root], [other, root, reply]):
+    duplicate = end | {"id": root["id"], "record": end["record"] | {"id": root["id"]}}
+    moved = root | {"record": root["record"] | {"thread_id": "msg_elsewhere"}}
+    for edits in (
+        [root, other, reply, root],
+        [other, root, reply],
+        [duplicate, root, reply],
+        [root, reply, moved],
+    ):
         events = [parent, *edits, end]
         journal.write_text("".join(json.dumps(e | {"seq": i}) + "\n" for i, e in enumerate(events, 1)))
         with pytest.raises(SystemExit):

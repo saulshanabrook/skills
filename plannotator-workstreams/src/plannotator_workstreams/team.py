@@ -430,9 +430,16 @@ def split_ghost(
     roots = set()
     # Remember conflicts even when a later root revision restores the original parent.
     invalid = set()
+    owners: dict[str, str] = {}
     side = []
     for seq, post in appends:
         mid, tid = post.get("id"), post["thread_id"]
+        if not isinstance(tid, str):
+            continue
+        if isinstance(mid, str):
+            owner = owners.setdefault(mid, tid)
+            if owner != tid:
+                invalid.update((owner, tid))
         if tid == thread:
             main.append((seq, post))
             if mid == thread:
@@ -441,7 +448,7 @@ def split_ghost(
                     invalid.add(thread)
             if until is not None and mid == until:
                 break
-        elif isinstance(tid, str):
+        else:
             if mid == tid and post.get("ghost_of") == thread:
                 roots.add(tid)
             elif mid == tid or tid not in roots or not isinstance(mid, str) or not THREAD_ID.fullmatch(mid):
@@ -466,8 +473,6 @@ def ghost_history(
 ) -> tuple[JournalRows, tuple[int, str] | None]:
     """Merge display rows by project sequence without letting side edits replace parent messages."""
     main, ghost = split_ghost(appends, thread, until=until)
-    if ghost and any(post["id"] in ghost for _, post in main):
-        raise ValueError("Conflicting parent and ghost message IDs")
     return replay_history(heapq.merge(main, (ghost or {}).values(), key=lambda row: row[0]))
 
 
