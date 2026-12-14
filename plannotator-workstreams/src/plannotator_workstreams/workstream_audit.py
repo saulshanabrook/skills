@@ -544,6 +544,8 @@ def usage_coverage(usage: dict[str, Any]) -> str:
 def report_markdown(report: dict[str, Any]) -> str:
     usage = report.get("usage", report)
     lines = [f"Observed `{usage['as_of']}` · `{usage['scope']}` · {usage_coverage(usage)}."]
+    if summary := team.ghost_summary(report):
+        lines.append(summary)
     if selection := usage.get("selection"):
         lines.append(f"Selected native child `{selection['native_id']}`.")
     interval = report.get("interval", report.get("inbox_interval", {}))

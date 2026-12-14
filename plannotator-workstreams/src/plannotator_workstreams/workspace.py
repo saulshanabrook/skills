@@ -799,7 +799,7 @@ def status_diagnostics(observation: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def status_appends(record: team.InboxThread, data_dir: Path) -> tuple[list[team.InboxMessage], int | None]:
+def status_appends(record: team.InboxThread, data_dir: Path) -> tuple[list[team.InboxMessage], int | None, int | None]:
     """Recover capture history only when the journal matches the Inbox window."""
     messages = record["messages"]
     cursor = record.get("_inbox_cursor")
@@ -807,11 +807,10 @@ def status_appends(record: team.InboxThread, data_dir: Path) -> tuple[list[team.
         with suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
             journal = team.journal_for(Path(record["project"]["root"]).resolve(), data_dir=data_dir)
             visible = {post["id"]: post for post in messages}
-            appends = [
-                post
-                for _, post in team.journal_messages(journal, record["thread_id"], through=cursor, strict=True)
-                if post["id"] in visible
-            ]
+            main, ghost = team.split_ghost(
+                team.journal_messages(journal, through=cursor, strict=True), record["thread_id"], optional=True
+            )
+            appends = [post for _, post in main if post["id"] in visible]
             latest = {post["id"]: post for post in appends}
             if tuple(latest) == tuple(visible) and all(
                 latest[mid].get("body") == post.get("body")
@@ -820,11 +819,15 @@ def status_appends(record: team.InboxThread, data_dir: Path) -> tuple[list[team.
                 for mid, post in visible.items()
             ):
                 last_append = {post["id"]: index for index, post in enumerate(appends)}
-                return [
-                    visible[post["id"]] if index == last_append[post["id"]] else post
-                    for index, post in enumerate(appends)
-                ], cursor
-    return messages, None
+                return (
+                    [
+                        visible[post["id"]] if index == last_append[post["id"]] else post
+                        for index, post in enumerate(appends)
+                    ],
+                    cursor,
+                    len(ghost) if ghost is not None else None,
+                )
+    return messages, None, None
 
 
 def status_evidence(
@@ -896,6 +899,8 @@ def print_status(record: team.InboxThread, observation: dict[str, Any], evidence
     thread = record["thread_id"]
     title = record.get("name") or record.get("thread_name") or record.get("subject") or thread
     print(f"{index_summary(title)} · {thread}")
+    if summary := team.ghost_summary(evidence):
+        print(summary)
     if evidence["aim"]:
         print(f"Aim · {index_summary(evidence['aim'])}")
     if sessions := observation["sessions"]:
@@ -1175,7 +1180,7 @@ def status_command(
                 print(*status_diagnostics(observation), sep="\n", file=sys.stderr)
         raise
 
-    messages, cursor = status_appends(record, data_dir)
+    messages, cursor, ghost_count = status_appends(record, data_dir)
     if show_aim:
         entries, _ = status_evidence(messages, cards_available=True, owners={})
         if entries.aim is None:
@@ -1234,6 +1239,8 @@ def status_command(
         "unparsed_captures": list(entries.unparsed_captures),
         **evidence,
     }
+    if ghost_count is not None:
+        payload["ghost_messages"] = ghost_count
     if as_json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:

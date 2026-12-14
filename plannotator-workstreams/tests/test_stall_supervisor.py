@@ -1746,7 +1746,7 @@ def test_status_command_keeps_original_hostless_handoff_owner(running, monkeypat
     replace_fixture_posts(window, journal, (member,), messages)
     monkeypatch.setattr(workspace, "resolve_status_target", lambda *_: (THREAD, root))
     monkeypatch.setattr(workspace.subprocess, "check_output", lambda *args, **kwargs: str(root))
-    monkeypatch.setattr(workspace, "status_appends", lambda *_: (messages, None))
+    monkeypatch.setattr(workspace, "status_appends", lambda *_: (messages, None, None))
     assert workstream_health.stall_evidence(window, clock.now())["source"] == SOURCE
     workspace.status_command(THREAD, as_json=True)
     status = json.loads(capsys.readouterr().out)

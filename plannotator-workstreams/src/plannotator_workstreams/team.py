@@ -5,6 +5,7 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import heapq
 import importlib
 import importlib.metadata
 import io
@@ -420,11 +421,72 @@ def replay_history(
     return rows, boundary
 
 
+def split_ghost(
+    appends: Iterable[tuple[int, InboxMessage]], thread: str, *, until: str | None = None, optional: bool = False
+) -> tuple[list[tuple[int, InboxMessage]], JournalRows | None]:
+    """Keep all parent appends for evidence. Only a unique companion supplies display rows."""
+    main = []
+    parent = None
+    roots = set()
+    side = []
+    for seq, post in appends:
+        mid, tid = post["id"], post["thread_id"]
+        if tid == thread:
+            main.append((seq, post))
+            if mid == thread:
+                parent = post
+            if mid == until:
+                break
+        elif isinstance(tid, str):
+            if mid == tid and post.get("ghost_of") == thread:
+                roots.add(mid)
+            if tid in roots:
+                side.append((seq, post))
+    ghost, _ = replay_history(side)
+    if (
+        parent is None
+        or parent.get("ghost_of")
+        or len(roots) > 1
+        or any(ghost[root][1].get("ghost_of") != thread for root in roots)
+    ):
+        if optional:
+            return main, None
+        raise ValueError("Ghost history requires a parent thread and at most one companion")
+    if not roots:
+        return main, None
+    root = roots.pop()
+    if not ghost[root][1].get("body"):
+        del ghost[root]
+    return main, ghost
+
+
+def ghost_history(
+    appends: Iterable[tuple[int, InboxMessage]], thread: str, *, until: str | None = None
+) -> tuple[JournalRows, tuple[int, str] | None]:
+    """Merge display rows by project sequence without letting side edits replace parent messages."""
+    main, ghost = split_ghost(appends, thread, until=until)
+    if ghost and any(post["id"] in ghost for _, post in main):
+        raise ValueError("Conflicting parent and ghost message IDs")
+    return replay_history(heapq.merge(main, (ghost or {}).values(), key=lambda row: row[0]))
+
+
+def ghost_summary(report: Mapping[str, Any]) -> str | None:
+    count = report.get("ghost_messages")
+    if count is None:
+        return None
+    noun = "message" if count == 1 else "messages"
+    return f"ghost: {count} {noun}, informational"
+
+
 def history_command(args: argparse.Namespace) -> None:
     project = args.project.expanduser()
     if args.action == "threads" and not project.is_dir():
         raise ValueError(f"Project directory does not exist: {project}")
-    rows = project_history(journal_for(project.resolve(strict=True)), args.thread)
+    journal = journal_for(project.resolve(strict=True))
+    if args.ghost:
+        rows, _ = ghost_history(journal_messages(journal), args.thread)
+    else:
+        rows = project_history(journal, args.thread)
     if not args.thread:
         ghosts = {mid for mid, (_, m) in rows.items() if mid == m["thread_id"] and m.get("ghost_of")}
         if ghosts:
@@ -473,15 +535,22 @@ def history_command(args: argparse.Namespace) -> None:
         return
     count = 0
     last = after
+    combined = args.ghost and any(post["thread_id"] != args.thread for _, post in rows.values())
     for seq, m in matching:
+        is_ghost = combined and m["thread_id"] != args.thread
+        prefix = "source: ghost  " if is_ghost else ""
         if args.json:
-            print(json.dumps({"cursor": seq, "message": m}, ensure_ascii=False))
+            row = {"cursor": seq, "message": m}
+            if combined:
+                row["source"] = "ghost" if is_ghost else "main"
+            print(json.dumps(row, ensure_ascii=False))
         elif args.compact:
-            print(compact_history_row(seq, m))
+            print(prefix + compact_history_row(seq, m))
         else:
             author = m["author"]
             name = author.get("name") or author.get("kind")
-            print(f"[{seq}] {m['thread_id']} / {m['id']}  {m.get('created_at', '')}  {name}\n{m.get('body', '')}\n")
+            header = f"{prefix}[{seq}] {m['thread_id']} / {m['id']}  {m.get('created_at', '')}  {name}"
+            print(f"{header}\n{m.get('body', '')}\n")
         last = seq
         count += 1
         if args.limit and count >= args.limit:
@@ -2390,6 +2459,7 @@ class ThreadOptions:
     out_dir: Annotated[Path | None, Parameter(metavar="DIR", help="Write drafts to a new private directory")] = None
     metadata: Annotated[bool, Parameter(help="Export the redacted metadata packet")] = False
     transcript: Annotated[bool, Parameter(help="Export a local readable transcript")] = False
+    include_ghost: Annotated[bool, Parameter(help="Include ghost turns in a parent message range transcript")] = False
     gist: Annotated[bool, Parameter(help="Upload the transcript to an unlisted GitHub Gist")] = False
     sha256: Annotated[
         str | None, Parameter(metavar="HEX", help="Require the approved preview digest before upload")
@@ -2401,6 +2471,7 @@ class ThreadOptions:
     ] = None
     json: Annotated[bool, Parameter(help="Print structured JSON (newline-delimited for history)")] = False
     compact: Annotated[bool, Parameter(help="Show one short line per history message")] = False
+    ghost: Annotated[bool, Parameter(help="Interleave labelled ghost messages for one parent thread")] = False
     markdown: Annotated[bool, Parameter(help="Print a private, readable Markdown chat")] = False
     mark_read: Annotated[bool, Parameter(help="Save the last printed catch-up cursor")] = False
     all: Annotated[bool, Parameter(help="Include all project threads")] = False
@@ -2461,13 +2532,13 @@ def command_app() -> App:
         ),
         ("lint", "[THREAD]", "body_file project", "Check a draft, optionally against a local thread."),
         ("threads", "[THREAD]", "project json", "List project threads as newline-delimited JSON."),
-        ("history", "[THREAD]", f"{HISTORY_FLAGS} compact markdown tail", "Print thread or project history."),
+        ("history", "[THREAD]", f"{HISTORY_FLAGS} compact markdown tail ghost", "Print thread or project history."),
         ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
         ("audit", "THREAD", JOURNAL_FLAGS, "Audit participation and workstream evidence."),
         (
             "export",
             "THREAD",
-            f"{JOURNAL_FLAGS} metadata transcript gist sha256 out_dir",
+            f"{JOURNAL_FLAGS} metadata transcript gist sha256 out_dir include_ghost",
             "Choose --metadata for a redacted packet, --transcript for a local draft, or --gist to upload. "
             "Use --gist only for public repositories and public audiences. Anyone with the URL can read an unlisted "
             "Gist. Agents must have person approval of the exact draft and audience. When uploading a preview, "
@@ -2536,6 +2607,8 @@ def main() -> None:
             cli_error("\n".join(f"workstream-thread lint: {diagnostic}" for diagnostic in diagnostics))
         return
     if a.action == "export":
+        if a.include_ghost and (a.metadata or a.topic is not None):
+            usage_error("--include-ghost requires --after and --until because ghosts lack topic scope")
         if not (a.transcript or a.gist or a.metadata):
             usage_error("Choose --metadata, --transcript, or --gist")
         if a.metadata and (a.transcript or a.gist or a.out_dir is not None or a.sha256 is not None):
@@ -2561,7 +2634,14 @@ def main() -> None:
         gist_url = None
         try:
             journal = a.journal or journal_for((a.project or Path.cwd()).expanduser().resolve(strict=True))
-            draft = prepare_draft(journal.expanduser(), a.thread, after=a.after, until=a.until, topic=a.topic)
+            draft = prepare_draft(
+                journal.expanduser(),
+                a.thread,
+                after=a.after,
+                until=a.until,
+                topic=a.topic,
+                include_ghost=a.include_ghost,
+            )
             markdown = draft.markdown.encode("utf-8")
             digest = hashlib.sha256(markdown).hexdigest()
             if a.gist:
@@ -2658,7 +2738,14 @@ def main() -> None:
             usage_error("--ready applies only to usage without --json")
         try:
             journal = a.journal or journal_for(a.project.resolve(strict=True))
-            rows = project_history(journal.expanduser(), a.thread, until=a.until)
+            ghost = None
+            if a.action == "audit" and a.topic is None:
+                main, ghost = split_ghost(
+                    journal_messages(journal.expanduser()), a.thread, until=a.until, optional=True
+                )
+                rows, _ = replay_history(main)
+            else:
+                rows = project_history(journal.expanduser(), a.thread, until=a.until)
             if a.thread not in rows:
                 raise ValueError("Thread was not found in the selected journal")
             thread = {"thread_id": a.thread, "messages": [post for _, post in rows.values()]}
@@ -2680,6 +2767,9 @@ def main() -> None:
                 archived_cards=cards,
                 child=a.child,
             )
+            if ghost is not None:
+                after = rows[a.after][0] if a.after else 0
+                data["ghost_messages"] = sum(seq > after for seq, _ in ghost.values())
             if a.json:
                 print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
             elif a.ready:
@@ -2717,6 +2807,8 @@ def main() -> None:
         return
     if a.thread and a.all:
         usage_error("Choose one thread or --all")
+    if a.ghost and (not a.thread or not THREAD_ID.fullmatch(a.thread)):
+        usage_error("--ghost requires an explicit parent thread ID")
     if a.action in ("threads", "history", "catch-up"):
         if a.limit is not None and a.limit < 1:
             usage_error("--limit must be positive")

@@ -252,7 +252,7 @@ def strip_witnessed_previews(raw: str, later_cards: set[str], renderer: ChatMark
 
 
 def safe_turn(
-    post: team.InboxMessage, body: str, renderer: ChatMarkdown, *, workstream_task: bool = False
+    post: team.InboxMessage, body: str, renderer: ChatMarkdown, *, workstream_task: bool = False, ghost: bool = False
 ) -> str | None:
     speaker = post["author"]
     generic = "Person" if speaker["kind"] == "person" else HOST_NAMES.get(speaker.get("host"), "Agent")
@@ -260,6 +260,7 @@ def safe_turn(
     turn = renderer.prepare_turn(
         post | {"body": text, "author": {"kind": speaker["kind"], "name": generic}},
         task=text if workstream_task else None,
+        ghost=ghost,
     )
     if turn is None or not turn.body.strip():
         return None
@@ -287,10 +288,19 @@ def prepare_draft(
     after: str | None,
     until: str | None,
     topic: str | None,
+    include_ghost: bool = False,
 ) -> TranscriptDraft:
     renderer = ChatMarkdown()
-    with closing(team.journal_messages(journal, thread, strict=True, allow_incomplete_tail=True)) as appends:
-        rows, boundary = team.replay_history(appends, until=until)
+    if include_ghost and (topic is not None or not after or not until):
+        raise TranscriptError("--include-ghost requires a parent message range because ghosts lack topic scope")
+    scope = None if include_ghost else thread
+    with closing(team.journal_messages(journal, scope, strict=True, allow_incomplete_tail=True)) as appends:
+        if include_ghost:
+            rows, boundary = team.ghost_history(appends, thread, until=until)
+            if any(rows[mid][1]["thread_id"] != thread for mid in (after, until) if mid and mid in rows):
+                raise TranscriptError("Both transcript bounds must be parent messages")
+        else:
+            rows, boundary = team.replay_history(appends, until=until)
     if thread not in rows or boundary is None:
         raise TranscriptError("Thread was not found in the selected journal")
     messages = [post for _, post in rows.values()]
@@ -310,6 +320,12 @@ def prepare_draft(
     for post in reversed(selected):
         mid = post["id"]
         if mid == thread or post["author"]["kind"] not in ("person", "agent"):
+            continue
+        if post["thread_id"] != thread:
+            raw = post.get("body") or ""
+            check_secrets(raw, f"message {mid}")
+            if (turn := safe_turn(post, raw, renderer, ghost=True)) is not None:
+                turns.append(turn)
             continue
         launch = team.launcher_task(post, thread)
         if admitted is not None and mid not in admitted:

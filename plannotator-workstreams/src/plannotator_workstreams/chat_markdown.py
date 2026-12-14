@@ -169,7 +169,7 @@ class ChatMarkdown:
             "*Private chat. Review before sharing. Use `workstream-thread export --metadata` for a redacted packet.*\n"
         )
 
-    def prepare_turn(self, message: InboxMessage, *, task: str | None = None) -> Turn | None:
+    def prepare_turn(self, message: InboxMessage, *, task: str | None = None, ghost: bool = False) -> Turn | None:
         author = message["author"]
         if task is not None:
             body = task.replace("\r\n", "\n")
@@ -188,6 +188,8 @@ class ChatMarkdown:
             if author.get("kind") == "agent" and " ".join(name.split()).casefold() in {"person", "workstream task"}:
                 name += " (agent)"
         time = stamp(message.get("created_at"))
+        if ghost:
+            name = f"source: ghost · {name}"
         heading = f"## {name}" + (f" · {time:%Y-%m-%d %H:%M} UTC" if time else "")
         source = visible_text(body, multiline=True)
         env: dict[str, Any] = {}
@@ -209,8 +211,9 @@ class ChatMarkdown:
         yield self.title(root)
         turns = []
         for message in messages:
-            task = launcher_task(message, root["id"])
-            if (turn := self.prepare_turn(message, task=task)) is not None:
+            ghost = message.get("thread_id", root["id"]) != root["id"]
+            task = None if ghost else launcher_task(message, root["id"])
+            if (turn := self.prepare_turn(message, task=task, ghost=ghost)) is not None:
                 turns.append(turn)
         if not turns:
             yield "No messages match this selection."

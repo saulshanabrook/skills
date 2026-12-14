@@ -511,6 +511,58 @@ def run_export(*args):
         team.main()
 
 
+def test_ghost_transcript_range_is_explicit_bounded_and_screened(tmp_path, fake_gh, capsys):
+    calls, _ = fake_gh
+    root = message("msg_side", "", thread_id="msg_side", ghost_of=ROOT)
+    side = message("msg_ghost", T1 + "PRIVATE CANARY", thread_id="msg_side")
+    end = message("msg_end", T1 + "Public discussion.")
+    path = journal(
+        tmp_path,
+        root,
+        side,
+        message("msg_first", "Public start."),
+        side | {"id": "msg_more", "body": "Initial"},
+        side | {"id": "msg_more", "body": "Edited"},
+        end,
+        side | {"id": "msg_more", "body": "Future"},
+    )
+    bounds = ["--journal", path, "--after", ROOT, "--until", "msg_end"]
+    run_export(*bounds, "--transcript", "--json")
+    before = json.loads(capsys.readouterr().out)
+    assert "PRIVATE" not in before["markdown"]
+    assert "PRIVATE" not in draft(path).markdown
+    run_export(*bounds, "--transcript", "--include-ghost", "--json")
+    preview = json.loads(capsys.readouterr().out)
+    text = preview["markdown"]
+    assert text.count("## source: ghost") == 2
+    assert (
+        text.index("PRIVATE CANARY")
+        < text.index("Public start.")
+        < text.index("Edited")
+        < text.index("Public discussion.")
+    )
+    assert "Initial" not in text and "Future" not in text
+    assert preview["sha256"] == hashlib.sha256(text.encode()).hexdigest() != before["sha256"]
+    for lower, upper in [(ROOT, "msg_more"), ("msg_more", "msg_end")]:
+        with pytest.raises(TranscriptError, match="parent messages"):
+            draft(path, topic=None, after=lower, until=upper, include_ghost=True)
+    with pytest.raises(SystemExit):
+        run_export(*bounds, "--gist", "--include-ghost", "--sha256", before["sha256"])
+    assert "differs from the approved preview" in capsys.readouterr().err
+    for flags in (["--metadata"], ["--transcript", "--topic", TOPIC, "--until", "msg_end"]):
+        with pytest.raises(SystemExit):
+            run_export("--journal", path, "--include-ghost", *flags)
+        assert "--include-ghost" in capsys.readouterr().err
+    path.write_text(path.read_text().replace("PRIVATE CANARY", "ghp_" + "x" * 36))
+    run_export("--journal", path, "--after", "msg_first", "--until", "msg_end", "--transcript", "--include-ghost")
+    assert "Edited" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        run_export(*bounds, "--gist", "--include-ghost")
+    output = capsys.readouterr()
+    assert "Possible credential" in output.err and "ghp_" not in output.err and not output.out
+    assert not calls.exists()
+
+
 @pytest.mark.parametrize(
     "args",
     [
