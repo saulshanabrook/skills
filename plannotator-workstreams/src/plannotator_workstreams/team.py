@@ -425,6 +425,10 @@ def history_command(args: argparse.Namespace) -> None:
     if args.action == "threads" and not project.is_dir():
         raise ValueError(f"Project directory does not exist: {project}")
     rows = project_history(journal_for(project.resolve(strict=True)), args.thread)
+    if not args.thread:
+        ghosts = {mid for mid, (_, m) in rows.items() if mid == m["thread_id"] and m.get("ghost_of")}
+        if ghosts:
+            rows = {mid: row for mid, row in rows.items() if row[1]["thread_id"] not in ghosts}
     if args.action == "threads":
         summaries = {}
         for seq, m in rows.values():

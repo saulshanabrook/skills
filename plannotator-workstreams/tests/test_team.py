@@ -1271,6 +1271,31 @@ class SharedThreadTest(unittest.TestCase):
         ):
             team.deliver("agy", self.ids["agy"], {"text": "private wake"})
 
+    def history_output(self, *args):
+        output = io.StringIO()
+        with (
+            patch.object(sys, "argv", ["team", *args]),
+            patch.object(team, "journal_for", return_value=self.journal),
+            contextlib.redirect_stdout(output),
+        ):
+            team.main()
+        return output.getvalue()
+
+    def test_project_views_hide_ghost_threads(self):
+        # Disposable 0.29.29 Inbox: two agents, then inbox ghost. Only base_path normalized.
+        capture = Path(__file__).parent / "fixtures" / "ghost.jsonl"
+        events = capture.read_bytes().splitlines(keepends=True)
+        main = json.loads(events[0])["id"]
+        ghost = json.loads(events[2])["id"]
+
+        views = [("threads",), ("history", "--all", "--json"), ("history", main, "--json")]
+        self.journal.write_bytes(b"".join(events[:2]))
+        expected = [self.history_output(*args) for args in views]
+        self.assertIn("Reply", expected[1])
+        self.journal.write_bytes(b"".join(events))
+        self.assertEqual([self.history_output(*args) for args in views], expected)
+        self.assertIn("consent: fixture only", self.history_output("history", ghost, "--json"))
+
     def test_history_and_personal_bookmarks(self):
         self.post("msg_second", thread="msg_second")
         self.post("late")
@@ -1279,14 +1304,7 @@ class SharedThreadTest(unittest.TestCase):
         cursor_before = (root / "cursor.json").read_bytes()
 
         def read(*args):
-            with (
-                patch.object(sys, "argv", ["team", *args]),
-                patch.object(team, "journal_for", return_value=self.journal),
-            ):
-                output = io.StringIO()
-                with contextlib.redirect_stdout(output):
-                    team.main()
-                return [json.loads(line) for line in output.getvalue().splitlines()]
+            return [json.loads(line) for line in self.history_output(*args).splitlines()]
 
         threads = read("threads")
         self.assertEqual([r["posts"] for r in threads], [2, 1])
