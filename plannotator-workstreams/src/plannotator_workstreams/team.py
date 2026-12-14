@@ -426,34 +426,35 @@ def split_ghost(
 ) -> tuple[list[tuple[int, InboxMessage]], JournalRows | None]:
     """Keep all parent appends for evidence. Only a unique companion supplies display rows."""
     main = []
-    parent = None
+    parent_seen = False
     roots = set()
+    # Remember conflicts even when a later root revision restores the original parent.
+    invalid = set()
     side = []
     for seq, post in appends:
-        mid, tid = post["id"], post["thread_id"]
+        mid, tid = post.get("id"), post["thread_id"]
         if tid == thread:
             main.append((seq, post))
             if mid == thread:
-                parent = post
-            if mid == until:
+                parent_seen = True
+                if post.get("ghost_of"):
+                    invalid.add(thread)
+            if until is not None and mid == until:
                 break
         elif isinstance(tid, str):
             if mid == tid and post.get("ghost_of") == thread:
-                roots.add(mid)
-            if tid in roots:
+                roots.add(tid)
+            elif mid == tid or tid not in roots or not isinstance(mid, str) or not THREAD_ID.fullmatch(mid):
+                invalid.add(tid)
+            if tid in roots and tid not in invalid:
                 side.append((seq, post))
-    ghost, _ = replay_history(side)
-    if (
-        parent is None
-        or parent.get("ghost_of")
-        or len(roots) > 1
-        or any(ghost[root][1].get("ghost_of") != thread for root in roots)
-    ):
+    if not parent_seen or thread in invalid or len(roots) > 1 or roots & invalid:
         if optional:
             return main, None
         raise ValueError("Ghost history requires a parent thread and at most one companion")
     if not roots:
         return main, None
+    ghost, _ = replay_history(side)
     root = roots.pop()
     if not ghost[root][1].get("body"):
         del ghost[root]

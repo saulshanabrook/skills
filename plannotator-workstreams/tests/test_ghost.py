@@ -111,3 +111,22 @@ def test_ghost_consent_is_informational_only(inbox, monkeypatch, capsys):
     assert "consent" not in json.dumps(result)
     workspace.status_command(thread)
     assert "ghost: 1 message, informational" in capsys.readouterr().out
+
+
+def test_conflicting_companion_history_never_merges(inbox):
+    journal, run = inbox
+    parent, end, root, reply = [json.loads(line) for line in (FIXTURES / "ghost.jsonl").read_text().splitlines()]
+    thread = parent["id"]
+    other = root | {"record": root["record"] | {"ghost_of": "msg_elsewhere"}}
+    export = ["export", thread, "--journal", journal, "--transcript", "--after", thread, "--until", end["id"]]
+    audit = ["audit", thread, "--journal", journal, "--json"]
+    for edits in ([root, other, reply, root], [other, root, reply]):
+        events = [parent, *edits, end]
+        journal.write_text("".join(json.dumps(e | {"seq": i}) + "\n" for i, e in enumerate(events, 1)))
+        with pytest.raises(SystemExit):
+            run(*export, "--include-ghost")
+        assert "consent" not in run(*export)
+        assert "ghost_messages" not in json.loads(run(*audit))
+    del reply["record"]["id"]
+    journal.write_text("".join(json.dumps(e) + "\n" for e in [parent, end, root, reply]))
+    assert "ghost_messages" not in json.loads(run(*audit))
