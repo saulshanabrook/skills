@@ -87,7 +87,15 @@ jobs:
           fixture="$RUNNER_TEMP/workstreams-onboarding"
           mkdir -p "$fixture"/{bin,home,project,data,state}
           printf '#!/bin/sh\nexit 0\n' > "$fixture/bin/codex"
-          printf '#!/bin/sh\n[ "$1" = data-dir ] && printf "%%s\\n" "$PLANNOTATOR_DATA_DIR"\n' > "$fixture/bin/plannotator"
+          cat > "$fixture/bin/plannotator" <<'SH'
+          #!/bin/sh
+          case "$*" in
+            data-dir) printf '%s\n' "$PLANNOTATOR_DATA_DIR" ;;
+            'inbox ghost --help') echo 'plannotator inbox ghost --thread <id> [--to "<name>"] "<text>"' ;;
+            'inbox status --json') echo '{"state":"never_started","running":false,"port":null}' ;;
+            *) exit 1 ;;
+          esac
+          SH
           chmod +x "$fixture/bin/codex" "$fixture/bin/plannotator"
           export HOME="$fixture/home" XDG_STATE_HOME="$fixture/state"
           export PATH="$fixture/bin:$bin:$PATH" PLANNOTATOR_DATA_DIR="$fixture/data" UV_OFFLINE=1
