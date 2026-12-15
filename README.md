@@ -22,6 +22,19 @@ The link points to the whole folder, so scripts and references stay available.
 Edits in this checkout are immediately reflected in the installed skill.
 Codex detects updates automatically; restart it if an update is missed.
 
+**One-time upgrade to `rfc-and-docs`.** If your checkout still has
+`primary-source-spec-refactor`, back up local Diátaxis changes, including
+ignored files, outside the submodule. Run this before pulling to avoid
+leaving a second submodule checkout behind.
+
+```sh
+git -C ~/p/skills submodule deinit -- primary-source-spec-refactor/references/sources/diataxis-documentation-framework
+```
+
+After updating, install `rfc-and-docs` and update saved invocations. Remove the
+old installation link only after verifying with `readlink` that it points to
+this checkout's retired skill. Keep any private files left in the old folder.
+
 To get published updates:
 
 ```sh
@@ -42,7 +55,7 @@ fast-forward leaves local work for you to reconcile.
 | [git-diff-convention-sync](git-diff-convention-sync/SKILL.md) | Carry conventions from an accepted diff into project guidance. |
 | [review-diff-reduction](review-diff-reduction/SKILL.md) | Reduce incidental changes in an existing diff. |
 | [scientific-method-debugging](scientific-method-debugging/SKILL.md) | Investigate competing explanations with discriminating probes. |
-| [primary-source-spec-refactor](primary-source-spec-refactor/SKILL.md) | Restructure technical specifications using primary evidence. |
+| [rfc-and-docs](rfc-and-docs/SKILL.md) | Write, edit, and audit RFCs, ADRs, design docs, and technical documentation using project evidence. |
 | [write-pl-related-work](write-pl-related-work/SKILL.md) | Plan, research, and revise PL related work, learning from follow-up feedback. |
 | [refactor-python-package](refactor-python-package/SKILL.md) | Review and improve Python package boundaries. |
 | [visualization-design-review](visualization-design-review/SKILL.md) | Design or critique visualizations around reader tasks and evidence. |

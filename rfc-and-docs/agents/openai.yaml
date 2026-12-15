@@ -1,0 +1,6 @@
+interface:
+  display_name: "RFC & Technical Docs"
+  short_description: "Write, edit, and audit technical docs with project evidence"
+  default_prompt: "Use $rfc-and-docs to draft a design proposal from the project evidence. Show how the change affects callers and what reviewers still need to decide."
+policy:
+  allow_implicit_invocation: true

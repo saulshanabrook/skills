@@ -1,6 +1,10 @@
-# Research behind the documentation skill
+# RFC & Technical Docs
 
-Use the [skill](SKILL.md) for the current workflow. These field notes preserve the research behind it, including disagreements, examples and open questions. Each essay links to the sources behind its claims. The suggested review techniques are proposals for practice.
+Use [`$rfc-and-docs`](SKILL.md) to write, edit, or audit a technical document. You can start with a problem, an existing draft, or a code change. For example, “Draft an RFC for changing import defaults. Show what happens when someone replays an old export.” For a smaller task, try “Check the import example against the CLI and fix only that paragraph.”
+
+## Research behind the skill
+
+These essays preserve the research behind the workflow, including disagreements, examples and open questions. The suggested review techniques are proposals for practice.
 
 | If you want to know… | Start here |
 | --- | --- |
@@ -8,8 +12,9 @@ Use the [skill](SKILL.md) for the current workflow. These field notes preserve t
 | How can someone challenge a proposed design? | [Design rationale and deliberation](docs/rationale.md) follows arguments from informal discussion to a recorded decision across RFCs, RFDs and PEPs. |
 | What can we measure when the document and code differ? | [Empirical documentation research](docs/empirical.md) distinguishes missing coverage, false alarms, code defects and the limits of automated evaluation. |
 | How could an agent help someone audit the design? | [Comparing a design with its implementation](docs/mirror.md) connects cybernetics and architecture research to a reproducible protobuf example. |
+| What happens when someone reads only part of the document? | [What travels with an instruction?](docs/instructions.md) compares structured writing with studies of how coding agents find and maintain instructions. |
 
-One question runs through the four essays. **Can a reader predict what will happen when a condition changes, and explain whether that outcome is acceptable?** A reviewer might agree that a relay preserves a message, then discover that one path silently discards information. The prediction tests comprehension. The decision about what to preserve requires a reason and someone responsible for making it.
+One question runs through the essays. **Can a reader predict what will happen when a condition changes, and explain whether that outcome is acceptable?** A reviewer might agree that a relay preserves a message, then discover that one path silently discards information. The prediction tests comprehension. The decision about what to preserve requires a reason and someone responsible for making it.
 
 ## Scope
 
