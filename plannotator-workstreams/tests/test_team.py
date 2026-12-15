@@ -53,6 +53,7 @@ class PostLintTest(unittest.TestCase):
             "closed: No work remains.\nResolves: msg_capture/T1",
             "Aim: Keep shared work visible.\nSupersedes: msg_previous\nReview date: Tomorrow",
             "Implements: msg_decision\nHandoff: audit accept A result",
+            "Topic: msg_root/T1\n\nHandoff: audit deliver\nThe result.\nRef: pin\nReach: local",
             "Handoff: audit accept A result\n\nPartial: Only mentioned as part of the assignment.",
             "Handoff: audit deliver\nThe result. These old records are examples:\n"
             "> dropped: Historical.\n```md\nChecked: working — Verified.\nHandoff: audit accept\n```",
@@ -131,6 +132,10 @@ class PostLintTest(unittest.TestCase):
             ("T1: Title — Need → UNKNOWN", "Use an unindented Tn"),
             ("Preface\nT1: Title — Need → FIX", "Put Tn captures"),
             ("Topic: msg_root\nPreface\nHandoff: result deliver\nThe result.", "Put Handoff"),
+            (
+                "Topic: msg_root/T1\nRef: pin\nReach: local\nHandoff: audit deliver\nThe result.",
+                "Put Handoff after link headers such as Topic and before Ref, Reach",
+            ),
             ("Topic: msg_root\nHandoff: result complete\nThe result.", "Use one of these Handoff verbs"),
             ("Handoff: result accept The result\nImplements: msg_decision", "Put Implements"),
             ("Topic: msg_root/T1\nHandoff: result accept\nA summary on the next line.", "Name the promised result"),

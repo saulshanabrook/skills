@@ -1199,7 +1199,7 @@ def post_lint(
         handoff = HANDOFF_MARKER.fullmatch(candidate)
         if handoff:
             if index or candidate != line:
-                diagnostics.append("Put Handoff at the start of the body after any leading headers.")
+                diagnostics.append("Put Handoff after link headers such as Topic and before Ref, Reach or prose.")
             else:
                 identifier, action, detail = handoff.groups()
                 if handoff_result(action, detail, details.partition("\n")[2]) is None:
