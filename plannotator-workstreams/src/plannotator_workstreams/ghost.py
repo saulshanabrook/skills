@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -83,8 +84,17 @@ def targets(body: str, sender: str, hosts: set[str]) -> list[str]:
     match = team.ADDRESS_LINE.fullmatch(line)
     if not match or not rest.strip():
         raise ValueError("Ghost requires a first-line To: and non-empty text")
-    for value in team.unfenced_lines(rest):
-        if value is not None and (team.ADDRESS_CANDIDATE.match(value) or team.NATIVE_CARD_START.match(value.lstrip())):
+    # Inbox directive scanning recognizes only backticks and accepts trailing
+    # text on a closing fence. A Markdown tilde fence still contains live cards.
+    fence = 0
+    for value in rest.split("\n"):
+        stripped = value.lstrip()
+        ticks = len(stripped) - len(stripped.lstrip("`"))
+        if ticks >= max(3, fence):
+            fence = 0 if fence else ticks
+        elif not fence and (
+            team.ADDRESS_CANDIDATE.match(value) or re.match(r":::\s*(question|action)\b", stripped, re.I)
+        ):
             raise ValueError("Use one To: and send person cards on main with send_message")
     names = [name.strip().removeprefix("@").casefold() for name in match[1].split(",")]
     peers = hosts - {sender}

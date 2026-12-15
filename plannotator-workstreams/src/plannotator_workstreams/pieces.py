@@ -314,7 +314,6 @@ def ghost_piece(
     gate = roster / f"{args.round}.pieces.lock"
     with team.lock(gate):
         digest = freeze(saved, raw)
-        freeze(saved.with_suffix(".summary"), summary.encode())
         first = first_messages(journal, args.thread)
         driver_seq, driver = require_capture_witness(first, args.topic, args.round)
         if "_ghost_key" not in driver:
@@ -328,9 +327,10 @@ def ghost_piece(
             f"Frozen return: SHA-256 {digest}\n\n{team.stamp_delegation_pins(summary)}"
         )
         ghost.targets(body, owner.host, {peer.host for peer in registered.values()})
-        # Commit the round witness last, without opening any other session's words.
+        summary_digest = freeze(saved.with_suffix(".summary"), summary.encode())
+        # Commit last. The barrier hashes files privately and exposes no peer text.
         markers = {peer: roster / peer.host / peer.session / "pieces" / f"{args.round}.ready" for peer in contributors}
-        freeze(markers[owner], hashlib.sha256(body.encode()).hexdigest().encode())
+        freeze(markers[owner], f"{digest} {summary_digest} {hashlib.sha256(body.encode()).hexdigest()}".encode())
 
     deadline = time.monotonic() + FREEZE_WAIT
     while missing := [peer.host for peer, marker in markers.items() if not marker.is_file()]:
@@ -345,15 +345,26 @@ def ghost_piece(
             for item in (marker, marker.with_suffix(".raw"), marker.with_suffix(".summary"))
         ):
             raise ValueError("Missing or invalid local piece freeze")
+        for marker in markers.values():
+            hashes = marker.read_bytes().split()
+            if len(hashes) != 3:
+                raise ValueError("Invalid piece witness")
+            for suffix, expected in zip((".raw", ".summary"), hashes[:2], strict=True):
+                with marker.with_suffix(suffix).open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest().encode() != expected:
+                        raise ValueError("Changed local piece freeze")
         first = first_messages(journal, args.thread)
         if require_capture_witness(first, args.topic, args.round) != (driver_seq, driver):
             raise ValueError("Round Driver changed after freeze")
         scope = (driver_seq, args.topic, args.round, contributors, synthesis, registered)
         posted, _ = receipts(first, *scope)
         if owner not in posted:
-            require_active_topic(first, args.topic)
+            key = f"workstream-piece/{args.round}/{owner.session}"
+            # Closing a topic bars new appends, never confirmation of an interrupted one.
+            if ghost.load(roster / ghost.STATE, journal).get("pending") != key:
+                require_active_topic(first, args.topic)
             team.warn_piece_lint(body)
-            mid = ghost.send(journal, args.thread, owner, f"workstream-piece/{args.round}/{owner.session}", body)
+            mid = ghost.send(journal, args.thread, owner, key, body)
             first = first_messages(journal, args.thread)
             posted, _ = receipts(first, *scope)
             if owner not in posted or posted[owner]["id"] != mid:

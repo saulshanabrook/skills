@@ -93,6 +93,8 @@ class Pilot:
             if self.mode == "ancestry":
                 post["reply_to"] = THREAD
             self.append(post)
+            if self.mode == "after_append":
+                raise KeyboardInterrupt
             if self.mode == "duplicate":
                 self.append(post | {"id": "msg_dupe"})
             if self.mode == "lost":
@@ -145,6 +147,8 @@ def test_new_threads_only(pilot):
         "To: person\nreview",
         "To: claude\n:::question\ncard",
         "To: claude\n:::action",
+        "To: claude\n:::ACTION\nApprove it\n:::",
+        "To: claude\n::: \tQuestion",
         "To: \nwords",
         "To: all, claude\nmixed",
         "To: claude, @claude\nduplicate",
@@ -152,7 +156,20 @@ def test_new_threads_only(pilot):
         "To: codex\nself",
         "To: claude\n" + "🦆" * 10_000 + "x",
     ],
-    ids=["missing", "person", "question", "action", "empty", "mixed", "duplicate", "two", "self", "utf16"],
+    ids=[
+        "missing",
+        "person",
+        "question",
+        "action",
+        "upper",
+        "spaces",
+        "empty",
+        "mixed",
+        "duplicate",
+        "two",
+        "self",
+        "utf16",
+    ],
 )
 def test_hard_guards_even_under_force(pilot, body):
     pilot.start()
@@ -175,7 +192,11 @@ def test_only_representable_targets_and_enabled_peers(pilot):
         pilot.post()
     del pilot.members["other"]
     assert not pilot.calls
-    pilot.post("To: claude\n~~~\n:::question\n~~~")
+    for preview in ("~~~\n:::question\nPrompt\n:::\n~~~", ":::\u00a0action", "```\n```end\n:::action"):
+        with pytest.raises(ValueError):
+            pilot.post("To: claude\n" + preview, "unsafe", "--force")
+    assert not pilot.calls
+    pilot.post("To: claude\n````markdown\n```\n:::question\n````")
     assert pilot.calls[-1][-2] == CLAUDE.session
     pilot.cli("join", "--host", "agy", "--project", pilot.project)
     pilot.post("To: claude, @agy\nB", "both")
@@ -244,7 +265,8 @@ def test_authority_and_delivery_are_separate(pilot):
     assert mid in pilot.cli("audit", "--journal", pilot.journal, "--topic", mid + "/T1", "--json")
 
 
-def test_barrier_resumes_per_author_and_verifies_every_append(pilot, monkeypatch):
+@pytest.mark.parametrize("close", [False, True])
+def test_barrier_resumes_per_author_and_verifies_every_append(pilot, monkeypatch, close):
     monkeypatch.setattr(pieces, "FREEZE_WAIT", 0)
     pilot.start([CODEX, CLAUDE, AGY])
     topic = pilot.post("To: all\nT1: Choose — Consider alternatives → EXPLORE") + "/T1"
@@ -276,6 +298,9 @@ def test_barrier_resumes_per_author_and_verifies_every_append(pilot, monkeypatch
             )
         )
 
+    with pytest.raises(SystemExit):
+        piece(CODEX, ":::question\nInvalid\n:::")
+    pilot.capsys.readouterr()
     assert piece(CODEX) == {"status": "frozen", "missing": ["claude"]}
     with pytest.raises(SystemExit):
         piece(CODEX, "Changed")
@@ -288,6 +313,25 @@ def test_barrier_resumes_per_author_and_verifies_every_append(pilot, monkeypatch
     pilot.capsys.readouterr()
     assert not pilot.calls
     saved.with_suffix(".missing").rename(saved)
+    for item in (saved, saved.with_suffix(".summary")):
+        original = item.read_bytes()
+        item.write_bytes(b"x")
+        with pytest.raises(SystemExit):
+            piece(CLAUDE)
+        pilot.capsys.readouterr()
+        assert not pilot.calls
+        item.write_bytes(original)
+    if close:
+        pilot.mode = "after_append"
+        with pytest.raises(KeyboardInterrupt):
+            piece(CLAUDE)
+        pilot.append(REPLY | {"id": "msg_close", "body": f"Resolves: {topic}\ndecision: Close"})
+        with pytest.raises(ValueError, match="not active"):
+            pieces.require_active_topic(pieces.first_messages(pilot.journal, THREAD), topic)
+        assert piece(CLAUDE)["status"] == "waiting"
+        assert "pending" not in json.loads((pilot.roster / ghost.STATE).read_text())
+        assert len(pilot.calls) == 1
+        return
     assert piece(CLAUDE)["status"] == "waiting"
     assert pilot.calls[-1][-2] == CODEX.session
     assert piece(CODEX)["status"] == "ready"
