@@ -713,7 +713,8 @@ REVIEW_CLAIM = re.compile(r"\b(?:independent(?:ly)?|same-family|fresh child) rev
 PROCESS_REVIEW = re.compile(r"(?:process|both)\b", re.IGNORECASE)
 AUDIT_CHILD = re.compile(
     r"\bchild=\w+|(?<!not )\b(?:by|via|used|commissioned|dispatched) (?:a |the )?(?:(?:fresh|read-only|audit) )*child\b"
-    r"|(?:^|[—–:] )(?:a |the )?(?:fresh (?:read-only )?(?:audit )?child|child (?:auditor|audited|found|reported))\b",
+    r"|(?:^|[—–:] )(?:a |the )?"
+    r"(?:fresh (?:read-only )?(?:audit )?child|(?:(?:process[- ])?audit )?child (?:auditor|audited|found|reported))\b",
     re.IGNORECASE,
 )
 POST_CHECKPOINT = re.compile(

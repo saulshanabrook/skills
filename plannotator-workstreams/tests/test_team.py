@@ -284,6 +284,8 @@ class PostLintTest(unittest.TestCase):
         dispatch = f"Delegation: leaf=Deep child={NATIVE_CHILD} tier=pro; reason=Check process."
         for draft in (
             handoff + "A fresh audit child found no gaps.",
+            handoff + "Process audit child found no issues.",
+            handoff + "Audit child found no issues.",
             "Handoff: audit deliver\n" + review,
             shipped + review,
             shipped + review + f"\n> {dispatch}\n```\n{dispatch}\n```",
