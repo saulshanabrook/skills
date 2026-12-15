@@ -87,13 +87,23 @@ def targets(body: str, sender: str, hosts: set[str]) -> list[str]:
     # Inbox directive scanning recognizes only backticks and accepts trailing
     # text on a closing fence. A Markdown tilde fence still contains live cards.
     fence = 0
+    simple = True
     for value in rest.split("\n"):
-        stripped = value.lstrip()
+        # Match JS trim (including BOM). Only trust top-level backtick fences:
+        # display math, HTML or directives can consume an apparent opener.
+        stripped = value.replace("\ufeff", " ").lstrip()
         ticks = len(stripped) - len(stripped.lstrip("`"))
-        if ticks >= max(3, fence):
-            fence = 0 if fence else ticks
-        elif not fence and (
-            team.ADDRESS_CANDIDATE.match(value) or re.match(r":::\s*(question|action)\b", stripped, re.I)
+        if fence:
+            if ticks >= fence:
+                fence = 0
+            continue
+        if simple and value.lstrip(" \t").startswith("```"):
+            fence = ticks
+            continue
+        if stripped.startswith(("$$", "\\[", "<", ":::", "```")):
+            simple = False
+        if team.ADDRESS_CANDIDATE.match(value) or re.search(
+            r"(?:^|\$\$|\\\])\s*:::\s*(question|action)\b", stripped, re.I
         ):
             raise ValueError("Use one To: and send person cards on main with send_message")
     names = [name.strip().removeprefix("@").casefold() for name in match[1].split(",")]
