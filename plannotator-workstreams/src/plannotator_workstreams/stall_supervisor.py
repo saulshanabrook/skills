@@ -15,7 +15,7 @@ from traceback import extract_tb
 from typing import Any
 from uuid import uuid4
 
-from . import team
+from . import ghost, team
 from .handoffs import Handoff, Owner, enabled_owners, project_handoffs, registrations
 from .native_idle import CodexTerminal, agy_idle, codex_idle, file_version, stamp
 from .workstream_health import STATUS_LOG_BYTES, STATUS_NATIVE_SECONDS, stall_evidence, topic_refs
@@ -196,10 +196,20 @@ class Supervisor:
         self.data = data
         self.problem: tuple[str, datetime] | None = None
 
+    def window(self) -> team.InboxThread:
+        """Repeat the same verified projection for the sample and both final send gates."""
+        thread = team.read_window_decisions(self.inbox, self.thread, self.project)
+        if (self.roster / ghost.STATE).exists():
+            journal = team.journal_for(self.project, data_dir=self.data)
+            appends, _, _ = ghost.window_appends(thread, journal, require_current=True)
+            latest = {post["id"]: post for post in appends}
+            thread = thread | {"messages": list(latest.values())}
+        return thread
+
     def coverage(self, thread: team.InboxThread) -> tuple[dict[str, Any], datetime] | None:
         for index, message in enumerate(thread["messages"], 1):
             team.validate_message(message, index)
-            if message.get("thread_id", self.thread) != self.thread:
+            if message.get("thread_id", self.thread) != self.thread and "_ghost_key" not in message:
                 return None
         sampled_at = datetime.now(UTC)
         observation = stall_evidence(thread, sampled_at)
@@ -231,7 +241,7 @@ class Supervisor:
         return sample, running
 
     def check(self, previous: Sample | None, epoch: str) -> tuple[Sample | None, bool, str | None]:
-        thread = team.read_window_decisions(self.inbox, self.thread, self.project)
+        thread = self.window()
         if thread.get("resolved_at"):
             with team.lock(self.gate):
                 state = lease_state(self.path, self.project)
@@ -327,7 +337,7 @@ class Supervisor:
                 recovery_seen or failure_seen and (not previous or not previous.get("receipt"))
             ):
                 return
-            current = team.read_window_decisions(self.inbox, self.thread, self.project)
+            current = self.window()
             if current.get("resolved_at") or thread_fingerprint(current) != thread_fingerprint(thread):
                 return
             reread = self.coverage(current)
@@ -451,7 +461,7 @@ class Supervisor:
             now = datetime.now(UTC)
             if last is not None and now - last < NUDGE_INTERVAL:
                 return
-            current = team.read_window_decisions(self.inbox, self.thread, self.project)
+            current = self.window()
             if (
                 thread_fingerprint(current) != fresh.fingerprint
                 or datetime.now(UTC) - fresh.observed_at > MAX_SAMPLE_AGE

@@ -25,7 +25,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from . import feedback, onboarding, stall_supervisor, team
+from . import feedback, ghost, onboarding, stall_supervisor, team
 from . import workstream_model as model
 from .claude_status import setup as setup_claude_status
 from .handoffs import Owner, message_owner, native_owner, project_handoffs, registered_by_session
@@ -188,6 +188,7 @@ def resolve_thread(
                 missing = exc
             else:
                 missing = None
+            rows = {mid: row for mid, row in rows.items() if not row[1].get("ghost_of")}
             if exact_id:
                 matches = [thread] if thread in rows and rows[thread][1]["thread_id"] == thread else []
             else:
@@ -229,7 +230,7 @@ def resolve_thread(
     return thread, title, project_path
 
 
-def create_thread(title: str, project: Path) -> tuple[str, Path]:
+def create_thread(title: str, project: Path, *, pilot_hosts: set[str] | None = None) -> tuple[str, Path]:
     key = uuid5(NAMESPACE_URL, json.dumps(["plannotator-workstreams", str(project.resolve()), title]))
     response = send_launcher_message(
         {
@@ -257,6 +258,11 @@ def create_thread(title: str, project: Path) -> tuple[str, Path]:
             f"Inbox matched an existing thread ({thread}) in {root}. "
             f"Run workstream start {thread} --project {shlex.quote(str(root))}."
         )
+    if pilot_hosts:
+        # new_thread is also true on replay of the launch key.
+        if response.get("replayed") is not False or response.get("message_id") != thread:
+            raise ValueError("Ghost pilot requires a newly created thread without a replayed launcher key")
+        ghost.create(thread, root, pilot_hosts)
     return thread, root
 
 
@@ -486,7 +492,10 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             print(f"Would create Inbox thread {title!r} in {project_path}")
             thread = "msg_NEWWORKSTREAM"
         else:
-            thread, project_path = create_thread(title, project_path)
+            if ghost.PILOT and len(planned) >= 2 and all(sid is None for sid, _ in members.values()):
+                thread, project_path = create_thread(title, project_path, pilot_hosts=set(members))
+            else:
+                thread, project_path = create_thread(title, project_path)
             print(f"Created Inbox thread {title!r} ({thread})")
     if task is not None and task_host is not None and task_message is None:
         if args.dry_run:
@@ -808,27 +817,9 @@ def status_appends(record: team.InboxThread, data_dir: Path) -> tuple[list[team.
     if cursor is not None:
         with suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
             journal = team.journal_for(Path(record["project"]["root"]).resolve(), data_dir=data_dir)
-            visible = {post["id"]: post for post in messages}
-            main, ghost = team.split_ghost(
-                team.journal_messages(journal, through=cursor, strict=True), record["thread_id"], optional=True
-            )
-            appends = [post for _, post in main if post["id"] in visible]
-            latest = {post["id"]: post for post in appends}
-            if tuple(latest) == tuple(visible) and all(
-                latest[mid].get("body") == post.get("body")
-                and latest[mid]["created_at"] == post["created_at"]
-                and latest[mid]["author"]["kind"] == post["author"]["kind"]
-                for mid, post in visible.items()
-            ):
-                last_append = {post["id"]: index for index, post in enumerate(appends)}
-                return (
-                    [
-                        visible[post["id"]] if index == last_append[post["id"]] else post
-                        for index, post in enumerate(appends)
-                    ],
-                    cursor,
-                    len(ghost) if ghost is not None else None,
-                )
+            return ghost.window_appends(record, journal)
+    if (team.roster_dir(record["thread_id"]) / ghost.STATE).exists():
+        raise ValueError("Cannot verify Ghost status at this Inbox cursor")
     return messages, None, None
 
 
@@ -1183,6 +1174,8 @@ def status_command(
         raise
 
     messages, cursor, ghost_count = status_appends(record, data_dir)
+    if any("_ghost_key" in post for post in messages):
+        record = record | {"messages": list({post["id"]: post for post in messages}.values())}
     if show_aim:
         entries, _ = status_evidence(messages, cards_available=True, owners={})
         if entries.aim is None:

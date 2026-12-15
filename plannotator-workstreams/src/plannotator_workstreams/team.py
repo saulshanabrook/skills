@@ -399,9 +399,17 @@ def journal_messages(
                 break
 
 
-def project_history(journal: Path, thread: str | None = None, *, until: str | None = None) -> JournalRows:
+def project_history(
+    journal: Path, thread: str | None = None, *, until: str | None = None, allow_pending: bool = False
+) -> JournalRows:
     """Use first append order, applying revisions only through the requested cutoff."""
-    rows, _ = replay_history(journal_messages(journal, thread), until=until)
+    from . import ghost
+
+    if thread and (roster_dir(thread) / ghost.STATE).exists():
+        appends, _ = ghost.evidence(journal, thread, until=until, allow_pending=allow_pending)
+        rows, _ = replay_history(appends)
+    else:
+        rows, _ = replay_history(journal_messages(journal, thread), until=until)
     return rows
 
 
@@ -426,7 +434,12 @@ class GhostHistoryError(ValueError):
 
 
 def split_ghost(
-    appends: Iterable[tuple[int, InboxMessage]], thread: str, *, until: str | None = None, optional: bool = False
+    appends: Iterable[tuple[int, InboxMessage]],
+    thread: str,
+    *,
+    until: str | None = None,
+    optional: bool = False,
+    keep_root: bool = False,
 ) -> tuple[list[tuple[int, InboxMessage]], JournalRows | None]:
     """Keep all parent appends for evidence. Only a unique companion supplies display rows."""
     main = []
@@ -469,7 +482,7 @@ def split_ghost(
         return main, None
     ghost, _ = replay_history(side)
     root = roots.pop()
-    if not ghost[root][1].get("body"):
+    if not keep_root and not ghost[root][1].get("body"):
         del ghost[root]
     return main, ghost
 
@@ -501,6 +514,7 @@ def history_command(args: argparse.Namespace) -> None:
         combined = any(post["thread_id"] != args.thread for _, post in rows.values())
     else:
         rows = project_history(journal, args.thread)
+        combined = bool(args.thread) and any("_ghost_key" in post for _, post in rows.values())
     if not args.thread:
         ghosts = {mid for mid, (_, m) in rows.items() if mid == m["thread_id"] and m.get("ghost_of")}
         if ghosts:
@@ -553,7 +567,7 @@ def history_command(args: argparse.Namespace) -> None:
         is_ghost = combined and m["thread_id"] != args.thread
         prefix = "source: ghost  " if is_ghost else ""
         if args.json:
-            row = {"cursor": seq, "message": m}
+            row = {"cursor": seq, "message": {k: v for k, v in m.items() if k != "_ghost_key"}}
             if combined:
                 row["source"] = "ghost" if is_ghost else "main"
             print(json.dumps(row, ensure_ascii=False))
@@ -649,6 +663,8 @@ def scan(
             m = e["record"]
             if m["thread_id"] != thread or m["id"] in seen:
                 continue
+            if m["id"] == thread and m.get("ghost_of"):
+                raise ValueError("Subscribe to the main thread. Ghost handles its own delivery.")
             seen.add(m["id"])
             if not initial:
                 posts.append(m)
@@ -2097,6 +2113,8 @@ def notices(
     token = None
     omitted = 0
     for m in posts:
+        if "_ghost_key" in m:
+            continue  # Ghost tags already provide native delivery.
         author = m["author"]
         if author.get("session") == session or (m.get("idempotency_key") or "").startswith(f"team/{session}/"):
             continue
@@ -2261,7 +2279,7 @@ def wait_batch(
                 history = owners = None
                 known_sessions: set[str] = set()
                 if needs_ask_history or needs_person_history:
-                    history = project_history(journal, reg["thread"])
+                    history, _ = replay_history(journal_messages(journal, reg["thread"]))
                     owners = registrations(
                         reg["thread"], journal, project=Path(reg["project"]).resolve(), known_sessions=known_sessions
                     )
@@ -2624,6 +2642,10 @@ app = command_app()
 
 
 def main() -> None:
+    from . import ghost as peer
+    from .handoffs import Owner, native_owner
+    from .startup_health import HELLO
+
     tokens = sys.argv[1:]
     if len(tokens) == 2 and tokens[0] == "_preflight" and tokens[1] in RELOAD_MODULES:
         reload_preflight(tokens[1])
@@ -2786,9 +2808,7 @@ def main() -> None:
             journal = a.journal or journal_for(a.project.resolve(strict=True))
             ghost = None
             if a.action == "audit" and a.topic is None:
-                main, ghost = split_ghost(
-                    journal_messages(journal.expanduser()), a.thread, until=a.until, optional=True
-                )
+                main, ghost = peer.evidence(journal.expanduser(), a.thread, until=a.until)
                 rows, _ = replay_history(main)
             else:
                 rows = project_history(journal.expanduser(), a.thread, until=a.until)
@@ -2902,7 +2922,6 @@ def main() -> None:
         raise
     member = task / host / session
     if a.action == "piece":
-        from .handoffs import Owner
         from .pieces import PIECE_USAGE, piece_command
 
         if not a.topic or not a.round or a.frozen is None:
@@ -2923,13 +2942,20 @@ def main() -> None:
         project = a.project.resolve(strict=True)
         log = transcript(host, session, a.log)
         journal = journal_for(project)
+        pilot = task / peer.STATE
+        if pilot.exists():
+            peer.enroll(pilot, journal, project, Owner(host, session))
         member.mkdir(parents=True, exist_ok=True)
         with lock(member / "cursor.lock"):
             statefile = member / "cursor.json"
             state: CursorState = {"offset": 0, "seen": []}
             registration = member / "registration.json"
-            if registration.exists() and json.loads(registration.read_text())["journal"] != str(journal):
-                raise ValueError("Registration belongs to another project")
+            if registration.exists():
+                existing = json.loads(registration.read_text())
+                if existing["journal"] != str(journal):
+                    raise ValueError("Registration belongs to another project")
+                if existing.get("ghost") and not pilot.exists():
+                    raise ValueError("Missing Ghost pilot state")
             if not statefile.exists():
                 scan(journal, state, a.thread, initial=True)
                 if not state["seen"]:
@@ -2947,20 +2973,32 @@ def main() -> None:
                     session=session,
                     log=str(log),
                     journal=str(journal),
+                    **({"ghost": True} if pilot.exists() else {}),
                 ),
             )
             (member / "enabled").touch()
-        print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
+        if pilot.exists():
+            print(f"Registered {host}. Ghost pilot: use catch-up, post Hello on main, then use post for peers.")
+        else:
+            print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
     elif a.action == "post":
         reg = json.loads((member / "registration.json").read_text())
         if (reg.get("thread"), reg.get("host"), reg.get("session")) != (a.thread, host, session):
             raise ValueError("Register the selected native session in this thread before posting")
         journal = reg.get("journal")
+        pilot = (task / peer.STATE).exists()
+        if reg.get("ghost") and not pilot:
+            raise ValueError("Missing Ghost pilot state")
+        if pilot and (
+            native_owner(host, os.environ.get(HOSTS[host])) != Owner(host, session)
+            or peer.load(task / peer.STATE, Path(journal))["members"].get(host) != session
+        ):
+            raise ValueError("Post from the enrolled native session")
         reply_to = a.thread if a.reply_to is None else a.reply_to
         if a.reply_to is not None and (
             not journal
             or not THREAD_ID.fullmatch(reply_to)
-            or not any(record["id"] == reply_to for _, record in journal_messages(Path(journal), a.thread))
+            or reply_to not in project_history(Path(journal), a.thread, allow_pending=True)
         ):
             raise ValueError("Use --reply-to with an Inbox message ID in the registered thread")
         source = (a.body_file.expanduser().read_text(encoding="utf-8") if a.body_file else sys.stdin.read()).strip()
@@ -2976,6 +3014,8 @@ def main() -> None:
             raise ValueError("Provide a message on stdin or --body-file and a stable --key")
         # A forwarded attribution is quoted text, not the registered sender's records.
         content = indent(body, "> ") if HOST_LABEL.match(body) else stamp_delegation_pins(body)
+        if pilot and a.reply_to is not None:
+            content = f"Applies: {reply_to}\n{content}"
         body = "\n\n".join(part for part in (address, content) if part)
         context = (Path(journal), a.thread) if journal else None
         if not a.force:
@@ -2997,6 +3037,11 @@ def main() -> None:
             "body": body,
             "idempotency_key": f"team/{session}/{a.key}",
         }
+        if pilot and body != HELLO:
+            mid = peer.send(Path(journal), a.thread, Owner(host, session), payload["idempotency_key"], body)
+            if not a.quiet:
+                print(json.dumps({"thread_id": a.thread, "message_id": mid}))
+            return
         sent = subprocess.run(
             ["plannotator", "inbox", "call", "--session", f"{INBOX_HOSTS[host]}:{session}", "send_message", "-"],
             input=json.dumps(payload),

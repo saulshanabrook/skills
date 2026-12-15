@@ -93,6 +93,30 @@ class WorkspaceTest(unittest.TestCase):
             self.plan("resume")
         self.ghost.assert_called_once_with()
 
+    def test_ghost_pilot_only_marks_new_multi_host_launch(self):
+        self.patch(workspace.ghost, "PILOT", True)
+        self.patch(
+            workspace,
+            "send_launcher_message",
+            return_value={
+                "new_thread": True,
+                "replayed": False,
+                "message_id": "msg_new",
+                "thread_id": "msg_new",
+                "project": {"root": str(self.root)},
+            },
+        )
+        self.plan("start", host=["agy", "codex"])
+        self.assertFalse(workspace.team.roster_dir(self.thread).exists())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.plan("start", thread="New", host=["agy", "codex"])
+        marker = workspace.team.roster_dir("msg_new") / workspace.ghost.STATE
+        state = json.loads(marker.read_text())
+        self.assertEqual(state["hosts"], ["agy", "codex"])
+        self.assertIsNone(state["cutover"])
+        self.assertIsNone(state["companion"])
+        self.assertFalse(state["members"])
+
     def test_start_disables_memories_only_for_codex_when_requested(self):
         default = dict(self.plan("start", dry_run=True))
         scoped = self.plan("start", no_codex_memory=True, dry_run=True)

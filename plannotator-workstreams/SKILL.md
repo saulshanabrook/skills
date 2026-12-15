@@ -68,11 +68,11 @@ Route clear bugs, prescribed edits, and factual questions to owners. Acknowledge
 
 ## Coordinate
 
-Catch up on wake/before posting. Keep FYIs quiet. Wake via line-1 `To: <host|all>`. Answer `Asks:` via `--reply-to` or leading `Applies: msg_<ask>`. Inbox is the single record. Lead person updates with plain-language outcomes (IDs/commits in headers); use native cards.
+Catch up on wake/before posting. Keep FYIs quiet. Use `workstream-thread post` with line-1 `To: <host|all>`. Answer `Asks:` via `--reply-to` or leading `Applies: msg_<ask>`. Inbox is canonical. Lead person updates with plain-language outcomes (IDs/commits in headers); use native cards.
 
 **Open references only when triggered:**
 
 - `EXPLORE`, blind pieces, or `Aim:` → [intake.md](src/plannotator_workstreams/references/intake.md#idea-intake)
 - Child settings, escalation, disagreement, or orchestration → [delegation.md](src/plannotator_workstreams/references/delegation.md), [model-routing.md](src/plannotator_workstreams/references/model-routing.md#candidate-review-routing)
 - Replacement/multi-host review, pauses, closeout, `workstream feedback` → [review.md](src/plannotator_workstreams/references/review.md#candidate-review)
-- Person cards/feedback, decision records, active markers, `Handoff:`, MCP pitfalls → [thread.md](src/plannotator_workstreams/references/thread.md#person-cards)
+- Person cards/feedback, Ghost, decisions, active markers, `Handoff:`, MCP pitfalls → [thread.md](src/plannotator_workstreams/references/thread.md#person-cards)
