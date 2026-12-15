@@ -288,14 +288,13 @@ def prepare_draft(
     after: str | None,
     until: str | None,
     topic: str | None,
-    include_ghost: bool = False,
 ) -> TranscriptDraft:
     renderer = ChatMarkdown()
-    if include_ghost and (topic is not None or not after or not until):
-        raise TranscriptError("--include-ghost requires a parent message range because ghosts lack topic scope")
-    scope = None if include_ghost else thread
+    if topic is None and (not after or not until):
+        raise TranscriptError("A range transcript requires both parent message bounds")
+    scope = thread if topic is not None else None
     with closing(team.journal_messages(journal, scope, strict=True, allow_incomplete_tail=True)) as appends:
-        if include_ghost:
+        if topic is None:
             rows, boundary = team.ghost_history(appends, thread, until=until)
             if any(rows[mid][1]["thread_id"] != thread for mid in (after, until) if mid and mid in rows):
                 raise TranscriptError("Both transcript bounds must be parent messages")

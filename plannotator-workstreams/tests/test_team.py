@@ -1345,12 +1345,13 @@ class SharedThreadTest(unittest.TestCase):
         main = json.loads(events[0])["id"]
         ghost = json.loads(events[2])["id"]
 
-        views = [("threads",), ("history", "--all", "--json"), ("history", main, "--json")]
+        views = [("threads",), ("history", "--all", "--json")]
         self.journal.write_bytes(b"".join(events[:2]))
         expected = [self.history_output(*args) for args in views]
         self.assertIn("Reply", expected[1])
         self.journal.write_bytes(b"".join(events))
         self.assertEqual([self.history_output(*args) for args in views], expected)
+        self.assertIn("consent: fixture only", self.history_output("history", main, "--json"))
         self.assertIn("consent: fixture only", self.history_output("history", ghost, "--json"))
 
     def test_history_and_personal_bookmarks(self):

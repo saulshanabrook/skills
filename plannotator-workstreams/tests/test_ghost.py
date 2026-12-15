@@ -19,10 +19,15 @@ def inbox(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(team, "journal_for", lambda *args, **kwargs: journal)
 
-    def run(*args):
+    def run(*args, warn=False):
         with patch.object(sys, "argv", ["workstream-thread", *map(str, args)]):
             team.main()
-        return capsys.readouterr().out
+        output = capsys.readouterr()
+        if warn:
+            assert len(output.err.splitlines()) == 1 and "Warning: ambiguous or conflicting Ghost" in output.err
+        else:
+            assert not output.err
+        return output.out
 
     return journal, run
 
@@ -32,7 +37,7 @@ def test_history_keeps_native_identity_dupes_and_bounds(inbox):
     journal.write_bytes((FIXTURES / "ghost20.jsonl").read_bytes())
     events = [json.loads(line) for line in journal.read_text().splitlines()]
     thread = events[0]["id"]
-    history = ["history", thread, "--ghost"]
+    history = ["history", thread]
     rows = [json.loads(line) for line in run(*history, "--json").splitlines()]
     assert [row["cursor"] for row in rows] == [2, 3, 4, 6, 7, 8, 9]
     assert [row["source"] for row in rows] == ["main"] * 3 + ["ghost"] * 4
@@ -47,8 +52,16 @@ def test_history_keeps_native_identity_dupes_and_bounds(inbox):
     assert not team.workstreams_state_dir().exists()
     assert len(team.scan(journal, {"offset": 0, "seen": []}, thread)) == 3
     assert "ghost: 4 messages, informational" in run("audit", thread, "--journal", journal)
-    with pytest.raises(SystemExit):
-        run("history", "--all", "--ghost")
+    assert len(run("history", "--all", "--json").splitlines()) == 3
+    end = events[2]["record"] | {"id": "msg_end", "body": "Main cutoff"}
+    with journal.open("a") as stream:
+        stream.write(json.dumps({"seq": 10, "kind": "message", "record": end}) + "\n")
+    draft = run(
+        "export", thread, "--journal", journal, "--transcript", "--after", thread, "--until", "msg_end", "--json"
+    )
+    text = json.loads(draft)["markdown"]
+    assert text.count("## source: ghost") == 4 and text.count("Review: repeated") == 2
+    assert text.index("FYI") < text.index("Main cutoff")
 
 
 def test_only_one_companion_of_a_present_parent(inbox):
@@ -57,17 +70,18 @@ def test_only_one_companion_of_a_present_parent(inbox):
     thread = json.loads(events[0])["id"]
     journal.write_text("".join(events[:2]))
     plain = run("history", thread)
-    assert plain == run("history", thread, "--ghost")
-    assert run("history", thread, "--json") == run("history", thread, "--ghost", "--json")
+    expected = "".join(
+        json.dumps({"cursor": event["seq"], "message": event["record"]}) + "\n" for event in map(json.loads, events[:2])
+    )
+    assert run("history", thread, "--json") == expected
     journal.write_text("".join(events[2:]))
-    with pytest.raises(ValueError, match="parent"):
-        run("history", thread, "--ghost")
+    with pytest.raises(ValueError, match="Thread not found"):
+        run("history", thread)
     other = json.loads(events[2])["record"] | {"id": "msg_other", "thread_id": "msg_other"}
     journal.write_text("".join(events) + json.dumps({"seq": 6, "kind": "message", "record": other}) + "\n")
-    with pytest.raises(ValueError, match="companion"):
-        run("history", thread, "--ghost")
-    assert plain == run("history", thread)
-    assert "ghost_messages" not in json.loads(run("audit", thread, "--journal", journal, "--json"))
+    assert plain == run("history", thread, warn=True)
+    assert expected == run("history", thread, "--json", warn=True)
+    assert "ghost_messages" not in json.loads(run("audit", thread, "--journal", journal, "--json", warn=True))
 
 
 def test_ghost_consent_is_informational_only(inbox, monkeypatch, capsys):
@@ -113,7 +127,7 @@ def test_ghost_consent_is_informational_only(inbox, monkeypatch, capsys):
     assert "ghost: 1 message, informational" in capsys.readouterr().out
 
 
-def test_conflicting_companion_history_never_merges(inbox):
+def test_conflicting_companion_history_never_merges(inbox, capsys, monkeypatch):
     journal, run = inbox
     parent, end, root, reply = [json.loads(line) for line in (FIXTURES / "ghost.jsonl").read_text().splitlines()]
     thread = parent["id"]
@@ -122,6 +136,9 @@ def test_conflicting_companion_history_never_merges(inbox):
     audit = ["audit", thread, "--journal", journal, "--json"]
     duplicate = end | {"id": root["id"], "record": end["record"] | {"id": root["id"]}}
     moved = root | {"record": root["record"] | {"thread_id": "msg_elsewhere"}}
+    record = {"thread_id": thread, "project": {"root": str(journal.parent)}, "_inbox_cursor": 10}
+    monkeypatch.setattr(workspace.subprocess, "check_output", lambda *args, **kwargs: str(journal.parent))
+    monkeypatch.setattr(team, "read_window_decisions", lambda *_: record)
     for edits in (
         [root, other, reply, root],
         [other, root, reply],
@@ -131,9 +148,16 @@ def test_conflicting_companion_history_never_merges(inbox):
         events = [parent, *edits, end]
         journal.write_text("".join(json.dumps(e | {"seq": i}) + "\n" for i, e in enumerate(events, 1)))
         with pytest.raises(SystemExit):
-            run(*export, "--include-ghost")
-        assert "consent" not in run(*export)
-        assert "ghost_messages" not in json.loads(run(*audit))
+            run(*export)
+        refused = capsys.readouterr()
+        assert not refused.out and "companion" in refused.err
+        assert "consent" not in run("history", thread, warn=True)
+        assert "ghost_messages" not in json.loads(run(*audit, warn=True))
+        record["messages"] = [e["record"] for e in events if e["record"]["thread_id"] == thread]
+        workspace.status_command(thread, as_json=True)
+        status = capsys.readouterr()
+        assert len(status.err.splitlines()) == 1 and "Warning: ambiguous or conflicting Ghost" in status.err
+        assert "ghost_messages" not in json.loads(status.out) and "consent" not in status.out
     del reply["record"]["id"]
     journal.write_text("".join(json.dumps(e) + "\n" for e in [parent, end, root, reply]))
-    assert "ghost_messages" not in json.loads(run(*audit))
+    assert "ghost_messages" not in json.loads(run(*audit, warn=True))

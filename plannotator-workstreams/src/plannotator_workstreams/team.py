@@ -421,6 +421,10 @@ def replay_history(
     return rows, boundary
 
 
+class GhostHistoryError(ValueError):
+    """A parent and companion cannot be safely combined for export."""
+
+
 def split_ghost(
     appends: Iterable[tuple[int, InboxMessage]], thread: str, *, until: str | None = None, optional: bool = False
 ) -> tuple[list[tuple[int, InboxMessage]], JournalRows | None]:
@@ -457,8 +461,10 @@ def split_ghost(
                 side.append((seq, post))
     if not parent_seen or thread in invalid or len(roots) > 1 or roots & invalid:
         if optional:
+            if roots and parent_seen:
+                print("Warning: ambiguous or conflicting Ghost companion. Showing only main.", file=sys.stderr)
             return main, None
-        raise ValueError("Ghost history requires a parent thread and at most one companion")
+        raise GhostHistoryError("A range export requires a parent thread and at most one unambiguous Ghost companion.")
     if not roots:
         return main, None
     ghost, _ = replay_history(side)
@@ -469,10 +475,10 @@ def split_ghost(
 
 
 def ghost_history(
-    appends: Iterable[tuple[int, InboxMessage]], thread: str, *, until: str | None = None
+    appends: Iterable[tuple[int, InboxMessage]], thread: str, *, until: str | None = None, optional: bool = False
 ) -> tuple[JournalRows, tuple[int, str] | None]:
     """Merge display rows by project sequence without letting side edits replace parent messages."""
-    main, ghost = split_ghost(appends, thread, until=until)
+    main, ghost = split_ghost(appends, thread, until=until, optional=optional)
     return replay_history(heapq.merge(main, (ghost or {}).values(), key=lambda row: row[0]))
 
 
@@ -489,8 +495,10 @@ def history_command(args: argparse.Namespace) -> None:
     if args.action == "threads" and not project.is_dir():
         raise ValueError(f"Project directory does not exist: {project}")
     journal = journal_for(project.resolve(strict=True))
-    if args.ghost:
-        rows, _ = ghost_history(journal_messages(journal), args.thread)
+    combined = False
+    if args.action == "history" and args.thread:
+        rows, _ = ghost_history(journal_messages(journal), args.thread, optional=True)
+        combined = any(post["thread_id"] != args.thread for _, post in rows.values())
     else:
         rows = project_history(journal, args.thread)
     if not args.thread:
@@ -541,7 +549,6 @@ def history_command(args: argparse.Namespace) -> None:
         return
     count = 0
     last = after
-    combined = args.ghost and any(post["thread_id"] != args.thread for _, post in rows.values())
     for seq, m in matching:
         is_ghost = combined and m["thread_id"] != args.thread
         prefix = "source: ghost  " if is_ghost else ""
@@ -2496,7 +2503,6 @@ class ThreadOptions:
     out_dir: Annotated[Path | None, Parameter(metavar="DIR", help="Write drafts to a new private directory")] = None
     metadata: Annotated[bool, Parameter(help="Export the redacted metadata packet")] = False
     transcript: Annotated[bool, Parameter(help="Export a local readable transcript")] = False
-    include_ghost: Annotated[bool, Parameter(help="Include ghost turns in a parent message range transcript")] = False
     gist: Annotated[bool, Parameter(help="Upload the transcript to an unlisted GitHub Gist")] = False
     sha256: Annotated[
         str | None, Parameter(metavar="HEX", help="Require the approved preview digest before upload")
@@ -2508,7 +2514,6 @@ class ThreadOptions:
     ] = None
     json: Annotated[bool, Parameter(help="Print structured JSON (newline-delimited for history)")] = False
     compact: Annotated[bool, Parameter(help="Show one short line per history message")] = False
-    ghost: Annotated[bool, Parameter(help="Interleave labelled ghost messages for one parent thread")] = False
     markdown: Annotated[bool, Parameter(help="Print a private, readable Markdown chat")] = False
     mark_read: Annotated[bool, Parameter(help="Save the last printed catch-up cursor")] = False
     all: Annotated[bool, Parameter(help="Include all project threads")] = False
@@ -2569,14 +2574,20 @@ def command_app() -> App:
         ),
         ("lint", "[THREAD]", "body_file project", "Check a draft, optionally against a local thread."),
         ("threads", "[THREAD]", "project json", "List project threads as newline-delimited JSON."),
-        ("history", "[THREAD]", f"{HISTORY_FLAGS} compact markdown tail ghost", "Print thread or project history."),
+        (
+            "history",
+            "[THREAD]",
+            f"{HISTORY_FLAGS} compact markdown tail",
+            "Print thread or project history. A parent thread includes labelled Ghost discussion.",
+        ),
         ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
         ("audit", "THREAD", JOURNAL_FLAGS, "Audit participation and workstream evidence."),
         (
             "export",
             "THREAD",
-            f"{JOURNAL_FLAGS} metadata transcript gist sha256 out_dir include_ghost",
+            f"{JOURNAL_FLAGS} metadata transcript gist sha256 out_dir",
             "Choose --metadata for a redacted packet, --transcript for a local draft, or --gist to upload. "
+            "Parent message ranges include labelled Ghost discussion. Topic and metadata exports omit it. "
             "Use --gist only for public repositories and public audiences. Anyone with the URL can read an unlisted "
             "Gist. Agents must have person approval of the exact draft and audience. When uploading a preview, "
             "pass its --sha256 digest. The credential check is best-effort.",
@@ -2644,8 +2655,6 @@ def main() -> None:
             cli_error("\n".join(f"workstream-thread lint: {diagnostic}" for diagnostic in diagnostics))
         return
     if a.action == "export":
-        if a.include_ghost and (a.metadata or a.topic is not None):
-            usage_error("--include-ghost requires --after and --until because ghosts lack topic scope")
         if not (a.transcript or a.gist or a.metadata):
             usage_error("Choose --metadata, --transcript, or --gist")
         if a.metadata and (a.transcript or a.gist or a.out_dir is not None or a.sha256 is not None):
@@ -2677,7 +2686,6 @@ def main() -> None:
                 after=a.after,
                 until=a.until,
                 topic=a.topic,
-                include_ghost=a.include_ghost,
             )
             markdown = draft.markdown.encode("utf-8")
             digest = hashlib.sha256(markdown).hexdigest()
@@ -2722,7 +2730,7 @@ def main() -> None:
                 print(f"Transcript SHA-256: {digest}", file=sys.stderr)
                 if draft.omitted and destination is None:
                     print(f"Local transcript omissions: {json.dumps(draft.omitted)}", file=sys.stderr)
-        except TranscriptError as exc:
+        except (TranscriptError, GhostHistoryError) as exc:
             if destination is not None:
                 with contextlib.suppress(OSError):
                     destination.rmdir()
@@ -2844,8 +2852,6 @@ def main() -> None:
         return
     if a.thread and a.all:
         usage_error("Choose one thread or --all")
-    if a.ghost and (not a.thread or not THREAD_ID.fullmatch(a.thread)):
-        usage_error("--ghost requires an explicit parent thread ID")
     if a.action in ("threads", "history", "catch-up"):
         if a.limit is not None and a.limit < 1:
             usage_error("--limit must be positive")

@@ -3,6 +3,8 @@
 import json
 import shutil
 import subprocess
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
 from . import team
@@ -10,6 +12,37 @@ from . import team
 SKILL = "plannotator-workstreams"
 CLAUDE_PLUGIN = f"{SKILL}@workstreams-local"
 HOST_TOOLS = {"codex": "codex", "claude": "claude", "agy": "agy"}
+
+
+def require_ghost(*, allow_stopped: bool = False) -> None:
+    """Verify both the installed CLI and the running Inbox without creating a thread."""
+    try:
+        help_text = subprocess.check_output(
+            ["plannotator", "inbox", "ghost", "--help"], timeout=5, text=True, stderr=subprocess.DEVNULL
+        )
+    except OSError, subprocess.SubprocessError, UnicodeError:
+        help_text = ""
+    if "plannotator inbox ghost --thread" not in help_text:
+        raise ValueError("Ghost support is unavailable. Install or update the Plannotator CLI.")
+    try:
+        status = json.loads(subprocess.check_output(["plannotator", "inbox", "status", "--json"], timeout=5, text=True))
+        state, running, port = status.get("state"), status.get("running"), status.get("port")
+    except OSError, ValueError, AttributeError, subprocess.SubprocessError:
+        raise ValueError("Cannot verify Inbox status. Run plannotator inbox --open and workstream doctor.") from None
+    if allow_stopped and state in ("stopped", "never_started") and running is False:
+        print("Inbox is stopped. Deferring the Ghost server check until workstream doctor.")
+        return
+    if state != "running" or running is not True or type(port) is not int or not 0 < port <= 65535:
+        raise ValueError("Unavailable  Plannotator Inbox. Run plannotator inbox --open.")
+    try:
+        with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
+            connection.request("GET", "/api/inbox/threads/workstreams_ghost_capability_probe/ghost")
+            response = connection.getresponse()
+            if response.status == 404 and json.loads(response.read(4096)).get("code") == "thread_not_found":
+                return
+    except OSError, HTTPException, ValueError, AttributeError:
+        pass
+    raise ValueError("Cannot verify Ghost support in the running Inbox. Update Plannotator and restart the Inbox.")
 
 
 def setup(hosts: tuple[str, ...], source: Path | None) -> None:
@@ -25,6 +58,7 @@ def setup(hosts: tuple[str, ...], source: Path | None) -> None:
             raise ValueError(f"Install the {HOST_TOOLS[host]} CLI or omit --host {host}.")
     if "claude" in hosts and not (source / ".claude-plugin" / "marketplace.json").is_file():
         raise ValueError("The Workstreams Claude plugin is missing from the selected skill directory.")
+    require_ghost(allow_stopped=True)
     if set(hosts) & {"codex", "agy"}:
         target = Path.home() / ".agents" / "skills" / SKILL
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -105,19 +139,12 @@ def doctor(hosts: tuple[str, ...]) -> bool:
             print(f"{'OK' if plugin in enabled else 'Missing or disabled'}  Claude plugin {plugin}")
     if shutil.which("plannotator"):
         try:
-            status = json.loads(
-                subprocess.check_output(["plannotator", "inbox", "status", "--json"], timeout=5, text=True)
-            )
-            running = status.get("state") == "running" and status.get("running") is True
-        except OSError, ValueError, AttributeError, subprocess.SubprocessError:
-            running = False
-        if not running:
+            require_ghost()
+        except ValueError as exc:
             failed.append("Inbox")
-        print(
-            "OK  Plannotator Inbox is running"
-            if running
-            else "Unavailable  Plannotator Inbox. Run plannotator inbox --open."
-        )
+            print(exc)
+        else:
+            print("OK  Plannotator Inbox is running. CLI and server support Ghost.")
     if any((root / "iTerm.app").is_dir() for root in (Path("/Applications"), Path.home() / "Applications")):
         print("OK  iTerm2 is installed. macOS may prompt for Automation permission on first launch.")
     else:

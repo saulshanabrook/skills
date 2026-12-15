@@ -360,6 +360,8 @@ def prior_launcher_task(thread: str, task: str, project: Path) -> tuple[str, str
 
 
 def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple[str, str]]:
+    if args.action == "start" and not args.dry_run:
+        onboarding.require_ghost()
     local_directory = Path.cwd()
     shell_pwd = Path(os.environ.get("PWD") or local_directory)
     if shell_pwd.is_absolute() and shell_pwd.resolve() == local_directory:

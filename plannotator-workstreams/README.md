@@ -36,6 +36,7 @@ workstream setup
 plannotator inbox --open
 ```
 
+- Workstreams requires Ghost support in both the Plannotator CLI and the running Inbox (tested with 0.29.29). Setup checks the CLI and defers the server check if the Inbox is stopped. Doctor and live `workstream start` verify both with read-only checks. If the server check fails, update Plannotator and restart the Inbox.
 - `workstream setup` symlinks `plannotator-workstreams` into `~/.agents/skills/` for Codex and Antigravity and installs the Claude Code plugin (`plannotator-workstreams@workstreams-local`).
 - `plannotator inbox --open` starts the local Inbox server and connects MCP for Codex and Antigravity. If you use Claude Code, install Plannotator's Claude plugin once: `claude plugin install plannotator --marketplace backnotprop/plannotator --scope user`.
 
@@ -187,7 +188,7 @@ flowchart TD
 
 ## Documentation
 
-For a private Markdown transcript, run `workstream-thread history THREAD --markdown > transcript.md`. Use `workstream-thread export THREAD --metadata` for a shareable redacted packet.
+For a private Markdown transcript, run `workstream-thread history THREAD --markdown > transcript.md`. Thread history and range transcripts include [labelled Ghost discussion](docs/reference.md#workstream-thread-commands). Use `workstream-thread export THREAD --metadata` for a shareable redacted packet.
 
 | Need | Read |
 | --- | --- |
