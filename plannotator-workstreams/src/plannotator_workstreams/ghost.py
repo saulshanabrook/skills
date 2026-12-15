@@ -80,6 +80,8 @@ def targets(body: str, sender: str, hosts: set[str]) -> list[str]:
     """Only a single native --to or the complete peer set is representable."""
     if len(body.encode("utf-16-le")) > 40_000 or "\0" in body:
         raise ValueError("Ghost text must fit 20,000 UTF-16 code units without NUL")
+    if body != body.strip("\ufeff"):
+        raise ValueError("Inbox would trim the Ghost message's edge BOM")
     line, _, rest = body.partition("\n")
     match = team.ADDRESS_LINE.fullmatch(line)
     if not match or not rest.strip():
@@ -87,8 +89,12 @@ def targets(body: str, sender: str, hosts: set[str]) -> list[str]:
     # Inbox directive scanning recognizes only backticks and accepts trailing
     # text on a closing fence. A Markdown tilde fence still contains live cards.
     fence = 0
-    simple = True
-    for value in rest.split("\n"):
+    # An unusual line break can expose a directive to Markdown without
+    # starting a new fence line in Inbox. Trust fences only on LF or CRLF.
+    rest = rest.replace("\r\n", "\n")
+    lines = rest.splitlines()
+    simple = lines == rest.split("\n")
+    for value in lines:
         # Match JS trim (including BOM). Only trust top-level backtick fences:
         # display math, HTML or directives can consume an apparent opener.
         stripped = value.replace("\ufeff", " ").lstrip()
@@ -97,10 +103,10 @@ def targets(body: str, sender: str, hosts: set[str]) -> list[str]:
             if ticks >= fence:
                 fence = 0
             continue
-        if simple and value.lstrip(" \t").startswith("```"):
+        if simple and re.fullmatch(r"`{3,}[^`]*", value):
             fence = ticks
             continue
-        if stripped.startswith(("$$", "\\[", "<", ":::", "```")):
+        if stripped.startswith(("$$", "\\[", "<", ":::", "```", "~~~")):
             simple = False
         if team.ADDRESS_CANDIDATE.match(value) or re.search(
             r"(?:^|\$\$|\\\])\s*:::\s*(question|action)\b", stripped, re.I
