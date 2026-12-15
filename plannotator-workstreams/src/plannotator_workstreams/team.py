@@ -703,8 +703,14 @@ ROUND_OWNER = rf"(?:{'|'.join(HOSTS)})/[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9
 ROUND_HEADER = re.compile(rf"(Piece round|Synthesis):[ \t]+({ROUND_OWNER}(?:,[ \t]*{ROUND_OWNER})*)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
 REVIEW_CLAIM = re.compile(r"\b(?:independent(?:ly)?|same-family|fresh child) review(?:ed)?\b", re.IGNORECASE)
+PROCESS_REVIEW = re.compile(r"(?:process|both)\b", re.IGNORECASE)
+AUDIT_CHILD = re.compile(
+    r"\bchild=\w+|(?<!not )\b(?:by|via|used|commissioned|dispatched) (?:a |the )?(?:(?:fresh|read-only|audit) )*child\b"
+    r"|(?:^|[—–:] )(?:a |the )?(?:fresh (?:read-only )?(?:audit )?child|child (?:auditor|audited|found|reported))\b",
+    re.IGNORECASE,
+)
 POST_CHECKPOINT = re.compile(
-    r"(?:- )?(?P<bold>\*\*)?(Pieces|Not included|Review|Delegation skipped|Sources|Relay skipped):"
+    r"(?:- )?(?P<bold>\*\*)?(Pieces|Not included|Review|Review skipped|Delegation skipped|Sources|Relay skipped):"
     r"(?(bold)\*\*)[ \t]*(.*)",
     re.IGNORECASE,
 )
@@ -1127,6 +1133,9 @@ def post_lint(
         diagnostics.append("Add a valid leading Resolves header to a closed record.")
     opening = capture_block = delivery_block = True
     saw_ask = misplaced_ask = all_finished = False
+    saw_capture = audit_child = False
+    delivered_handoff = ""
+    piece_round = "piece round" in headers
     shipped = partial = ""
     checkpoints: dict[str, list[str]] = {}
     for index, line in enumerate(unfenced_lines(details, skip_cards=True)):
@@ -1146,9 +1155,17 @@ def post_lint(
             if checkpoint := POST_CHECKPOINT.fullmatch(line):
                 _, name, value = checkpoint.groups()
                 checkpoints.setdefault(name.casefold(), []).append(value)
+            elif (
+                delivered_handoff
+                and not candidate.startswith(">")
+                and ("process" in re.split("[-_]", delivered_handoff) or "process audit" in line.casefold())
+                and AUDIT_CHILD.search(line)
+            ):
+                audit_child = True
             if not all_finished and (closeout := CLOSEOUT.fullmatch(line)):
                 all_finished = closeout[1] in ("", ".", "!")
         capture, capture_like = lint_capture_shape(line, candidate, capture_block)
+        saw_capture |= capture
         if capture_like and not capture:
             diagnostics.append("Use an unindented Tn capture in the form Tn: Title — Need → CLASS.")
         elif capture and not capture_block:
@@ -1160,13 +1177,15 @@ def post_lint(
             if index or candidate != line:
                 diagnostics.append("Put Handoff at the start of the body after any leading headers.")
             else:
-                _, action, detail = handoff.groups()
+                identifier, action, detail = handoff.groups()
                 if handoff_result(action, detail, details.partition("\n")[2]) is None:
                     diagnostics.append(
                         "Name the promised result on the Handoff accept line."
                         if action == "accept"
                         else "Put the result on the next line after Handoff deliver."
                     )
+                elif action == "deliver":
+                    delivered_handoff = identifier.casefold()
         elif HANDOFF_MARKER_START.match(candidate):
             diagnostics.append(f"Use one of these Handoff verbs: {', '.join(HANDOFF_ACTIONS)}.")
         if header := RECORD_HEADER.fullmatch(line):
@@ -1174,6 +1193,7 @@ def post_lint(
             if name in ("topic", "resolves", "implements"):
                 diagnostics.append(f"Put {name.title()} in the leading header block before the body.")
         if header := ROUND_HEADER.fullmatch(candidate):
+            piece_round |= header[1].casefold() == "piece round"
             diagnostics.append(f"Put {header[1]} in the leading header block before the body.")
         diagnostics.extend(delegation_diagnostics(line, host))
         shipped_marker = SHIPPED_SUMMARY.match(line)
@@ -1226,10 +1246,14 @@ def post_lint(
         diagnostics.append("Put Asks after leading structured fields and before prose.")
     if outcome and "pieces" in checkpoints and "not included" not in checkpoints:
         diagnostics.append("Add a Not included: cut list to a decision with Pieces.")
+    hints = diagnostics if advisories is None else advisories
+    if saw_capture and piece_round:
+        hints.append("Post the Tn capture first, then link Topic: msg_<capture>/Tn in a separate Piece round Driver.")
     reviews = checkpoints.get("review", [])
+    process_reviews = [review for review in reviews if PROCESS_REVIEW.match(review)]
     if (
         all_finished
-        and any(re.match(r"(?:process|both)\b", review, re.IGNORECASE) for review in reviews)
+        and process_reviews
         and not any(checkpoints.get("relay skipped", []))
         and not any(
             THREAD_ID.fullmatch(ref.strip().strip("`"))
@@ -1239,6 +1263,11 @@ def post_lint(
     ):
         diagnostics.append("Cite the process relay under Sources: or record Relay skipped: before all finished.")
     summary = shipped or partial
+    if summary or delivered_handoff:
+        audit_child |= any(AUDIT_CHILD.search(review) for review in process_reviews)
+    # Malformed dispatch lines already receive specific diagnostics. Honor explicit skips.
+    if audit_child and not any(parse_delegation(line) for line in unfenced_lines(details, skip_cards=True) if line):
+        hints.append("Add a canonical Delegation: line for the process audit child if not already recorded.")
     fields = record_metadata(details)
     if len(summary) <= POST_LINT_LINE_LIMIT and (inline := INLINE_DELIVERY_LINT.search(summary)):
         for part in (inline[1] + ":" + inline[2]).split(","):
@@ -1250,6 +1279,8 @@ def post_lint(
         diagnostics.append("Reach must be local, branch, main, or released.")
     if partial and not headers.get("implements"):
         diagnostics.append("Add a valid leading Implements header to a Partial report.")
+    if partial and not shipped and fields.get("ref") and "reach" not in fields:
+        hints.append("Add a Reach to a Partial report with a Ref.")
     if shipped:
         candidate_reviews = [review for review in reviews if re.match(r"(?:code|candidate)\b", review, re.IGNORECASE)]
         claims_independence = len(shipped) <= POST_LINT_LINE_LIMIT and REVIEW_CLAIM.search(shipped)
@@ -1274,7 +1305,7 @@ def post_lint(
             links.update(headers.get("resolves", ()))
         links.update(implements)
         findings = contextual_post_lint(*context, implements, links, headers.get("applies", ()))
-        (diagnostics if advisories is None else advisories).extend(findings)
+        hints.extend(findings)
     return list(dict.fromkeys(diagnostics))
 
 

@@ -25,7 +25,7 @@ Reclassify any topic with `Topic: msg_<capture>/Tn` + restated `Tn: Title — Ne
 2. **Dimensions.** Questions a proposal must answer; invite peers `To: all` (for visuals, name reader's task).
 3. **Pieces (blind before peers — pre-consent evidence probes).** Brief a fresh read-only designer (Codex: feasibility/cost; Claude: alternatives/critique; `agy`: user clarity) on Driver, dimensions, and primary inputs. Defer catch-up/peer drafts until frozen ([preserve evidence](delegation.md#preserve-the-childs-evidence)). Test the riskiest assumption; for shared abstractions, list affected/excluded siblings, trace a caller, and justify added surface over reuse. Save primary outside-research texts and a source index in [private storage](thread.md#private-artifacts).
 
-   **Posting path:** Add `Topic: msg_<capture>/Tn`, `Piece round: codex/<UUID>, claude/<UUID>`, `Synthesis: agy/<UUID>` to the Driver header; run in each native session (`workstream-thread piece --help`):
+   **Posting path:** Post the `Tn:` capture first. In a separate Driver post, use its message ID in `Topic: msg_<capture>/Tn` above `Piece round: codex/<UUID>, claude/<UUID>` and `Synthesis: agy/<UUID>`. Run in each native session (`workstream-thread piece --help`):
    ```sh
    workstream-thread piece "$THREAD_ID" --host "$HOST" --topic "$CAPTURE/Tn" --round "$DRIVER_ID" --frozen return.md < summary.md
    ```

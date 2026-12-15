@@ -252,6 +252,63 @@ class PostLintTest(unittest.TestCase):
             ],
         )
 
+    def test_capture_round_and_partial_hints_do_not_block_send(self):
+        capture = "T1: Options — Choose one → EXPLORE"
+        headers = f"Piece round: codex/{NATIVE_CHILD}\nSynthesis: codex/{NATIVE_CHILD}"
+        driver = f"{headers}\nDriver: Choose one."
+        partial = "Implements: msg_decision\nRef: pin\nPartial: First slice."
+        for draft, hint in (
+            (f"Topic: T1\n{headers}\n{capture}\nDriver: Choose one.", "Post the Tn capture first"),
+            (partial, "Add a Reach"),
+        ):
+            with self.subTest(draft=draft):
+                warnings = []
+                self.assertEqual(team.post_lint(draft, advisories=warnings), [])
+                self.assertEqual(team.post_lint(draft), warnings)
+                self.assertEqual(len(warnings), 1)
+                self.assertTrue(warnings[0].startswith(hint))
+        self.assertTrue(any("capture first" in line for line in team.post_lint(f"{capture}\n{driver}")))
+        for body in (
+            capture,
+            f"Topic: msg_capture/T1\n{driver}\n> {capture}\n```\n{capture}\n```",
+            f"{partial}\nReach: branch",
+            "Topic: msg_capture/T1\nRef: pin\nReview: process — read the record.",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(team.post_lint(body), [])
+
+    def test_process_audit_delegation_hint_requires_a_delivery_and_child_claim(self):
+        handoff = "Handoff: process-audit deliver\n"
+        shipped = "Implements: msg_decision\nRef: pin\nReach: local\nShipped: Done.\n"
+        review = "Review: process — audited by a fresh read-only child."
+        dispatch = f"Delegation: leaf=Deep child={NATIVE_CHILD} tier=pro; reason=Check process."
+        for draft in (
+            handoff + "A fresh audit child found no gaps.",
+            "Handoff: audit deliver\n" + review,
+            shipped + review,
+            shipped + review + f"\n> {dispatch}\n```\n{dispatch}\n```",
+        ):
+            with self.subTest(draft=draft):
+                warnings = []
+                self.assertEqual(team.post_lint(draft, advisories=warnings), [])
+                self.assertEqual(team.post_lint(draft), warnings)
+                self.assertEqual(len(warnings), 1)
+                self.assertIn("Delegation:", warnings[0])
+                self.assertEqual(team.post_lint(f"{draft}\n{dispatch}"), [])
+        for body in (
+            review,
+            shipped + "Review: code — fresh child in msg_review",
+            shipped + "Review: process — no fresh child used.",
+            handoff + "No issues with child usage.",
+            handoff + "Review skipped: a fresh child audited the prior revision.",
+            handoff + "Findings\n> A fresh child audited.\n```\nA fresh child audited.\n```",
+            handoff + "Delegation skipped: a fresh child audited the prior revision.",
+            "Handoff: candidate deliver\nA fresh child audited the code.",
+            "Handoff: process-audit accept A fresh child audit.",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(team.post_lint(body), [])
+
     def test_delegation_warns_about_missing_canonical_fields_per_record(self):
         warnings = {
             "format": "Use Delegation:",
