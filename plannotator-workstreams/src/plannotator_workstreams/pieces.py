@@ -61,6 +61,14 @@ def freeze(path: Path, raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def resolve_driver_topic(driver: team.InboxMessage, raw_topic: str) -> str:
+    """Resolve a same-message local Topic: Tn header against the Driver's message ID."""
+    driver_id = driver.get("id")
+    if isinstance(driver_id, str) and team.LOCAL_TOPIC.fullmatch(raw_topic):
+        return f"{driver_id}/{raw_topic.upper()}"
+    return raw_topic
+
+
 def round_roster(driver: team.InboxMessage, topic: str, registered: Mapping[str, Owner]) -> tuple[list[Owner], Owner]:
     """Read the exact linked Driver issued by a registered native session."""
     body = driver.get("body")
@@ -68,9 +76,10 @@ def round_roster(driver: team.InboxMessage, topic: str, registered: Mapping[str,
         raise ValueError("Round requires a Driver with a text body")
     headers, *_ = team.record_headers(body)
     rounds, syntheses = headers.get("piece round", ()), headers.get("synthesis", ())
+    topics = [resolve_driver_topic(driver, ref) for ref in headers.get("topic", ())]
     if (
         journal_owner(driver, registered) is None
-        or headers.get("topic") != [topic]
+        or topics != [topic]
         or len(rounds) != 1
         or len(syntheses) != 1
     ):
@@ -106,10 +115,10 @@ def first_messages(journal: Path, thread: str) -> team.JournalRows:
 
 
 def require_capture_witness(first: team.JournalRows, topic: str, driver_id: str) -> tuple[int, team.InboxMessage]:
-    """Find the Driver only when its exact topic was captured in an earlier first append."""
+    """Find the Driver only when its exact topic was captured in the same or an earlier first append."""
     capture = first.get(topic.partition("/")[0])
     driver = first.get(driver_id)
-    if capture is None or driver is None or capture[0] >= driver[0]:
+    if capture is None or driver is None or capture[0] > driver[0]:
         raise ValueError("Topic capture and Driver must appear in order in the registered thread")
     if topic not in team.capture_ordinals([capture[1]]):
         raise ValueError("Topic has no matching first-append capture")
@@ -225,7 +234,7 @@ def pending_piece_rounds(
         if "piece round:" not in body.casefold():
             continue
         headers, *_ = team.record_headers(body)
-        topics = headers.get("topic", ())
+        topics = [resolve_driver_topic(message, ref) for ref in headers.get("topic", ())]
         if len(topics) != 1 or topics[0] not in active:
             continue
         topic = topics[0]

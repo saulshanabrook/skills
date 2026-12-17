@@ -1272,7 +1272,16 @@ def post_lint(
         diagnostics.append("Add a Not included: cut list to a decision with Pieces.")
     hints = diagnostics if advisories is None else advisories
     if saw_capture and piece_round:
-        hints.append("Post the Tn capture first, then link Topic: msg_<capture>/Tn in a separate Piece round Driver.")
+        captured_slots = {slot for slot, _, _, _ in leading_captures(details)[0]}
+        topic_refs = headers.get("topic", ())
+        valid_same_message = (
+            isinstance(topic_refs, list)
+            and len(topic_refs) == 1
+            and LOCAL_TOPIC.fullmatch(topic_refs[0]) is not None
+            and topic_refs[0].upper() in captured_slots
+        )
+        if not valid_same_message:
+            hints.append("Link a same-message Piece round Driver with a single leading Topic: Tn matching the captured slot.")
     reviews = checkpoints.get("review", [])
     process_reviews = [review for review in reviews if PROCESS_REVIEW.match(review)]
     if (

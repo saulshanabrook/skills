@@ -263,7 +263,7 @@ class PostLintTest(unittest.TestCase):
         driver = f"{headers}\nDriver: Choose one."
         partial = "Implements: msg_decision\nRef: pin\nPartial: First slice."
         for draft, hint in (
-            (f"Topic: T1\n{headers}\n{capture}\nDriver: Choose one.", "Post the Tn capture first"),
+            (f"Topic: T2\n{headers}\n{capture}\nDriver: Choose one.", "Link a same-message Piece round Driver"),
             (partial, "Add a Reach"),
         ):
             with self.subTest(draft=draft):
@@ -272,9 +272,10 @@ class PostLintTest(unittest.TestCase):
                 self.assertEqual(team.post_lint(draft), warnings)
                 self.assertEqual(len(warnings), 1)
                 self.assertTrue(warnings[0].startswith(hint))
-        self.assertTrue(any("capture first" in line for line in team.post_lint(f"{capture}\n{driver}")))
+        self.assertTrue(any("same-message Piece round Driver" in line for line in team.post_lint(f"{capture}\n{driver}")))
         for body in (
             capture,
+            f"Topic: T1\n{headers}\n{capture}\nDriver: Choose one.",
             f"Topic: msg_capture/T1\n{driver}\n> {capture}\n```\n{capture}\n```",
             f"{partial}\nReach: branch",
             "Topic: msg_capture/T1\nRef: pin\nReview: process — read the record.",

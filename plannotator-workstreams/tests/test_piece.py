@@ -481,6 +481,42 @@ def test_driver_requires_an_earlier_capture(stream):
     assert not stream.calls.read_text()
 
 
+def test_same_message_capture_and_driver_supports_local_topic_and_pending_rounds(stream):
+    combined = "msg_combinedDriver"
+    topic = f"{combined}/T1"
+    body = (
+        f"Topic: T1\n"
+        f"Piece round: codex/{CODEX.session}, claude/{CLAUDE.session}\n"
+        f"Synthesis: agy/{AGY.session}\n\n"
+        "T1: Choose — Consider alternatives → EXPLORE\n"
+        "Driver: Pick one path."
+    )
+    stream.append(combined, body)
+    messages = [record for _, record in team.journal_messages(stream.journal, THREAD, strict=True)]
+    messages[-1]["created_at"] = "2026-12-17T22:00:00Z"
+    entries = team.decision_entries({"messages": [m | {"questions": None} for m in messages]})
+    registered = {owner.session: owner for owner in (CODEX, CLAUDE, AGY)}
+    pending = pieces.pending_piece_rounds(messages, entries, registered, datetime(2026, 12, 17, 23, 0, tzinfo=UTC))
+    assert len(pending) == 1
+    assert pending[0]["source"] == combined
+    assert pending[0]["topic"] == topic
+    assert pending[0]["missing"] == ["claude", "codex"]
+
+    # Counterexample: local Topic: T2 not captured in the same message must still fail.
+    bad = "msg_badCombined"
+    stream.append(
+        bad,
+        f"Topic: T2\nPiece round: codex/{CODEX.session}\nSynthesis: agy/{AGY.session}\n\n"
+        "T1: Choose — Consider alternatives → EXPLORE\nDriver: Pick one path.",
+    )
+    assert "no matching first-append capture" in result(
+        stream.launch(CODEX, topic=f"{bad}/T2", round_id=bad), expected=1
+    )
+
+    assert result(stream.launch(CODEX, topic=topic, round_id=combined))["status"] == "waiting"
+    assert result(stream.launch(CLAUDE, topic=topic, round_id=combined))["status"] == "woken"
+
+
 @pytest.mark.parametrize("fault", ["wrong topic", "duplicate roster"])
 def test_driver_requires_the_exact_topic_and_one_roster(stream, fault):
     if fault == "wrong topic":
