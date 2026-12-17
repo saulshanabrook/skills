@@ -1101,6 +1101,8 @@ def idle_coverage(
                 reasons.append("launch registration unconfirmed")
             elif roster.known is not None and host not in roster.unreadable_hosts:
                 result["current_session"] = row["session"]
+                if host == "agy" and row["presence"] == "live" and row["delivery_enabled"]:
+                    result["live_watcher"] = row.get("watcher")
             if row["presence"] != "live":
                 reasons.append(row["presence"])
             if not row["delivery_enabled"]:

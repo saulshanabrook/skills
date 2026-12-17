@@ -49,6 +49,7 @@ from .legacy_compat import (
 )
 from .native_idle import stamp
 from .routing_compliance import CLAUDE_ALIASES, EFFORTS, HOST_REDACTED_CHILD, LEAVES, TABLE_PIN, parse_delegation
+from .session_live import is_session_live
 
 if TYPE_CHECKING:
     from .handoffs import Owner
@@ -538,6 +539,8 @@ def history_command(args: argparse.Namespace) -> None:
         if not args.host:
             raise ValueError("Supply --host for a personal reading bookmark")
         sid = str(UUID(args.session or os.environ.get(HOSTS[args.host]) or ""))
+        if args.host == "agy" and args.thread:
+            recover_agy_watcher(args.thread, sid, journal)
         scope = json.dumps([str(args.project.resolve()), args.thread, args.host, sid])
         folder = workstreams_state_dir() / "bookmarks"
         bookmark = folder / (hashlib.sha256(scope.encode()).hexdigest() + ".json")
@@ -1281,7 +1284,9 @@ def post_lint(
             and topic_refs[0].upper() in captured_slots
         )
         if not valid_same_message:
-            hints.append("Link a same-message Piece round Driver with a single leading Topic: Tn matching the captured slot.")
+            hints.append(
+                "Link a same-message Piece round Driver with a single leading Topic: Tn matching the captured slot."
+            )
     reviews = checkpoints.get("review", [])
     process_reviews = [review for review in reviews if PROCESS_REVIEW.match(review)]
     if (
@@ -2463,6 +2468,97 @@ def stop_stale_agy_watcher(member: Path, thread: str, session: str) -> None:
         os.kill(pid, signal.SIGTERM)
 
 
+def start_watcher(member: Path, *, blocking: bool = True) -> int | None:
+    """Serialize replacements and transfer the exclusive lock to the detached worker."""
+    thread, host, session = member.parts[-3:]
+    address = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
+    if host == "agy" and not (address and os.environ.get("ANTIGRAVITY_CSRF_TOKEN")):
+        raise ValueError(
+            "Start the watcher from the current Antigravity session. "
+            "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are required."
+        )
+    start_gate = lock(member / "watch-start.lock", blocking=blocking) if host == "agy" else contextlib.nullcontext()
+    with start_gate, (member / "watch.lock").open("a+") as guard, (member / "delivery.log").open("a") as out:
+        if not (member / "enabled").is_file():
+            return None
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if host != "agy" or watcher_status(member) != "stale":
+                return None
+            with lock(member / "watch-delivery.lock", blocking=blocking):
+                stop_stale_agy_watcher(member, thread, session)
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise ValueError(
+                                "Stale Antigravity watcher did not release its lock. Retry start."
+                            ) from None
+                        time.sleep(0.05)
+        if not (member / "enabled").is_file():
+            return None
+        if host == "agy":
+            (member / "watcher.json").unlink(missing_ok=True)
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                "-m",
+                "plannotator_workstreams.team",
+                "serve",
+                thread,
+                "--host",
+                host,
+                "--session",
+                session,
+                "--lock-fd",
+                str(guard.fileno()),
+            ],
+            pass_fds=(guard.fileno(),),
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=out,
+        )
+        if host == "agy" and address and AGY_LS_ADDRESS.fullmatch(address):
+            save(member / "watcher.json", {"ls_address": address, "pid": proc.pid})
+        return proc.pid
+
+
+def recover_agy_watcher(thread: str, session: str, journal: Path) -> None:
+    """Only the registered, live conversation can supply a fresh delivery environment."""
+    if os.environ.get(HOSTS["agy"]) != session or not os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+        return
+    endpoint = AGY_LS_ADDRESS.fullmatch(os.environ.get("ANTIGRAVITY_LS_ADDRESS", ""))
+    if not endpoint or not 0 < int(endpoint[2]) <= 65535:
+        return
+    try:
+        member = roster_dir(thread) / "agy" / session
+        if not (member / "enabled").is_file():
+            return
+        registration = json.loads((member / "registration.json").read_text())
+        if (
+            (registration["host"], registration["session"], registration["thread"]) != ("agy", session, thread)
+            or Path(registration["journal"]).resolve() != journal.resolve()
+            or not is_session_live(registration)
+            or watcher_status(member) == "running"
+        ):
+            return
+        # Never displace a locked watcher with an unreachable server.
+        with socket.create_connection((endpoint[1].strip("[]"), int(endpoint[2])), timeout=0.2):
+            pass
+        start_watcher(member, blocking=False)
+    except OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError:
+        # A confirmed post stays successful even if recovery fails.
+        with contextlib.suppress(OSError, ValueError):
+            print("Could not restart Antigravity delivery. Check workstream-thread status.", file=sys.stderr)
+
+
 def codex_queue_available(session: str) -> bool:
     home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     db = home / "queue_1.sqlite"
@@ -2470,6 +2566,10 @@ def codex_queue_available(session: str) -> bool:
         return True
     with contextlib.closing(sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
         return conn.execute("SELECT 1 FROM queued_items WHERE thread_id = ? LIMIT 1", (session,)).fetchone() is None
+
+
+class SessionEnded(Exception):
+    """Stop a detached watcher without pausing the subscription."""
 
 
 class DeliveryError(RuntimeError):
@@ -2624,7 +2724,7 @@ def command_app() -> App:
             "catch-up",
             "[THREAD]",
             f"{HISTORY_FLAGS} {SESSION_FLAGS} mark_read",
-            "Print unread history. Only --mark-read writes to "
+            "Print unread history. A live agy session can restore its enabled watcher. Only --mark-read writes to "
             "${XDG_STATE_HOME:-$HOME/.local/state}/plannotator-workstreams/bookmarks/.",
         ),
         ("start", "THREAD", SESSION_FLAGS, "Start a detached Codex or Antigravity watcher."),
@@ -3064,6 +3164,8 @@ def main() -> None:
                 f"Unconfirmed post to {a.thread} in {reg['project']}. "
                 "Check thread history before retrying with the same --key."
             )
+        if host == "agy" and journal:
+            recover_agy_watcher(a.thread, session, Path(journal))
         if not a.quiet:
             sys.stdout.write(sent.stdout)
     elif a.action == "stop":
@@ -3089,60 +3191,11 @@ def main() -> None:
         if not (member / "enabled").is_file():
             raise ValueError("Join this thread first")
         if a.action == "start":
-            address = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
-            if host == "agy" and not (address and os.environ.get("ANTIGRAVITY_CSRF_TOKEN")):
-                raise ValueError(
-                    "Start the watcher from the current Antigravity session. "
-                    "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are required."
-                )
-            start_gate = lock(member / "watch-start.lock") if host == "agy" else contextlib.nullcontext()
-            with start_gate, (member / "watch.lock").open("a+") as guard, (member / "delivery.log").open("a") as out:
-                try:
-                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    if host != "agy" or watcher_status(member) != "stale":
-                        print("A watcher is already running for this session and thread.")
-                        return
-                    with lock(member / "watch-delivery.lock"):
-                        stop_stale_agy_watcher(member, a.thread, session)
-                        deadline = time.monotonic() + 2
-                        while True:
-                            try:
-                                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                                break
-                            except BlockingIOError:
-                                if time.monotonic() >= deadline:
-                                    raise ValueError(
-                                        "Stale Antigravity watcher did not release its lock. Retry start."
-                                    ) from None
-                                time.sleep(0.05)
-                if host == "agy":
-                    (member / "watcher.json").unlink(missing_ok=True)
-                proc = subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-I",
-                        "-B",
-                        "-m",
-                        "plannotator_workstreams.team",
-                        "serve",
-                        a.thread,
-                        "--host",
-                        host,
-                        "--session",
-                        session,
-                        "--lock-fd",
-                        str(guard.fileno()),
-                    ],
-                    pass_fds=(guard.fileno(),),
-                    start_new_session=True,
-                    stdin=subprocess.DEVNULL,
-                    stdout=out,
-                    stderr=out,
-                )
-                if host == "agy" and address and AGY_LS_ADDRESS.fullmatch(address):
-                    save(member / "watcher.json", {"ls_address": address, "pid": proc.pid})
-            print(f"Watcher PID {proc.pid}. Delivery log: {member / 'delivery.log'}")
+            pid = start_watcher(member)
+            if pid is None:
+                print("A watcher is already running or delivery was paused.")
+            else:
+                print(f"Watcher PID {pid}. Delivery log: {member / 'delivery.log'}")
             return
         try:
             enabled = member / "enabled"
@@ -3163,12 +3216,30 @@ def main() -> None:
                     loaded,
                     fd,
                 )
+                registration = json.loads((member / "registration.json").read_text())
+
+                def presence() -> bool | None:
+                    try:
+                        return is_session_live(registration)
+                    except OSError:
+                        return None  # An unreadable marker proves neither presence nor absence.
+
+                def poll_watcher() -> None:
+                    # A brief lock gap during native startup or handover is inconclusive.
+                    missing = False
+                    while enabled.is_file() and not (live := presence()):
+                        if missing and live is False:
+                            raise SessionEnded
+                        missing = live is False
+                        time.sleep(3)
+                    reload.poll()
+
                 ready = (lambda: codex_queue_available(session)) if host == "codex" else None
                 gate = task.parent / f"codex-{session}.lock" if ready else member / "watch-delivery.lock"
                 log_full = False
                 while enabled.exists():
                     batch = retry_watcher_state(
-                        lambda: wait_batch(member, ready, should_reload=reload.poll), enabled=enabled
+                        lambda: wait_batch(member, ready, should_reload=poll_watcher), enabled=enabled
                     )
                     if batch:
                         with contextlib.ExitStack() as delivery:
@@ -3176,7 +3247,7 @@ def main() -> None:
                                 break
                             if not enabled.exists():
                                 break
-                            if ready is not None and not ready():
+                            if not presence() or (ready is not None and not ready()):
                                 continue
                             receipt = deliver(host, session, batch)
                             # A pause disables new sends but must not release the locks
@@ -3193,6 +3264,8 @@ def main() -> None:
                                         watcher_log("Watcher delivery log storage is full (ENOSPC).", sys.stderr)
                             else:
                                 log_full = False
+        except SessionEnded:
+            return
         except (
             OSError,
             ValueError,

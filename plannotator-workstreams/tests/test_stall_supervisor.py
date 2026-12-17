@@ -784,6 +784,67 @@ def test_stale_watcher_file_with_no_held_lock_prevents_send(running):
     send.assert_not_called()
 
 
+@pytest.mark.parametrize("watcher", ["stopped", "stale"])
+def test_agy_alert_confirms_outage_once_until_recovery(running, watcher, monkeypatch):
+    worker, root, member, _, _, clock, send, guard = running
+    if watcher == "stale":
+        team.save(member / "watcher.json", {"pid": os.getpid(), "ls_address": "127.0.0.1:1"})
+        monkeypatch.setattr(team.socket, "create_connection", Mock(side_effect=ConnectionRefusedError))
+    else:
+        fcntl.flock(guard, fcntl.LOCK_UN)
+    assert worker.tick(None) == (None, True)
+    send.assert_not_called()
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    worker.tick(None)
+    payload = send.call_args.args[0]
+    assert payload["body"].startswith(f"To: person\n\nAntigravity push watcher {watcher}.")
+    assert f"workstream-thread start {THREAD} --host agy" in payload["body"]
+    assert "127.0.0.1" not in str(payload)
+    assert team.STALL_ADVISORY_SEGMENT in payload["idempotency_key"]
+    resumed = stalls.Supervisor(THREAD, root, root)
+    for _ in range(2):
+        clock.now.return_value += stalls.MIN_SAMPLE_GAP
+        resumed.tick(None)
+    send.assert_called_once()
+    (member / "watcher.json").unlink(missing_ok=True)
+    fcntl.flock(guard, fcntl.LOCK_EX)
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+    resumed.tick(None)
+    fcntl.flock(guard, fcntl.LOCK_UN)
+    for _ in range(2):
+        clock.now.return_value += stalls.MIN_SAMPLE_GAP
+        resumed.tick(None)
+    assert send.call_count == 2
+    assert send.call_args.args[0]["idempotency_key"] != payload["idempotency_key"]
+
+
+@pytest.mark.parametrize("reason", ["offline", "paused", "uncertain", "recovered", "resolved"])
+def test_agy_outage_cannot_alert_after_final_window_changes(running, reason, monkeypatch):
+    worker, _, member, _, window, clock, send, guard = running
+    fcntl.flock(guard, fcntl.LOCK_UN)
+    worker.tick(None)
+    clock.now.return_value += stalls.MIN_SAMPLE_GAP
+
+    def final_read(*args):
+        if team.read_window_decisions.call_count == 3:
+            if reason == "paused":
+                (member / "enabled").unlink()
+            elif reason == "offline":
+                monkeypatch.setattr(workstream_health, "is_session_live", lambda _: False)
+            elif reason == "uncertain":
+                monkeypatch.setattr(workstream_health, "is_session_live", Mock(side_effect=PermissionError))
+            elif reason == "recovered":
+                fcntl.flock(guard, fcntl.LOCK_EX)
+            else:
+                return window | {"resolved_at": NOW.isoformat()}
+        return window
+
+    team.read_window_decisions.side_effect = final_read
+    assert worker.tick(None) == (None, True)
+    assert team.read_window_decisions.call_count == 3
+    send.assert_not_called()
+
+
 def test_unassigned_topic_routes_to_unique_live_facilitator(running):
     worker, _, _, _, window, clock, send, _ = running
     window["messages"][0]["body"] = "T1: Candidate — Verify the result → FIX"

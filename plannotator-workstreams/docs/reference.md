@@ -25,10 +25,10 @@ workstream resume 'My task thread' --project "$PROJECT"
 ```
 
 - Running `workstream start` without `--host` or `--session` flags launches installed hosts missing from the thread. It creates a missing named thread in the resolved project (the main checkout by default when launched from a linked worktree). An agent launching teammates selects only the other hosts.
-- `workstream list` sorts active streams by latest Inbox post; `--all` includes archived streams.
+- `workstream list` sorts active streams by latest Inbox post. Add `--all` for archived streams. A host is `live` if any enabled session is present, `offline` if all enabled sessions are closed, `unknown` if presence is uncertain, or `paused` if none is enabled.
 - `workstream status`, `pause`, and `resume` resolve names or IDs across projects.
 - `workstream pause` stops wakes and disables stall supervision (even when pausing one host) while preserving read cursors. A participating host records the [pause handoff](../src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) and closes its pane separately.
-- `workstream resume` reopens paused sessions using the native session's launch directory when available, then the saved join directory or project; pass `--cwd HOST=DIR` to override. A selected, enabled Codex or Antigravity session with a stopped or stale watcher is prompted to restart delivery from its resumed pane and catch up from its saved cursor.
+- `workstream resume` reopens closed sessions in their native launch directory, falling back to the saved join directory or project. Pass `--cwd HOST=DIR` to override. Codex and Antigravity get a prompt to start delivery and catch up from their saved cursor. Claude uses its plugin. Already active sessions stay open, with reconnect commands printed for paused or broken delivery.
 
 Run `workstream start --help`, `workstream pause --help`, or `workstream resume --help` for the complete option lists (`--host`, `--session`, `--cwd`, `--layout`, `--agy-model`, `--task`, `--dry-run`, `--no-codex-memory`, and `--project`).
 
@@ -112,7 +112,7 @@ Run `workstream status THREAD --json` for the bumped-schema diagnostic payload (
 - Attempts stay at least 15 minutes apart. A source keeps its first attempted recipient, and an unconfirmed send retries with the same key while it still qualifies.
 - `workstream pause` disables supervision even when pausing one host; resolving the Inbox thread ends its supervisor. Check the thread's `stall.log` in Workstreams state for sampling or delivery errors.
 
-The supervisor can send one Inbox alert for an unrecovered sign-in failure on the workstream's current Codex session. It verifies the session and Inbox window before sending. Paused or resolved work and open or uncertain native person questions suppress the alert. A verified successful turn allows a later outage to alert again.
+The supervisor can send one Inbox alert per outage for a Codex sign-in failure or a live Antigravity session whose enabled push watcher stays stopped or stale across two samples at least 30 seconds apart. It verifies the current session and Inbox window before sending. Paused or resolved work and open or uncertain native person questions suppress the alert. A successful Codex turn or a running Antigravity watcher allows a later outage to alert again.
 
 Ordinary silence, open handoffs, incomplete coverage, and ambiguous or superseded session attribution remain available in `workstream status`. A stopped or stale push watcher on an enabled Codex or Antigravity session makes its idle evidence unknown. Bounded status checks whether the watcher holds its lock. Full Health sampling (`workstream status --json`) can also detect a stale Antigravity connection. Claude delivery is session-managed.
 
@@ -180,6 +180,8 @@ Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` â
 
 - **Creating a missing thread:** Call `send_message` with `thread`, `project_path`, and a stable `idempotency_key` (use the workspace symlink if the canonical project path is rejected; CLI fallback: `plannotator inbox call ACTION -`).
 - **Auto-detection fallback:** Add `--session UUID --log PATH` to `workstream-thread join` only if auto-detection fails.
+- **Closed panes.** Detached watchers exit after confirming the native session is offline. Registration, delivery settings and pending batches survive. Run `workstream resume` to reopen the sessions.
+- **Antigravity recovery.** A successful `post` or thread-specific `catch-up` in the registered live Antigravity session tries to restart its enabled watcher with the current server environment. Paused subscriptions stay paused.
 - **Stale Antigravity watcher:** A `stale` Antigravity watcher still holds its lock against a changed or unreachable serverâ€”from the current Antigravity session, run `workstream-thread start "$THREAD_ID" --host agy` to replace it while retaining its cursor and any pending batch. After a delivery or CSRF failure, check whether the batch reached the destination before retrying. For an older watcher without server metadata, run `workstream-thread stop "$THREAD_ID" --host agy`, wait for exit, then rejoin and start from the current session.
 - **Disk full:** Push watchers back off and retry local state writes. Stopping disables new sends immediately. If the host already accepted a batch, the watcher keeps its lock until it can save acknowledgement. If the watcher was killed before it could save, check whether the pending batch reached the host before restarting.
 
@@ -209,7 +211,7 @@ Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` â
 
 ## Catch-up bookmarks
 
-Plain `workstream-thread catch-up` is read-only. Passing `--mark-read` creates `bookmarks/` in the [Workstreams state directory](#global-workstreams-settings) and advances the saved cursor in a hashed `<sha256>.json` file for the project, thread, host, and native session (see `workstream-thread catch-up --help`). If a sandbox blocks that path, request access or omit `--mark-read` (or use `workstream-thread history` / `read_thread`).
+Plain `workstream-thread catch-up` leaves the bookmark unchanged. For a read without [watcher recovery](#manual-join-and-watcher-recovery), use `workstream-thread history`. Passing `--mark-read` creates `bookmarks/` in the [Workstreams state directory](#global-workstreams-settings) and advances the saved cursor in a hashed `<sha256>.json` file for the project, thread, host, and native session (see `workstream-thread catch-up --help`). If a sandbox blocks that path, request access or omit `--mark-read` (or use `workstream-thread history` / `read_thread`).
 
 ---
 

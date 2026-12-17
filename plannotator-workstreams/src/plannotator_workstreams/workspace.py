@@ -392,7 +392,27 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                 ) from exc
             native_session = {"host": host, "session": sid, "log": str(log)}
         if native_session and not args.dry_run and is_session_live(native_session):
-            print(f"{host} {sid} is already active. Close it before resuming.", file=sys.stderr)
+            message = f"{host} {sid} is already active."
+            commands = []
+            if args.action == "resume" and registration and thread and sid:
+                member = team.roster_dir(thread) / host / sid
+                project_arg = shlex.quote(str(project_path))
+                if not (member / "enabled").is_file():
+                    message += " Delivery is paused."
+                    commands.append(f"workstream-thread join {thread} --host {host} --project {project_arg}")
+                elif host in team.STALL_WATCH_HOSTS and (watcher := team.watcher_status(member)) != "running":
+                    message += f" Push watcher {watcher}."
+                else:
+                    print(message, file=sys.stderr)
+                    continue
+                if host in team.STALL_WATCH_HOSTS:
+                    commands.append(f"workstream-thread start {thread} --host {host}")
+                commands.append(f"workstream-thread catch-up {thread} --host {host} --project {project_arg}")
+                message += f" To reconnect, run in the pane where {team.HOSTS[host]} equals {sid}:\n  "
+                message += " && ".join(commands)
+            else:
+                message += " Close it before resuming."
+            print(message, file=sys.stderr)
             continue
         cwd = directories.get(host)
         if cwd:
@@ -536,7 +556,9 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                     f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
                     "Restore this session's subscription and catch up from its saved cursor."
                 )
-            elif args.action == "resume" and host in ("codex", "agy") and team.watcher_status(member) != "running":
+            elif args.action == "resume" and host in team.STALL_WATCH_HOSTS:
+                # The old watcher can still hold its lock while the pane is offline.
+                # Idempotent start in the resumed pane closes the plan/exit race.
                 prompt = (
                     f"Use plannotator-workstreams in {project_arg}. "
                     f"Only if this pane's {team.HOSTS[host]} equals {sid}, "
@@ -701,7 +723,7 @@ def launch_panes(
 
 def registered_workstreams(
     project: Path | None = None, *, include_resolved: bool = True
-) -> list[tuple[str, str, str, str, datetime | None]]:
+) -> list[tuple[str, str, dict[str, list[LaunchRegistration]], str, datetime | None]]:
     project = project.expanduser().resolve() if project else None
     histories = {}
     updates = {}
@@ -715,7 +737,9 @@ def registered_workstreams(
         entry = streams.setdefault((str(root), thread), (registration["journal"], {}))
         hosts = entry[1]
         host = registration["host"]
-        hosts[host] = hosts.get(host, False) or (path.parent / "enabled").is_file()
+        enabled = hosts.setdefault(host, [])
+        if (path.parent / "enabled").is_file():
+            enabled.append(registration)
 
     rows = []
     for (root, thread), (journal, hosts) in streams.items():
@@ -741,14 +765,27 @@ def registered_workstreams(
         if record.get("resolved_at") and not include_resolved:
             continue
         title = " ".join((record.get("thread_name") or record.get("subject") or thread).split())
-        joined = ", ".join(host if enabled else f"{host} (paused)" for host, enabled in sorted(hosts.items()))
-        rows.append((title, root, joined, thread, updates[journal].get(thread)))
+        rows.append((title, root, hosts, thread, updates[journal].get(thread)))
     return rows
 
 
 def workstream_list_rows(project: Path | None = None, *, include_resolved: bool = False) -> list[WorkstreamListRow]:
-    rows = sorted(registered_workstreams(project, include_resolved=include_resolved), key=lambda row: row[:4])
+    rows = []
     oldest = datetime.min.replace(tzinfo=UTC)
+    for title, root, hosts, thread, updated in registered_workstreams(project, include_resolved=include_resolved):
+        joined = []
+        for host, enabled in sorted(hosts.items()):
+            presence = "offline" if enabled else "paused"
+            for registration in enabled:
+                try:
+                    if is_session_live(registration):
+                        presence = "live"
+                        break
+                except OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError:
+                    presence = "unknown"
+            joined.append(f"{host} ({presence})")
+        rows.append((title, root, ", ".join(joined), thread, updated))
+    rows.sort(key=lambda row: row[:4])
     rows.sort(key=lambda row: row[4] or oldest, reverse=True)
     return [
         (updated.astimezone().strftime("%Y-%m-%d %H:%M") if updated else "—", title, root, hosts, thread)
@@ -771,7 +808,7 @@ def list_workstreams(project: Path | None, *, include_resolved: bool = False) ->
             label = Text(title, style="bold")
             label.append(f"\n{thread}", style="dim")
             joined = Text(", ").join(
-                Text(host, style="yellow" if host.endswith(" (paused)") else "") for host in hosts.split(", ")
+                Text(host, style="" if host.endswith(" (live)") else "yellow") for host in hosts.split(", ")
             )
             table.add_row(updated, label, Text(project_path), joined)
         Console(highlight=False).print(table)

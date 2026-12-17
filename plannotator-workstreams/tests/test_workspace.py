@@ -459,7 +459,6 @@ class WorkspaceTest(unittest.TestCase):
         run.assert_not_called()
 
     def test_exact_resume_by_name_and_per_host_directory(self):
-        self.patch(workspace.team, "watcher_status", return_value="running")
         first_dir = self.root / "one host's checkout"
         first_dir.mkdir()
         second_dir = self.root / "override"
@@ -470,8 +469,13 @@ class WorkspaceTest(unittest.TestCase):
         aliased.symlink_to(first_dir)
         agy_id = self.register("agy", aliased)
         plan = self.plan("resume", thread=self.title, cwd=[f"claude={second_dir}"])
+        commands = [(label, shlex.split(cmd)) for label, cmd in plan]
+        codex, _, agy = [args for _, args in commands]
+        self.assertIn(f"workstream-thread start {self.thread} --host codex", codex.pop())
+        self.assertIn(f"workstream-thread start {self.thread} --host agy", agy.pop())
+        self.assertEqual(agy.pop(), "--prompt-interactive")
         self.assertEqual(
-            [(label, shlex.split(cmd)) for label, cmd in plan],
+            commands,
             [
                 (
                     f"{self.title} (codex)",
@@ -537,14 +541,13 @@ class WorkspaceTest(unittest.TestCase):
         )
 
     def test_ambiguous_session_requires_explicit_selection(self):
-        self.patch(workspace.team, "watcher_status", return_value="running")
         self.register("codex", self.root)
         chosen = self.register("codex", self.root)
         self.register("claude", self.root)
         with self.assertRaisesRegex(ValueError, "Choose a registered codex"):
             self.plan("resume")
         ((_, cmd),) = self.plan("resume", session=[f"codex={chosen}"])
-        self.assertEqual(shlex.split(cmd)[-1], chosen)
+        self.assertEqual(shlex.split(cmd)[-2], chosen)
 
     def test_new_agents_receive_join_prompt_and_bypass_permissions(self):
         alias = self.root / "project alias"
@@ -1099,9 +1102,9 @@ class WorkspaceTest(unittest.TestCase):
                         workspace.team.save(member / "watcher.json", {"pid": os.getpid(), "ls_address": "127.0.0.1:1"})
                         with patch.object(workspace.team.socket, "create_connection", side_effect=OSError):
                             self.assertEqual(plan(host, sid), stopped)
-                self.assertEqual(running[-1], sid)
+                self.assertEqual(stopped, running)
                 if host == "claude":
-                    self.assertEqual(stopped, running)
+                    self.assertEqual(running[-1], sid)
                 else:
                     self.assertIn(f"{workspace.team.HOSTS[host]} equals {sid}", stopped[-1])
                     self.assertIn(f"workstream-thread start {self.thread} --host {host}", stopped[-1])
@@ -1109,6 +1112,50 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertFalse(paused_enabled.exists())
                 self.assertEqual(cursor.read_text(), '{"offset": 412, "pending": {"token": "prior"}}')
         self.stall_start.assert_not_called()
+
+    def test_active_resume_prints_reconnect_commands_without_enabling_or_launching(self):
+        workspace.is_session_live.return_value = True
+        for host in workspace.team.HOSTS:
+            sid = self.register(host, self.root)
+            enabled = workspace.team.roster_dir(self.thread) / host / sid / "enabled"
+            for state in ("running", "stopped", "stale", "paused"):
+                with (
+                    self.subTest(host=host, state=state),
+                    patch.object(workspace.team, "watcher_status", return_value=state),
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    if state == "paused":
+                        enabled.unlink()
+                    self.assertEqual(self.plan("resume", host=[host]), [])
+                    self.assertEqual(enabled.exists(), state != "paused")
+                    text = stderr.getvalue()
+                    self.assertIn(f"{sid} is already active", text)
+                    if state == "running" or (host == "claude" and state != "paused"):
+                        self.assertNotIn("workstream-thread", text)
+                        continue
+                    self.assertIn(f"{workspace.team.HOSTS[host]} equals {sid}", text)
+                    commands = shlex.split(text.splitlines()[-1])
+                    self.assertEqual("join" in commands, state == "paused")
+                    self.assertEqual("start" in commands, host != "claude")
+                    self.assertEqual(
+                        commands[-6:], ["catch-up", self.thread, "--host", host, "--project", str(self.root)]
+                    )
+
+    def test_list_reports_any_live_enabled_session_and_distinguishes_uncertain_presence(self):
+        self.register("codex")
+        live = self.register("codex")
+        self.register("agy")
+        paused = self.register("agy")
+        (workspace.team.roster_dir(self.thread) / "agy" / paused / "enabled").unlink()
+        self.register("claude")
+
+        def presence(reg):
+            if reg["host"] == "claude":
+                raise PermissionError
+            return reg["session"] in {live, paused}
+
+        workspace.is_session_live.side_effect = presence
+        self.assertEqual(workspace.workstream_list_rows()[0][3], "agy (offline), claude (unknown), codex (live)")
 
     def test_resuming_a_paused_session_restores_its_subscription(self):
         sid = self.register("agy", self.root)
@@ -1139,7 +1186,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(len(rows), 3)
         self.assertTrue(rows[0].startswith("UPDATED (LOCAL)"))
         self.assertIn(self.title, rows[1])
-        self.assertIn("claude (paused), codex", rows[1])
+        self.assertIn("claude (paused), codex (offline)", rows[1])
         self.assertIn(self.thread, rows[1])
         self.assertIn("Another workstream", rows[2])
         self.assertIn(str(second_project), rows[2])
@@ -1584,7 +1631,6 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn(self.thread, output.getvalue())
 
     def test_resume_rejects_ambiguous_names_without_project(self):
-        self.patch(workspace.team, "watcher_status", return_value="running")
         self.register("codex", self.root)
         project = self.root / "another project"
         project.mkdir()
@@ -1593,4 +1639,4 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Use a thread ID or --project"):
             self.plan("resume", thread=self.title, project=None)
         ((_, command),) = self.plan("resume", thread="msg_second", project=None)
-        self.assertEqual(shlex.split(command)[-1], sid)
+        self.assertEqual(shlex.split(command)[-3], sid)

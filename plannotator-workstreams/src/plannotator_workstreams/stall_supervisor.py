@@ -195,6 +195,7 @@ class Supervisor:
         self.inbox = data / "inbox" / "inbox.json"
         self.data = data
         self.problem: tuple[str, datetime] | None = None
+        self.agy_outage: tuple[str, str, datetime] | None = None
 
     def window(self) -> team.InboxThread:
         """Repeat the same verified projection for the sample and both final send gates."""
@@ -266,7 +267,8 @@ class Supervisor:
         )
         degraded = observation["state"] == "active" and observation.get("idle") == "unknown" and not covered
         reason = "Stall supervision cannot verify native idle coverage." if degraded else None
-        self.advise(thread, journal, observation, epoch, sampled_at)
+        for host in team.STALL_WATCH_HOSTS:
+            self.advise(thread, journal, observation, epoch, sampled_at, host)
         sample = self.sample(thread, journal, epoch, observation, sampled_at)
         if sample is None:
             return None, True, reason
@@ -303,22 +305,39 @@ class Supervisor:
                     team.save(self.path, state)
 
     def advise(
-        self, thread: team.InboxThread, journal: Path, observation: dict[str, Any], epoch: str, sampled_at: datetime
+        self,
+        thread: team.InboxThread,
+        journal: Path,
+        observation: dict[str, Any],
+        epoch: str,
+        sampled_at: datetime,
+        host: str,
     ) -> None:
-        if observation["state"] != "active" or observation.get("person_wait"):
+        row = next((item for item in observation.get("hosts", ()) if item["host"] == host), {})
+        session = row.get("current_session")
+        if observation["state"] != "active" or observation.get("person_wait") or not session:
+            if host == "agy":
+                self.agy_outage = None
             return
         source = observation["source"]
         if not team.THREAD_ID.fullmatch(source):
             return
-        codex = next((row for row in observation.get("hosts", ()) if row["host"] == "codex"), {})
-        session = codex.get("current_session")
-        if not session:
-            return
-        owner = Owner("codex", session)
-        enabled = self.roster / owner.host / owner.session / "enabled"
-        failed = next((item for item in codex.get("auth_failures", ()) if item.get("session") == session), {})
-        failed_at = stamp(failed.get("at")) if failed.get("kind") == "unauthorized" else None
-        recovered = stamp(codex.get("successful_turns", {}).get(session))
+        owner = Owner(host, session)
+        enabled = self.roster / host / session / "enabled"
+        if host == "agy":
+            watcher = row.get("live_watcher")
+            prior, self.agy_outage = self.agy_outage, None
+            if watcher in {"stale", "stopped"}:
+                self.agy_outage = epoch, session, sampled_at
+                if (
+                    not prior
+                    or prior[:2] != (epoch, session)
+                    or not MIN_SAMPLE_GAP <= sampled_at - prior[2] <= MAX_SAMPLE_GAP
+                ):
+                    return
+            elif watcher != "running":
+                return
+        key = f"agy/{session}" if host == "agy" else session
         with team.lock(self.gate):
             state = lease_state(self.path, self.project)
             if (
@@ -327,12 +346,25 @@ class Supervisor:
             ):
                 return
             advisories = state.get("advisories", {})
-            previous = advisories.get(session)
-            began = stamp(previous["at"]) if previous else None
-            recovery_seen = began is not None and recovered is not None and began < recovered <= sampled_at
-            failure_seen = (
-                failed_at is not None and failed_at <= sampled_at and (not recovered or recovered < failed_at)
-            )
+            previous = advisories.get(key)
+            if host == "agy":
+                recovery_seen = bool(previous) and watcher == "running"
+                failure_seen = watcher in {"stale", "stopped"}
+                failed_at = sampled_at
+                body = (
+                    f"To: person\n\nAntigravity push watcher {watcher}. "
+                    f"Run workstream-thread start {self.thread} --host agy in the active Antigravity session."
+                )
+            else:
+                failed = next((item for item in row.get("auth_failures", ()) if item.get("session") == session), {})
+                failed_at = stamp(failed.get("at")) if failed.get("kind") == "unauthorized" else None
+                recovered = stamp(row.get("successful_turns", {}).get(session))
+                began = stamp(previous["at"]) if previous else None
+                recovery_seen = began is not None and recovered is not None and began < recovered <= sampled_at
+                failure_seen = (
+                    failed_at is not None and failed_at <= sampled_at and (not recovered or recovered < failed_at)
+                )
+                body = "To: person\n\nCodex authentication failed. Sign in again in Codex, then resume this workstream."
             if not enabled.is_file() or not (
                 recovery_seen or failure_seen and (not previous or not previous.get("receipt"))
             ):
@@ -344,15 +376,15 @@ class Supervisor:
             if reread is None:
                 return
             fresh, fresh_at = reread
-            verified = next((row for row in fresh.get("hosts", ()) if row["host"] == "codex"), {})
+            verified = next((row for row in fresh.get("hosts", ()) if row["host"] == host), {})
             retired = set(fresh.get("retired_sessions", ()))
             registered = {
                 row
                 for row in registrations(self.thread, journal, project=self.project).values()
-                if row.host == "codex" and (row.host, row.session) not in retired
+                if row.host == host and (row.host, row.session) not in retired
             }
             try:
-                enabled_codex = enabled_owners(self.roster, hosts=("codex",))
+                enabled_host = enabled_owners(self.roster, hosts=(host,))
             except OSError:
                 return
             if (
@@ -360,29 +392,33 @@ class Supervisor:
                 or fresh.get("person_wait")
                 or verified.get("current_session") != session
                 or registered != {owner}
-                or enabled_codex != {owner}
+                or enabled_host != {owner}
                 or not timedelta(0) <= datetime.now(UTC) - sampled_at <= MAX_SAMPLE_AGE
             ):
                 return
+            if host == "agy" and verified.get("live_watcher") != watcher:
+                return
             if recovery_seen:
-                confirmed = stamp(verified.get("successful_turns", {}).get(session))
-                if confirmed is None or recovered is None or not recovered <= confirmed <= fresh_at:
-                    return
-                del advisories[session]
+                if host == "codex":
+                    confirmed = stamp(verified.get("successful_turns", {}).get(session))
+                    if confirmed is None or recovered is None or not recovered <= confirmed <= fresh_at:
+                        return
+                del advisories[key]
                 team.save(self.path, state)
                 previous = None
-            if failed_at is None or not failure_seen or failed not in verified.get("auth_failures", ()):
+            if (
+                failed_at is None
+                or not failure_seen
+                or (host == "codex" and failed not in verified.get("auth_failures", ()))
+            ):
                 return
             if previous is None:
                 previous = {
                     "at": failed_at.isoformat(),
                     "key": f"{team.STALL_KEY_PREFIX}{self.thread}/{source}{team.STALL_ADVISORY_SEGMENT}{uuid4()}",
-                    "body": (
-                        "To: person\n\nCodex authentication failed. "
-                        "Sign in again in Codex, then resume this workstream."
-                    ),
+                    "body": body,
                 }
-                state.setdefault("advisories", {})[session] = previous
+                state.setdefault("advisories", {})[key] = previous
                 team.save(self.path, state)
             previous["receipt"] = self.send(previous["key"], previous["body"], "advisory")
             team.save(self.path, state)

@@ -272,7 +272,9 @@ class PostLintTest(unittest.TestCase):
                 self.assertEqual(team.post_lint(draft), warnings)
                 self.assertEqual(len(warnings), 1)
                 self.assertTrue(warnings[0].startswith(hint))
-        self.assertTrue(any("same-message Piece round Driver" in line for line in team.post_lint(f"{capture}\n{driver}")))
+        self.assertTrue(
+            any("same-message Piece round Driver" in line for line in team.post_lint(f"{capture}\n{driver}"))
+        )
         for body in (
             capture,
             f"Topic: T1\n{headers}\n{capture}\nDriver: Choose one.",
@@ -990,6 +992,124 @@ class SharedThreadTest(unittest.TestCase):
         self.assertIn("[truncated] 5 more addressed posts", batch["text"])
         self.assertIn("burst19", json.loads((member / "cursor.json").read_text())["seen"])
 
+    def test_serve_releases_lock_after_session_closes_without_consuming_pending_batch(self):
+        self.post("msg_pending")
+        for host in ("agy", "codex"):
+            session = self.ids[host]
+            member = team.roster_dir(self.thread) / host / session
+            team.wait_batch(member)
+            saved = {path: path.read_bytes() for path in member.glob("*.json")}
+            with (
+                self.subTest(host=host),
+                patch.object(team, "is_session_live", side_effect=[True, False, False, False]),
+                patch.object(team, "codex_queue_available", return_value=True),
+                patch.object(team, "deliver") as deliver,
+                patch.object(team.time, "sleep") as sleep,
+            ):
+                self.cli("serve", "--host", host, "--session", session)
+                deliver.assert_not_called()
+                sleep.assert_called_once()
+                self.assertEqual(team.watcher_status(member), "stopped")
+                self.assertTrue((member / "enabled").is_file())
+                self.assertEqual({path: path.read_bytes() for path in member.glob("*.json")}, saved)
+
+    def test_idle_serve_rechecks_presence_on_timeout_and_survives_transient_gap(self):
+        session = self.ids["agy"]
+        member = team.roster_dir(self.thread) / "agy" / session
+        with (
+            patch.object(team, "is_session_live", side_effect=[False, PermissionError, False, True, False, False]),
+            patch.object(team.time, "sleep") as sleep,
+            patch.object(team.select, "kqueue") as queue,
+        ):
+            queue.return_value.control.return_value = []
+            self.cli("serve", "--host", "agy", "--session", session)
+            self.assertEqual(sleep.call_count, 4)
+            queue.return_value.control.assert_called_with(None, 2, team.RELOAD_POLL_SECONDS)
+            self.assertTrue((member / "enabled").is_file())
+
+    def test_agy_catch_up_and_post_restart_only_enabled_live_conversation_without_leaking_secrets(self):
+        session = self.ids["agy"]
+        member = team.roster_dir(self.thread) / "agy" / session
+        env = {
+            "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:2222",
+            "ANTIGRAVITY_CSRF_TOKEN": "fixture-only",
+            "ANTIGRAVITY_CONVERSATION_ID": session,
+        }
+        self.post("msg_pending")
+        team.wait_batch(member)
+        cursor = (member / "cursor.json").read_bytes()
+        args = "--host", "agy", "--session", session
+        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread})
+        with (
+            patch.dict(os.environ, env),
+            patch.object(team, "journal_for", return_value=self.journal),
+            patch.object(team, "is_session_live", return_value=True) as live,
+            patch.object(team.socket, "create_connection") as connection,
+            patch.object(team.subprocess, "Popen", return_value=Mock(pid=4242)) as spawn,
+            patch.object(team.subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            history = self.cli("catch-up", *args)
+            self.assertIn("msg_pending", history)
+            spawn.assert_called_once()
+            self.assertEqual(
+                team.agy_watcher_metadata(member), {"ls_address": env["ANTIGRAVITY_LS_ADDRESS"], "pid": 4242}
+            )
+            self.assertNotIn("fixture-only", str(spawn.call_args))
+            self.assertNotIn("fixture-only", (member / "watcher.json").read_text())
+            spawn.reset_mock()
+            for overrides in (
+                {"ANTIGRAVITY_CONVERSATION_ID": str(uuid4())},
+                {"ANTIGRAVITY_CSRF_TOKEN": ""},
+                {"ANTIGRAVITY_LS_ADDRESS": "bad-address"},
+            ):
+                with patch.dict(os.environ, overrides):
+                    self.assertEqual(self.cli("catch-up", *args), history)
+            live.return_value = False
+            self.cli("catch-up", *args)
+            live.return_value = True
+            with team.lock(member / "watch.lock"), patch.object(team.os, "kill") as probe:
+                self.cli("catch-up", *args)
+                probe.assert_called_once_with(4242, 0)
+            self.cli("stop", *args)
+            self.cli("catch-up", *args)
+            self.assertFalse((member / "enabled").exists())
+            spawn.assert_not_called()
+            (member / "enabled").touch()
+            with patch.object(sys, "stdin", io.StringIO("To: codex\nReview.")):
+                self.assertEqual(self.cli("post", *args, "--key", "posted"), receipt)
+            spawn.assert_called_once()
+            connection.side_effect = OSError("fixture-only")
+            with patch.object(sys, "stdin", io.StringIO("To: codex\nReview.")):
+                self.assertEqual(self.cli("post", *args, "--key", "second"), receipt)
+            self.assertEqual(send.call_count, 2)
+            self.assertIn("Could not restart", err.getvalue())
+            self.assertNotIn("fixture-only", err.getvalue())
+            self.assertEqual((member / "cursor.json").read_bytes(), cursor)
+
+    def test_catch_up_replaces_verified_stale_watcher_with_current_address(self):
+        session = self.ids["agy"]
+        member = team.roster_dir(self.thread) / "agy" / session
+        team.save(member / "watcher.json", {"pid": 4242, "ls_address": "localhost:1111"})
+        with (
+            patch.dict(
+                os.environ,
+                ANTIGRAVITY_LS_ADDRESS="localhost:2222",
+                ANTIGRAVITY_CSRF_TOKEN="fixture",
+                ANTIGRAVITY_CONVERSATION_ID=session,
+            ),
+            patch.object(team, "journal_for", return_value=self.journal),
+            patch.object(team, "is_session_live", return_value=True),
+            patch.object(team.socket, "create_connection"),
+            patch.object(team.subprocess, "Popen", return_value=Mock(pid=4343)) as spawn,
+            team.lock(member / "watch.lock") as guard,
+            patch.object(team, "stop_stale_agy_watcher", side_effect=lambda *_: guard.close()) as stop,
+        ):
+            self.cli("catch-up", "--host", "agy")
+            stop.assert_called_once_with(member, self.thread, session)
+            spawn.assert_called_once()
+            self.assertEqual(team.agy_watcher_metadata(member), {"ls_address": "localhost:2222", "pid": 4343})
+
     def test_start_runs_the_installed_watcher_module(self):
         with (
             patch.dict(
@@ -1246,6 +1366,7 @@ class SharedThreadTest(unittest.TestCase):
             log(message, stream)
 
         with (
+            patch.object(team, "is_session_live", return_value=True),
             patch.object(Path, "open", open_gate),
             patch.object(team.os, "replace", side_effect=replace_cursor),
             patch.object(team.time, "sleep", side_effect=pause_during_ack) as backoff,
@@ -1287,6 +1408,7 @@ class SharedThreadTest(unittest.TestCase):
         member = team.roster_dir(self.thread) / "agy" / session
         self.post("msg_deliver")
         serve = ("--host", "agy", "--session", session)
+        self.enterContext(patch.object(team, "is_session_live", return_value=True))
         for status, error in (
             (1, "rpc error: code = Unavailable desc = connection error: private-fixture-port"),
             (1, "rpc error: code = PermissionDenied desc = invalid private-fixture CSRF token"),

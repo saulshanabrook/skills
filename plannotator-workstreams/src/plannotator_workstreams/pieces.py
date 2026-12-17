@@ -77,12 +77,7 @@ def round_roster(driver: team.InboxMessage, topic: str, registered: Mapping[str,
     headers, *_ = team.record_headers(body)
     rounds, syntheses = headers.get("piece round", ()), headers.get("synthesis", ())
     topics = [resolve_driver_topic(driver, ref) for ref in headers.get("topic", ())]
-    if (
-        journal_owner(driver, registered) is None
-        or topics != [topic]
-        or len(rounds) != 1
-        or len(syntheses) != 1
-    ):
+    if journal_owner(driver, registered) is None or topics != [topic] or len(rounds) != 1 or len(syntheses) != 1:
         raise ValueError("Round requires a registered Driver with leading Topic, Piece round and Synthesis rows")
 
     contributors = []
