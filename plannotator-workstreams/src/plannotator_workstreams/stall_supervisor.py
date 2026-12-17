@@ -541,6 +541,8 @@ class Supervisor:
 
 
 def main() -> None:
+    # A detached supervisor outlives the launching pane. Probe the current watcher endpoint.
+    os.environ.pop("ANTIGRAVITY_LS_ADDRESS", None)
     thread, project, descriptor = sys.argv[1:]
     loaded = team.loaded_release_stamp()
     with os.fdopen(int(descriptor)) as guard:

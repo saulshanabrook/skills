@@ -1052,6 +1052,32 @@ def test_exact_implements_handoff_prevents_fallback_to_live_agy(implementation, 
         send.assert_not_called()
 
 
+def test_detached_supervisor_checks_reconnected_watcher_on_new_port(running, monkeypatch):
+    worker, _, member, _, _, clock, send, _ = running
+    monkeypatch.setenv(team.HOSTS["agy"], SID)
+    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:1111")
+    team.save(member / "watcher.json", {"pid": os.getpid(), "ls_address": "127.0.0.1:2222"})
+    connect = Mock(return_value=nullcontext())
+    monkeypatch.setattr(team.socket, "create_connection", connect)
+    assert team.watcher_status(member) == "stale"  # Inside the original pane, the address matters.
+    with (worker.roster / "stall-run.lock").open("a+") as handle:
+        descriptor = os.dup(handle.fileno())
+    monkeypatch.setattr(sys, "argv", ["stall_supervisor", THREAD, str(worker.project), str(descriptor)])
+    monkeypatch.setattr(stalls.subprocess, "check_output", lambda *args, **kwargs: str(worker.data))
+
+    def advance(_):
+        if clock.now() > NOW:
+            raise KeyboardInterrupt
+        clock.now.return_value += stalls.MIN_SAMPLE_GAP
+
+    monkeypatch.setattr(stalls, "sleep", advance)
+    with pytest.raises(KeyboardInterrupt):
+        stalls.main()
+    send.assert_called_once()
+    assert send.call_args.args[0]["body"].startswith("To: agy\n")  # Ordinary stall wake, no person alert.
+    assert connect.call_args.args[0] == ("127.0.0.1", 2222)
+
+
 def test_worker_logs_error_location_without_the_exception_message(running, monkeypatch, capsys):
     worker, *_ = running
     run_lock = worker.roster / "stall-run.lock"
