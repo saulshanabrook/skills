@@ -1,0 +1,4 @@
+interface:
+  display_name: "API Design Review"
+  short_description: "Critique APIs, contracts, and cross-module boundaries"
+  default_prompt: "Use $api-design-review to critique this API and boundary design, separating cheap cuts, structural simplifications, and genuine caller tradeoffs."
