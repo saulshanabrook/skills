@@ -30,6 +30,9 @@ MODELS = {
     "claude": re.compile(r"claude-(opus|sonnet|haiku|fable)-[0-9](?:-[0-9]{1,2})?(?:-[0-9]{8})?"),
     "agy": re.compile(
         r"gemini-[0-9](?:\.[0-9])?-(?:flash(?:-lite)?|pro|neon-(?:high|medium)|hydrogen-tiered-(?:high|xhigh))"
+        r"|gemini-(?:4-(?:neon|hydrogen)|helium)-(?:low|medium|high|xhigh)"
+        r"|gemini-helium-tiered-xhigh|gemini-pro-orchestrator(?:-neon)?"
+        r"|(?:gemini-4-carbon|claude-(?:opus|sonnet)-5-5)-(?:low|medium|high)"
     ),
 }
 CLAUDE_ALIASES = {"haiku", "sonnet", "opus", "fable", "inherit"}

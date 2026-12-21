@@ -256,6 +256,70 @@ class NativeUsageTests(unittest.TestCase):
         self.assertIsNone(self.snapshot()["nodes"][0]["planner_tool_calls"])
         self.assertIsNone(self.snapshot()["nodes"][0]["compactions"])
 
+    def test_agy_catalog_and_native_planner_models(self):
+        path = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
+        self.register("agy", path)
+        row = dict(type="PLANNER_RESPONSE", created_at=AT, step_index=0, input_tokens=4, output_tokens=1)
+        for model in (
+            # agy 1.6.1 models
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-low",
+            "gemini-4-carbon-medium",
+            "gemini-4-carbon-high",
+            "gemini-4-carbon-low",
+            "gemini-helium-high",
+            "gemini-helium-xhigh",
+            "gemini-helium-medium",
+            "gemini-helium-low",
+            "gemini-4-hydrogen-high",
+            "gemini-4-hydrogen-xhigh",
+            "gemini-4-hydrogen-medium",
+            "gemini-4-hydrogen-low",
+            "gemini-pro-orchestrator-neon",
+            "gemini-pro-orchestrator",
+            "claude-opus-5-5-low",
+            "claude-opus-5-5-medium",
+            "claude-opus-5-5-high",
+            "claude-sonnet-5-5-low",
+            "claude-sonnet-5-5-medium",
+            "claude-sonnet-5-5-high",
+            # Native tier resolutions
+            "gemini-3.5-flash-lite",
+            "gemini-4-hydrogen-tiered-high",
+            "gemini-4-hydrogen-tiered-xhigh",
+            "gemini-helium-tiered-xhigh",
+        ):
+            with self.subTest(model=model):
+                self.log(path, dict(row, model=model))
+                self.assertEqual(self.snapshot()["nodes"][0]["settings"], {"model": model})
+
+    def test_agy_redacts_near_misses_and_mixed_models(self):
+        path = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
+        self.register("agy", path)
+        row = dict(type="PLANNER_RESPONSE", created_at=AT, step_index=0, input_tokens=4, output_tokens=1)
+        for model in (
+            "gemini-4-carbon-xhigh",
+            "gemini-4-helium-high",
+            "gemini-5-hydrogen-low",
+            "gemini-helium-tiered-high",
+            "gemini-pro-orchestrator-carbon",
+            "claude-opus-5-5-xhigh",
+            "claude-sonnet-5-4-high",
+            "PRIVATE gemini-helium-high",
+            "gemini-helium-tiered-xhigh-PRIVATE",
+            "gemini-helium-medium gemini-4-neon-high",
+            "claude-sonnet-5-5-high\nPRIVATE",
+        ):
+            with self.subTest(model=model):
+                self.log(path, dict(row, model=model))
+                self.assertEqual(self.snapshot()["nodes"][0]["settings"], {})
+        first = dict(row, model="gemini-helium-high")
+        for second in ("gemini-helium-tiered-xhigh", "gemini-helium-PRIVATE"):
+            self.log(path, first, dict(row, step_index=1, model=second))
+            self.assertEqual(self.snapshot()["nodes"][0]["settings"], {})
+
     def test_agy_requested_tier_requires_dated_native_launch_with_exact_child_identity(self):
         root = self.home / "brain" / ROOT / ".system_generated/logs/transcript.jsonl"
         self.register("agy", root)

@@ -41,9 +41,9 @@ Route table pin 2026-12-14 (`post`/`piece` auto-stamp when omitted) requires a N
 | Frontier | `gpt-6.3-astra` xhigh | `fable` high | `inherit` (verified Neon-high parent only) |
 
 ### Codex
-Documentation checked 2026-12-14. Fallbacks: Mechanical → `gpt-6.2-sol` medium. Bounded → `gpt-6.3-astra` medium. Deep → `gpt-6.2-sol` high. Frontier → `gpt-6.2-astra` high. If neither Astra setting is available for Frontier, use `gpt-6.2-sol` xhigh.
+Documentation checked 2026-12-21. Fallbacks: Mechanical → `gpt-6.2-sol` medium. Bounded → `gpt-6.3-astra` medium. Deep → `gpt-6.2-sol` high. Frontier → `gpt-6.2-astra` high. If neither Astra setting is available for Frontier, use `gpt-6.2-sol` xhigh.
 
-Default the coordinating root to `medium`. It keeps `/goal` for bounded objectives spanning turns, handles Inbox and approvals, verifies and integrates returns, commissions independent review and owns publication. Honor the person's chosen settings throughout. Never reset a running root automatically.
+Default the coordinating root to `medium`. It handles Inbox and approvals, verifies and integrates returns, commissions independent review and owns publication. For bounded objectives spanning turns, use goal tools when available. Otherwise track progress in the thread. Honor the person's chosen settings throughout. Never reset a running root automatically.
 
 For substantial coupled implementation or debugging, Codex assigns one fresh builder child exclusive write access to the agreed paths. This needs no separate delegation approval. Honor explicit delegation restrictions and host or capacity limits. Choose its model and effort by the task's leaf. Keep trivial or tightly bounded edits local and commission independent review for nontrivial `FIX` work. Use `ultra` only with explicit delegation authority because it can delegate automatically.
 
@@ -52,13 +52,13 @@ Give Astra executable checks that can fail. Keep scripts first and noisy logs in
 Reserve `gpt-6.3-astra` at `persistent` for explicit escalation in a fresh child on a scoped task with long, repeated build/test/fix cycles and an automated check that can falsify the result. Keep it out of coordinator sessions and unchecked design work. The audit treats this adaptive single-turn effort as incomparable with fixed efforts.
 
 ### Claude Code
-Documentation checked 2026-11-30. Different-model children do not inherit parent effort; start Fable at `high` (`max` only with explicit request or measured reason). Fallbacks: Mechanical → `sonnet` medium. Bounded → `opus` medium. Deep → `sonnet` xhigh. Frontier → `opus` xhigh.
+Documentation checked 2026-12-21. Different-model children do not inherit parent effort; start Fable at `high` (`max` only with explicit request or measured reason). Fallbacks: Mechanical → `sonnet` medium. Bounded → `opus` medium. Deep → `sonnet` xhigh. Frontier → `opus` xhigh.
 
 ### Antigravity
-Checked 2026-11-30 on Antigravity CLI 1.5.20. Mechanical falls back to `flash` and Bounded to `pro`. Deep uses `pro`. Frontier uses `inherit` only with a verified `gemini-4-neon-high` coordinator.
+Checked 2026-12-21 on Antigravity CLI 1.6.1. Use abstract tiers by default and request named child models such as Gemini Helium only when the person explicitly asks. Mechanical falls back to `flash` and Bounded to `pro`. Deep uses `pro`. Frontier uses `inherit` only with a verified `gemini-4-neon-high` coordinator.
 
 ### Never request
-- Codex full-history fork with model/effort overrides.
+- Full-history fork (Codex or Claude) with model/effort overrides.
 - Full Claude model ID instead of alias in `Agent`.
 - Per-call effort on native Antigravity children.
 

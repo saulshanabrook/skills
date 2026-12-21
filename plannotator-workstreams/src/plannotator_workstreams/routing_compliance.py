@@ -9,7 +9,7 @@ from typing import TypedDict
 # classification. Host documentation check dates are independent of the route.
 # The current rows, fallbacks and review dates are checked in test_routing_compliance.
 TABLE_PIN = "2026-12-14"
-DOC_CHECK_PINS = {"codex": "2026-12-14", "claude": "2026-11-30", "agy": "2026-11-30"}
+DOC_CHECK_PINS = {"codex": "2026-12-21", "claude": "2026-12-21", "agy": "2026-12-21"}
 LEAVES = ("mechanical", "bounded", "deep", "frontier")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 PERSISTENT = "persistent"

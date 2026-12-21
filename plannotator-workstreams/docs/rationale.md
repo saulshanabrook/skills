@@ -130,6 +130,12 @@ At Max, Vals recorded a new best on 9 of 23 benchmarks, including 6 of 11 graded
 
 Review this routing after the next three real multi-host Deep or Frontier builds, or when GPT-6.3 Sol launches, whichever comes first. Record retries, omissions and observed quota use.
 
+### Host checks (2026-12-21, 2.0.24)
+
+- **Codex CLI 0.179.0.** Since 0.178, eligible new TUI threads disable goal tools when the provider’s picker offers Persistent. Resumes and forks retain their goal settings. `/goal` can enable Persistent or open the model picker, and `/goal <objective>` can send ordinary text. See [openai/codex#67314](https://github.com/openai/codex/pull/67314) and [openai/codex#67315](https://github.com/openai/codex/pull/67315).
+- **Claude Code 2.1.352.** The [subagent documentation](https://code.claude.com/docs/en/sub-agents) and CLI help were checked. No live `Agent` call was tested.
+- **Antigravity CLI 1.6.1.** The catalog listed 23 models. A direct Gemini Helium run logged `gemini-helium-high`. Under `gemini-4-neon-high`, native child logs showed `flash_lite` → `gemini-3.5-flash-lite`, `flash` → `gemini-4-hydrogen-tiered-high` and `pro` → `gemini-helium-tiered-xhigh`. These observations identify models for usage reporting. Tier resolutions can change, so the route table stays at 2026-12-14.
+
 ### Codex objectives and effort
 
 [Goals](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex) track an objective across turns. [Persistent effort](https://openai.com/index/introducing-gpt-6-3-astra/) lets the model adapt reasoning within a turn. The CLI catalog advertises automatic delegation for `ultra`. The drafting comparison above tested none of these modes.
