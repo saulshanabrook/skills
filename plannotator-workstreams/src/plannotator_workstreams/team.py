@@ -312,7 +312,9 @@ def journal_for(project: Path, *, data_dir: str | Path | None = None) -> Path:
     projects = Path(data_dir) / "inbox/projects"
     for p in projects.glob("*/project.json"):
         # Plannotator appends snapshots on rename. A torn tail can split a UTF-8 character.
-        for line in reversed(p.read_bytes().splitlines()):
+        # Preserve whole-document reads for older, multiline project files.
+        data = p.read_bytes()
+        for line in chain((data,), reversed(data.splitlines())):
             try:
                 entry = json.loads(line)
             except json.JSONDecodeError, UnicodeDecodeError:

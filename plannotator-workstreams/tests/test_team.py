@@ -617,7 +617,7 @@ class SharedThreadTest(unittest.TestCase):
         alias.symlink_to(project, target_is_directory=True)
         record = self.root / "inbox" / "projects" / "fixture" / "project.json"
         record.parent.mkdir(parents=True)
-        record.write_text(json.dumps({"root": str(project.resolve())}))
+        record.write_text(json.dumps({"root": str(project.resolve())}, indent=2))
         self.assertEqual(team.journal_for(alias, data_dir=self.root), record.with_name("messages.jsonl"))
 
     def test_journal_lookup_uses_last_valid_project_snapshot(self):
@@ -633,7 +633,7 @@ class SharedThreadTest(unittest.TestCase):
                 stream.write(json.dumps({"seq": seq, "kind": "project", "id": "prj_one", "record": record}) + "\n")
         with renamed.open("ab") as stream:
             stream.write(b'{"record":"\xf0\x9f')
-        other.write_text(json.dumps({"record": {"root": str(self.root)}}))
+        other.write_text(json.dumps({"record": {"root": str(self.root)}}, indent=2))
         self.assertEqual(team.journal_for(new, data_dir=self.root), renamed.with_name("messages.jsonl"))
         with self.assertRaises(team.ProjectJournalMissing):
             team.journal_for(old, data_dir=self.root)
