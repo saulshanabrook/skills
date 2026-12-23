@@ -379,6 +379,10 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
         raise ValueError("A --cwd was supplied for a host outside the launch")
     planned = []
     if not project_path.is_dir():
+        if args.action == "resume":
+            raise ValueError(
+                f"Cannot resume. Project folder not found at {project_path}. Moving a project is not supported yet."
+            )
         raise ValueError(f"Inbox project is not a directory: {project_path}")
     for host, (sid, registration) in members.items():
         native_session = registration

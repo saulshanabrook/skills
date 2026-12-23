@@ -311,10 +311,20 @@ def journal_for(project: Path, *, data_dir: str | Path | None = None) -> Path:
     project_root = project.resolve()
     projects = Path(data_dir) / "inbox/projects"
     for p in projects.glob("*/project.json"):
-        rec = json.loads(p.read_text())
-        root = rec.get("record", rec).get("root")
-        if root and Path(root).resolve() == project_root:
-            return p.parent / "messages.jsonl"
+        # Plannotator appends snapshots on rename. A torn tail can split a UTF-8 character.
+        for line in reversed(p.read_bytes().splitlines()):
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError, UnicodeDecodeError:
+                continue
+            if not isinstance(entry, dict) or entry.get("kind", "project") != "project":
+                continue
+            record = entry.get("record", entry)
+            if not isinstance(record, dict) or not isinstance(root := record.get("root"), str) or not root:
+                continue
+            if Path(root).resolve() == project_root:
+                return p.parent / "messages.jsonl"
+            break
     raise ProjectJournalMissing(f"No Inbox project journal for {project}. Create the thread or use --project DIR.")
 
 

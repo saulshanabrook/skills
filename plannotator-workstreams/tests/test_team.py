@@ -620,6 +620,25 @@ class SharedThreadTest(unittest.TestCase):
         record.write_text(json.dumps({"root": str(project.resolve())}))
         self.assertEqual(team.journal_for(alias, data_dir=self.root), record.with_name("messages.jsonl"))
 
+    def test_journal_lookup_uses_last_valid_project_snapshot(self):
+        projects = self.root / "inbox" / "projects"
+        renamed = projects / "first" / "project.json"
+        other = projects / "second" / "project.json"
+        renamed.parent.mkdir(parents=True)
+        other.parent.mkdir()
+        old, new = self.root / "old", self.root / "new"
+        for seq, root in enumerate((old, new), 1):
+            record = {"id": "prj_one", "root": str(root), "name": f"Name {seq}"}
+            with renamed.open("a") as stream:
+                stream.write(json.dumps({"seq": seq, "kind": "project", "id": "prj_one", "record": record}) + "\n")
+        with renamed.open("ab") as stream:
+            stream.write(b'{"record":"\xf0\x9f')
+        other.write_text(json.dumps({"record": {"root": str(self.root)}}))
+        self.assertEqual(team.journal_for(new, data_dir=self.root), renamed.with_name("messages.jsonl"))
+        with self.assertRaises(team.ProjectJournalMissing):
+            team.journal_for(old, data_dir=self.root)
+        self.assertEqual(team.journal_for(self.root, data_dir=self.root), other.with_name("messages.jsonl"))
+
     def test_project_filter_only_considers_registrations_for_the_requested_project(self):
         sid = self.ids["codex"]
         roster = team.roster_dir(self.thread)

@@ -458,6 +458,21 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertIn(f"plannotator inbox --open {self.thread}", output.getvalue())
         run.assert_not_called()
 
+    def test_resume_missing_registered_folder(self):
+        missing = self.root / "moved"
+        self.register("codex", self.root, project=missing)
+        with (
+            patch.object(sys, "argv", ["workstream", "resume", self.thread]),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            workspace.main()
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn(str(missing), err.getvalue())
+        self.assertIn("Moving a project is not supported yet", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        self.stall_start.assert_not_called()
+
     def test_exact_resume_by_name_and_per_host_directory(self):
         first_dir = self.root / "one host's checkout"
         first_dir.mkdir()
