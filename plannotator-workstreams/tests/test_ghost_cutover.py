@@ -388,7 +388,8 @@ def test_lint_and_stall_gate_see_verified_progress(pilot, monkeypatch):
     decision = pilot.post(f"To: claude\nTopic: {topic}\nResolves: {topic}\ndecision: Agreed", "decision")
     supervisor.nudge(original, pilot.journal, sample)
     assert json.loads(supervisor.path.read_text())["attempts"] == {}
-    assert decision in " ".join(team.contextual_post_lint(pilot.journal, THREAD, [topic], set(), []))
+    draft = f"Implements: {topic}\nPartial: Ready."
+    assert decision in " ".join(team.post_lint(draft, context=(pilot.journal, THREAD), advisories=[]))
     monkeypatch.setattr(team, "read_window_decisions", lambda *args: original)
     with pytest.raises(ValueError, match="behind"):
         supervisor.window()

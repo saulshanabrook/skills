@@ -2181,13 +2181,18 @@ class SharedThreadTest(unittest.TestCase):
             with (
                 self.subTest(action="post", draft=draft),
                 patch.object(sys, "stdin", io.StringIO(draft)),
-                patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
+                patch.object(subprocess, "run") as send,
                 contextlib.redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as raised,
             ):
-                self.assertEqual(self.cli("post", *flags), receipt)
-            self.assertEqual(err.getvalue().strip(), f"workstream-thread post: warning: {diagnostic}")
-            self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], draft)
+                self.cli("post", *flags)
+            self.assertEqual(raised.exception.code, 1)
+            self.assertIn(diagnostic, err.getvalue())
+            self.assertIn("--force", err.getvalue())
+            send.assert_not_called()
         context = (self.journal, self.thread)
+        self.post("msg_reopen", "agy", body="Topic: msg_capture/T1\nreopened: Reconsider.")
+        self.assertEqual(team.post_lint(partial, context=context, advisories=[]), [diagnostic])
         self.assertEqual(team.post_lint(partial.replace("msg_capture/T1", "msg_new"), context=context), [])
         self.assertEqual(team.post_lint(shipped.replace("msg_capture/T1", "msg_capture/T2"), context=context), [])
         self.assertEqual(team.post_lint(partial), [])

@@ -1342,14 +1342,19 @@ def post_lint(
         if outcome or closure:
             links.update(headers.get("resolves", ()))
         links.update(implements)
-        findings = contextual_post_lint(*context, implements, links, headers.get("applies", ()))
-        hints.extend(findings)
+        contextual_post_lint(*context, implements, links, headers.get("applies", ()), diagnostics, hints)
     return list(dict.fromkeys(diagnostics))
 
 
 def contextual_post_lint(
-    journal: Path, thread: str, implements: Iterable[str], links: set[str], applies: Iterable[str]
-) -> Iterator[str]:
+    journal: Path,
+    thread: str,
+    implements: Iterable[str],
+    links: set[str],
+    applies: Iterable[str],
+    diagnostics: list[str],
+    hints: list[str],
+) -> None:
     """Check draft references against the same topic projection as status."""
     from .question_archive import archived_questions
 
@@ -1379,7 +1384,7 @@ def contextual_post_lint(
             and (revision := entries.revisions.get(topic.revision)) is not None
             and revision.stage not in ("Superseded", "Withdrawn")
         ):
-            yield f"Implements cites {slot}. Use the recorded decision ID {topic.revision}."
+            diagnostics.append(f"Implements cites {slot}. Use the recorded decision ID {topic.revision}.")
     scopes = {topic.key for topic in topics.values() if topic.key in links or topic.revision in links}
     if scopes and cards:
         for topic in topics.values():
@@ -1388,7 +1393,9 @@ def contextual_post_lint(
             for question in topic.questions:
                 card_id = f"{question.message_id}/{question.question_key}"
                 if card_id in cards:
-                    yield f"Applies cites {card_id}, which belongs to {topic.key}. Include {topic.key} in Topic."
+                    hints.append(
+                        f"Applies cites {card_id}, which belongs to {topic.key}. Include {topic.key} in Topic."
+                    )
 
 
 def warn_piece_lint(body: str) -> None:
