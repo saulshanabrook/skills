@@ -553,7 +553,8 @@ class WorkspaceTest(unittest.TestCase):
         alias = self.root / "project alias"
         alias.symlink_to(self.root)
         plan = self.plan("start", host=["codex", "claude", "agy"], project=alias)
-        for host, (_, cmd) in zip(workspace.team.HOSTS, plan, strict=False):
+        for host, (name, cmd) in zip(workspace.team.HOSTS, plan, strict=True):
+            self.assertEqual(name, f"{self.title} ({host})")
             args = shlex.split(cmd)[4:]
             self.assertEqual(args[0], f"/bin/{host}")
             if host == "codex":
@@ -564,9 +565,11 @@ class WorkspaceTest(unittest.TestCase):
             if host == "claude":
                 self.assertEqual(args[args.index("--effort") + 1], "medium")
                 self.assertEqual(args[args.index("--model") + 1], "sonnet")
+                self.assertEqual(args[args.index("--name") + 1], self.title)
             elif host == "agy":
                 self.assertEqual(args[args.index("--model") + 1], "gemini-4-neon-high")
                 self.assertNotIn("--effort", args)
+            self.assertTrue(args[-1].endswith(f"The Inbox thread name is {self.title}."))
             self.assertIn(f"join Inbox thread {self.thread} in {shlex.quote(str(alias))}", args[-1])
             self.assertIn("'Hello: registered and subscribed' before triaging work", args[-1])
         self.assertIn("--prompt-interactive", shlex.split(plan[2][1]))

@@ -546,7 +546,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                 f"Use plannotator-workstreams to join Inbox thread {thread} in {project_arg}. "
                 "Register this session, subscribe, then post a separate first message with the exact body "
                 f"{HELLO!r} before triaging work. "
-                f"The Inbox thread name is {title}. Use that name for this session if supported."
+                f"The Inbox thread name is {title}."
             )
         elif thread is not None and sid is not None:
             member = team.roster_dir(thread) / host / sid
