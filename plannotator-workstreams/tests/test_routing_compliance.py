@@ -156,6 +156,16 @@ class RoutingComplianceTest(unittest.TestCase):
         node["settings"]["effort"] = "high"
         self.assertEqual(classify_route("codex", "frontier", node, table_pin=TABLE_PIN)["verdict"], "unknown")
 
+    def test_claude_primary_alias_versions(self):
+        for alias, leaf, effort in (("opus", "Deep", "high"), ("sonnet", "Bounded", "medium")):
+            for version in ("5-5", "5-6"):
+                for suffix in ("", "-20261221"):
+                    model = f"claude-{alias}-{version}{suffix}"
+                    with self.subTest(model=model):
+                        node = {"requested_settings": {"model": alias}, "settings": {"model": model, "effort": effort}}
+                        verdict = classify_route("claude", leaf, node, table_pin=TABLE_PIN)
+                        self.assertEqual(verdict["verdict"], "primary")
+
     def test_claude_alias_and_resolution(self):
         for requested, observed, effort, expected in (
             ("fable", "claude-fable-5-2", "high", "primary"),
@@ -163,6 +173,11 @@ class RoutingComplianceTest(unittest.TestCase):
             ("opus", "claude-opus-5-5-20261130", "high", "below"),
             ("haiku", "claude-haiku-5-5", "medium", "below"),
             ("fable", "claude-fable-5-2", None, "unknown"),
+            ("opus", "claude-opus-5-6", "xhigh", "fallback"),
+            ("sonnet", "claude-opus-5-6", "high", "unknown"),
+            ("opus", "claude-opus-5-6-extra", "high", "unknown"),
+            ("haiku", "claude-haiku-5-6", "medium", "unknown"),
+            ("fable", "claude-fable-5-6", "high", "unknown"),
             ("fable", "claude-fable-9-9", "high", "unknown"),
             ("sonnet", "claude-opus-5-5", "high", "unknown"),
         ):

@@ -9,7 +9,7 @@ from typing import TypedDict
 # classification. Host documentation check dates are independent of the route.
 # The current rows, fallbacks and review dates are checked in test_routing_compliance.
 TABLE_PIN = "2026-12-14"
-DOC_CHECK_PINS = {"codex": "2026-12-21", "claude": "2026-12-21", "agy": "2026-12-21"}
+DOC_CHECK_PINS = {"codex": "2026-12-21", "claude": "2026-12-23", "agy": "2026-12-21"}
 LEAVES = ("mechanical", "bounded", "deep", "frontier")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 PERSISTENT = "persistent"
@@ -85,7 +85,7 @@ POLICIES = {
 }
 
 # Only recognize the Claude resolutions named by the dated policy.
-CLAUDE_MODEL = re.compile(r"claude-(?:(haiku|sonnet|opus)-5-5|(fable)-5-2)(?:-[0-9]{8})?")
+CLAUDE_MODEL = re.compile(r"claude-(?:(haiku)-5-5|(sonnet|opus)-5-[56]|(fable)-5-2)(?:-[0-9]{8})?")
 NATIVE_MODEL = {
     "codex": re.compile(r"(?:gpt-[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}|o[134](?:-[a-zA-Z0-9][a-zA-Z0-9._-]{0,79})?)"),
     "claude": re.compile(r"claude-[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}"),
@@ -236,7 +236,7 @@ def classify_route(
             return result("unknown", "unverified_native_model")
         family = model
         if host == "claude" and (match := CLAUDE_MODEL.fullmatch(model)):
-            family = match[1] or match[2]
+            family = match[1] or match[2] or match[3]
         model_request = requested.get("model")
         if model_request not in (None, model, family) or requested.get("effort") not in (None, effort):
             return result("unknown", "conflicting_settings")

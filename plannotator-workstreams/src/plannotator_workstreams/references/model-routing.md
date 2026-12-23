@@ -52,7 +52,7 @@ Give Astra executable checks that can fail. Keep scripts first and noisy logs in
 Reserve `gpt-6.3-astra` at `persistent` for explicit escalation in a fresh child on a scoped task with long, repeated build/test/fix cycles and an automated check that can falsify the result. Keep it out of coordinator sessions and unchecked design work. The audit treats this adaptive single-turn effort as incomparable with fixed efforts.
 
 ### Claude Code
-Documentation checked 2026-12-21. Different-model children do not inherit parent effort; start Fable at `high` (`max` only with explicit request or measured reason). Fallbacks: Mechanical → `sonnet` medium. Bounded → `opus` medium. Deep → `sonnet` xhigh. Frontier → `opus` xhigh.
+Documentation checked 2026-12-23. Different-model children do not inherit parent effort; start Fable at `high` (`max` only with explicit request or measured reason). Fallbacks: Mechanical → `sonnet` medium. Bounded → `opus` medium. Deep → `sonnet` xhigh. Frontier → `opus` xhigh.
 
 ### Antigravity
 Checked 2026-12-21 on Antigravity CLI 1.6.1. Use abstract tiers by default and request named child models such as Gemini Helium only when the person explicitly asks. Mechanical falls back to `flash` and Bounded to `pro`. Deep uses `pro`. Frontier uses `inherit` only with a verified `gemini-4-neon-high` coordinator.

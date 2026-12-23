@@ -130,6 +130,10 @@ At Max, Vals recorded a new best on 9 of 23 benchmarks, including 6 of 11 graded
 
 Review this routing after the next three real multi-host Deep or Frontier builds, or when GPT-6.3 Sol launches, whichever comes first. Record retries, omissions and observed quota use.
 
+### Claude Code check (2026-12-23, 2.0.25)
+
+[Anthropic recommends Claude Code 2.1.354 or later](https://code.claude.com/docs/en/model-config) for Opus and Sonnet 5.6. Gateways can override alias resolution. A local 2.1.352 session reported `claude-sonnet-5-6` after a manual `/model` selection. Routing checks therefore match the observed Opus or Sonnet ID against its alias across 5.5 and 5.6, independently of the CLI version.
+
 ### Host checks (2026-12-21, 2.0.24)
 
 - **Codex CLI 0.179.0.** Since 0.178, eligible new TUI threads disable goal tools when the provider’s picker offers Persistent. Resumes and forks retain their goal settings. `/goal` can enable Persistent or open the model picker, and `/goal <objective>` can send ordinary text. See [openai/codex#67314](https://github.com/openai/codex/pull/67314) and [openai/codex#67315](https://github.com/openai/codex/pull/67315).

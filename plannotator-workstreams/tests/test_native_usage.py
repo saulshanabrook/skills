@@ -129,6 +129,19 @@ class NativeUsageTests(unittest.TestCase):
         self.assertEqual(child["settings"], {"model": version, "effort": "high"})
         self.assertEqual(classify_route("claude", "Deep", child, table_pin=TABLE_PIN)["verdict"], "primary")
 
+        for observed in ("claude-opus-5-6", "claude-opus-5-6-20261221", "claude-opus-5-6 PRIVATE"):
+            with self.subTest(observed=observed):
+                self.log(
+                    path, request | {"requestedModel": "opus", "message": dict(request["message"], model=observed)}
+                )
+                child = self.snapshot()["nodes"][1]
+                if "PRIVATE" in observed:
+                    self.assertNotIn("model", child["settings"])
+                    self.assertNotIn("PRIVATE", json.dumps(child))
+                else:
+                    self.assertEqual(child["settings"]["model"], observed)
+                    self.assertEqual(classify_route("claude", "Deep", child, table_pin=TABLE_PIN)["verdict"], "primary")
+
         for other_model, effort, model, ambiguous in (
             ("opus", "high", version, False),
             ("sonnet", "high", None, True),
