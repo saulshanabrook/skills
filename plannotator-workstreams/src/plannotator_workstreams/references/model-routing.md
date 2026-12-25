@@ -2,7 +2,7 @@
 
 *Read before dispatching a child or escalating.*
 
-Honor person-specified model, effort, review, or spend limits; report if unavailable and leave open. `workstream start` defaults coordinators to medium effort on Codex/Claude (`sonnet`) and `gemini-4-neon-high` on Antigravity.
+Honor person-specified model, effort, review, or spend limits. Report if unavailable and leave open. Workstreams leaves model and effort to Codex on every launch. Medium effort is guidance for the Codex coordinator. Only new Claude Code sessions get `sonnet` at medium effort. Antigravity defaults to `gemini-4-neon-high`.
 
 ## Route a task
 

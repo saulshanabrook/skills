@@ -99,7 +99,7 @@ Two independent graders scored 16 isolated Codex turns on two frozen architectur
 | GPT-6.3 Astra | medium | P1 | 3 | 3 | 6 | 18,431 | 1,212 | 47 |
 | GPT-6.2 Astra | high | P0 | 4 | 2 | 6 | 22,078 | 1,611 | 53 |
 
-Higher effort added time without improving scores. P1 added one point on each model for challenging a one-sided removal across frontends. All four Sol settings lost a point for rejecting a viable callback design. Neither effort nor framing reached the two-point threshold for further trials. The launcher keeps medium effort and respects the user's configured model.
+Higher effort added time without improving scores. P1 added one point on each model for challenging a one-sided removal across frontends. All four Sol settings lost a point for rejecting a viable callback design. Neither effort nor framing reached the two-point threshold for further trials. At the time, the launcher kept medium effort and respected the user's configured model.
 
 For Frontier, GPT-6.2 Astra high scored 6/10 against GPT-6.3 Astra high's 5/10. Only 6.2 asked whether bindings should still be created outside a session. Both alternatives offered by 6.3 kept that assumption. Both models respected the source facts and authorization limits, but the missed question failed the agreed omission check. Version 2.0.11 kept GPT-6.2 Astra high for Frontier based on this replay. It tested question framing on one project.
 
@@ -140,6 +140,16 @@ Review this routing after the next three real multi-host Deep or Frontier builds
 - **Claude Code 2.1.352.** The [subagent documentation](https://code.claude.com/docs/en/sub-agents) and CLI help were checked. No live `Agent` call was tested.
 - **Antigravity CLI 1.6.1.** The catalog listed 23 models. A direct Gemini Helium run logged `gemini-helium-high`. Under `gemini-4-neon-high`, native child logs showed `flash_lite` → `gemini-3.5-flash-lite`, `flash` → `gemini-4-hydrogen-tiered-high` and `pro` → `gemini-helium-tiered-xhigh`. These observations identify models for usage reporting. Tier resolutions can change, so the route table stays at 2026-12-14.
 
+### Launcher and routing evidence (2026-12-25, 2.0.29)
+
+In isolated Codex 0.180.0 terminals with a mock provider, the three launcher overrides triggered warnings about effort and embedded mode. Without overrides, startup showed no warnings and `codex queue --resume` exited successfully with empty stderr. The marker appeared in the rollout within three seconds. In embedded mode without a separate daemon, the command also exited successfully but warned it could not resume, and no marker appeared in that interval. This leaves eventual delivery unknown. The deprecated `features.multi_agent` setting was a separate local warning, absent from these controls.
+
+Workstreams now requests the shared server and leaves effort, memory and notifications to Codex. The medium-effort root remains a recommendation. With Claude Code 2.1.358, passing launch defaults on resume could override a session's choices, so only new sessions get those flags. Antigravity 1.6.4 lowered the default local subagent nesting limit from ten to five. Remote limits stayed unchanged.
+
+On [Cognition’s FrontierCode 2.0](https://cognition.com/data/frontier-code-2.0/data.json), Sonnet medium rose from 14.96% on 5.5 to 46.60% on 5.6 in Claude Code. Opus high rose from 36.27% to 55.74% across the same versions. In Antigravity, Gemini Helium high scored 32.89% and Gemini 4 Neon high 46.24%. The broader Vals Index reported [Opus 5.6 at 70.03%](https://www.vals.ai/models/anthropic_claude-opus-5-6) and [Sonnet 5.6 at 68.28%](https://www.vals.ai/models/anthropic_claude-sonnet-5-6).
+
+[Artificial Analysis](https://artificialanalysis.ai/agents/coding-agents) measured Claude Code at high effort with default fallback. Opus 5.6 led Fable 5.2 on FrontierCode (53.70% vs 48.74%) and trailed on SWE-Atlas repository Q&A (57.80% vs 61.83%). Keep the 2026-12-14 routing table pending a paired Workstreams replay of Frontier judgments.
+
 ### Codex objectives and effort
 
 [Goals](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex) track an objective across turns. [Persistent effort](https://openai.com/index/introducing-gpt-6-3-astra/) lets the model adapt reasoning within a turn. The CLI catalog advertises automatic delegation for `ultra`. The drafting comparison above tested none of these modes.
@@ -152,7 +162,7 @@ In one workstream, advice to keep coupled edits with one writer treated the coor
 
 Saul pointed out that “When authorized” in 2.0.13 implied an extra approval step. In 2.0.14 we clarified that Codex can assign one builder on its own within approved work. Explicit restrictions and capacity limits still apply. Swarm and Workflow retain their separate approval rules.
 
-Workstreams compares the `SKILL.md` digest on a host's next real delivery and prompts a reread when it changes. A prompt on one delivery cannot establish that every active peer received or reread the revision. Keep the root effort named in the guide in sync with the launcher if its default changes.
+Workstreams compares the `SKILL.md` digest on a host's next real delivery and prompts a reread when it changes. A prompt on one delivery cannot establish that every active peer received or reread the revision.
 
 On 2026-12-12, two independent graders agreed on all 12 shuffled plans from isolated `gpt-6.3-astra` turns at `medium`. Both 2.0.12 and the revised guidance passed 2/2 on each case. Plans assigned a coupled repair to one exclusive writer while the root coordinated, kept a typo local, and honored a delegation ban while holding publication for missing review. The gate required both revised plans to pass in every case. The tie shows no measured improvement. The prompt cued the single-writer objection, graders could infer the variant, and no plan executed. We clarified the rule because of the observed misunderstanding. On the next substantial coupled build, check who actually writes and whether the root stays responsive.
 

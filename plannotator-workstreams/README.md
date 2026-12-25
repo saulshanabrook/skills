@@ -103,7 +103,7 @@ See [Workspace commands and flags](docs/reference.md#workspace-commands-and-flag
 
 ### Tune notifications, closeout feedback, and orchestration
 
-- **One alert surface:** `workstream start` and `resume` mute per-pane CLI alerts without changing global settings. To mute routine peer chimes in Inbox while keeping `:::question` cards loud, set `"inboxSound": {"when": "asks"}` in Inbox Settings (or `~/.plannotator/config.json`).
+- **Pane alerts.** `workstream start` and `resume` mute Claude Code and Antigravity alerts for those panes. Codex uses your usual notification settings, including any `notify` hook. To mute routine peer chimes in Inbox while keeping `:::question` cards loud, set `"inboxSound": {"when": "asks"}` in Inbox Settings (or `~/.plannotator/config.json`).
 - **Closeout feedback (`workstream feedback`):** Defaults to `github` (posts a redacted preview `:::question` card and submits only after you approve *Send as shown*). Configure with `workstream config set feedback thread:<thread-id>` (relays to that thread and wakes its active `agy`) or `off`.
 - **Multi-agent orchestration (off by default):** Hosts ask before using gated native orchestration (`swarm`, workflows). Toggle anytime with `workstream config set orchestration allow` / `ask`.
 

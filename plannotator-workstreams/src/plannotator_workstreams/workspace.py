@@ -442,22 +442,10 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             if sid:
                 command.append("resume")
             command.extend(["--sandbox", "danger-full-access", "--ask-for-approval", "never"])
-            command.extend(
-                [
-                    "--config",
-                    'model_reasoning_effort="medium"',
-                    "--config",
-                    "tui.notifications=false",
-                    "--config",
-                    "notify=[]",
-                ]
-            )
-            if args.no_codex_memory:
-                command.extend(["--disable", "memories"])
         elif host == "claude":
-            command.extend(
-                ["--dangerously-skip-permissions", "--effort", "medium", "--name", title, "--model", "sonnet"]
-            )
+            command.extend(["--dangerously-skip-permissions", "--name", title])
+            if not sid:
+                command.extend(["--model", "sonnet", "--effort", "medium"])
             command.extend(["--settings", '{"preferredNotifChannel":"notifications_disabled"}'])
         else:
             command.extend(["--dangerously-skip-permissions", "--settings", '{"notifications":false}'])
@@ -1320,9 +1308,8 @@ def launch_from_cli(
     options: LaunchOptions,
     *,
     task: str | None = None,
-    no_codex_memory: bool = False,
 ) -> None:
-    args = argparse.Namespace(action=action, thread=thread, task=task, no_codex_memory=no_codex_memory, **vars(options))
+    args = argparse.Namespace(action=action, thread=thread, task=task, **vars(options))
     panes = launch_plan(args, launch=True)
     if options.dry_run:
         if panes:
@@ -1338,10 +1325,9 @@ def start_command(
     *,
     options: LaunchFlags = LaunchOptions(),
     task: Annotated[str | None, Parameter(help="Send an Inbox task to agy or the primary participating host")] = None,
-    no_codex_memory: Annotated[bool, Parameter(help="Disable memories for newly launched Codex processes")] = False,
 ) -> None:
     """Launch hosts for a workstream. With no host or session, select installed, unregistered hosts."""
-    launch_from_cli("start", thread, options, task=task, no_codex_memory=no_codex_memory)
+    launch_from_cli("start", thread, options, task=task)
 
 
 @app.command(name="resume")

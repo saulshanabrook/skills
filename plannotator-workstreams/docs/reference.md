@@ -30,9 +30,9 @@ workstream resume 'My task thread' --project "$PROJECT"
 - `workstream pause` stops wakes and disables stall supervision (even when pausing one host) while preserving read cursors. A participating host records the [pause handoff](../src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) and closes its pane separately.
 - `workstream resume` reopens closed sessions in their native launch directory, falling back to the saved join directory or project. Pass `--cwd HOST=DIR` to override. Codex and Antigravity get a prompt to start delivery and catch up from their saved cursor. Claude uses its plugin. Already active sessions stay open, with reconnect commands printed for paused or broken delivery.
 
-Run `workstream start --help`, `workstream pause --help`, or `workstream resume --help` for the complete option lists (`--host`, `--session`, `--cwd`, `--layout`, `--agy-model`, `--task`, `--dry-run`, `--no-codex-memory`, and `--project`).
+Run `workstream start --help`, `workstream pause --help`, or `workstream resume --help` for the complete option lists (`--host`, `--session`, `--cwd`, `--layout`, `--agy-model`, `--task`, `--dry-run`, and `--project`).
 
-The launcher labels panes `Thread (host)`, uses lightweight coordinator defaults (see the [model and effort guide](../src/plannotator_workstreams/references/model-routing.md)), silences per-pane CLI notifications, and focuses `agy` (or the first launched host) when started.
+The launcher labels panes `Thread (host)` and focuses `agy` or the first launched host. It passes `--model sonnet --effort medium` only for new Claude Code sessions. Both `workstream resume` and `workstream start --session claude=UUID` leave model and effort to Claude Code. See the [model and effort guide](../src/plannotator_workstreams/references/model-routing.md).
 
 ### Global Workstreams settings
 
@@ -44,11 +44,11 @@ Running bare `workstream` prints the active stream list (`workstream list`), sor
 
 ### First-run prompts and permission settings
 
-`workstream start` and `resume` pass session-scoped flags to bypass interactive permission prompts and silence per-pane turn notifications without editing your global CLI config:
+`workstream start` and `resume` bypass interactive permission prompts without editing your global CLI config. Only Claude Code and Antigravity panes mute turn notifications.
 
-- **Codex:** `--config tui.notifications=false --config notify=[]`
-- **Claude Code:** `--settings '{"preferredNotifChannel":"notifications_disabled"}'` (plus `--dangerously-skip-permissions`; confirm Claude's one-time first-run warning once, or opt in globally with `"skipDangerousModePermissionPrompt": true` in `~/.claude/settings.json`)
-- **Antigravity:** `--settings '{"notifications":false}'`
+- **Codex** runs with `--sandbox danger-full-access --ask-for-approval never`. Workstreams requests the shared background server and leaves model, effort, memory and notifications (including `notify` hooks) to Codex.
+- **Claude Code** runs with `--dangerously-skip-permissions --settings '{"preferredNotifChannel":"notifications_disabled"}'`. Confirm Claude's first-run warning once, or opt in globally with `"skipDangerousModePermissionPrompt": true` in `~/.claude/settings.json`.
+- **Antigravity** runs with `--dangerously-skip-permissions --settings '{"notifications":false}'`.
 - **macOS iTerm2 Automation:** Approve once under *System Settings → Privacy & Security → Automation*.
 - **Brand-new project folders:** Approve each host's one-time folder-trust prompt.
 

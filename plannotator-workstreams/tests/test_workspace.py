@@ -77,7 +77,6 @@ class WorkspaceTest(unittest.TestCase):
             cwd=[],
             dry_run=False,
             task=None,
-            no_codex_memory=False,
             agy_model=workspace.DEFAULT_AGY_MODEL,
         )
         return workspace.launch_plan(argparse.Namespace(action=action, **(options | kwargs)))
@@ -116,19 +115,6 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIsNone(state["cutover"])
         self.assertIsNone(state["companion"])
         self.assertFalse(state["members"])
-
-    def test_start_disables_memories_only_for_codex_when_requested(self):
-        default = dict(self.plan("start", dry_run=True))
-        scoped = self.plan("start", no_codex_memory=True, dry_run=True)
-        for name, command in scoped:
-            with self.subTest(pane=name):
-                if name.endswith(" (codex)"):
-                    actual = shlex.split(command)
-                    i = actual.index("--disable")
-                    self.assertEqual(actual[i : i + 2], ["--disable", "memories"])
-                    self.assertEqual(actual[:i] + actual[i + 2 :], shlex.split(default[name]))
-                else:
-                    self.assertEqual(command, default[name])
 
     def test_thread_id_does_not_match_a_title(self):
         missing = "msg_missing"
@@ -505,12 +491,6 @@ class WorkspaceTest(unittest.TestCase):
                         "danger-full-access",
                         "--ask-for-approval",
                         "never",
-                        "--config",
-                        'model_reasoning_effort="medium"',
-                        "--config",
-                        "tui.notifications=false",
-                        "--config",
-                        "notify=[]",
                         codex_id,
                     ],
                 ),
@@ -523,12 +503,8 @@ class WorkspaceTest(unittest.TestCase):
                         "&&",
                         "/bin/claude",
                         "--dangerously-skip-permissions",
-                        "--effort",
-                        "medium",
                         "--name",
                         self.title,
-                        "--model",
-                        "sonnet",
                         "--settings",
                         '{"preferredNotifChannel":"notifications_disabled"}',
                         "--resume",
@@ -573,14 +549,16 @@ class WorkspaceTest(unittest.TestCase):
             args = shlex.split(cmd)[4:]
             self.assertEqual(args[0], f"/bin/{host}")
             if host == "codex":
-                self.assertEqual(args[1:5], ["--sandbox", "danger-full-access", "--ask-for-approval", "never"])
-                self.assertIn('model_reasoning_effort="medium"', args)
+                self.assertEqual(args[1:-1], ["--sandbox", "danger-full-access", "--ask-for-approval", "never"])
             else:
                 self.assertIn("--dangerously-skip-permissions", args)
             if host == "claude":
                 self.assertEqual(args[args.index("--effort") + 1], "medium")
                 self.assertEqual(args[args.index("--model") + 1], "sonnet")
                 self.assertEqual(args[args.index("--name") + 1], self.title)
+                self.assertEqual(
+                    args[args.index("--settings") + 1], '{"preferredNotifChannel":"notifications_disabled"}'
+                )
             elif host == "agy":
                 self.assertEqual(args[args.index("--model") + 1], "gemini-4-neon-high")
                 self.assertNotIn("--effort", args)
@@ -627,10 +605,21 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertIn(f"join Inbox thread {self.thread}", args[-1])
                 self.assertIn("Register this session, subscribe", args[-1])
                 if sid == codex_id:
-                    self.assertEqual(args[args.index("--config") + 1], 'model_reasoning_effort="medium"')
+                    self.assertEqual(
+                        args[5:-2], ["resume", "--sandbox", "danger-full-access", "--ask-for-approval", "never"]
+                    )
                 elif sid == claude_id:
-                    self.assertEqual(args[args.index("--effort") + 1], "medium")
-                    self.assertEqual(args[args.index("--model") + 1], "sonnet")
+                    self.assertEqual(
+                        args[5:-2],
+                        [
+                            "--dangerously-skip-permissions",
+                            "--name",
+                            self.title,
+                            "--settings",
+                            '{"preferredNotifChannel":"notifications_disabled"}',
+                            "--resume",
+                        ],
+                    )
                 else:
                     self.assertEqual(args[args.index("--model") + 1], "gemini-4-neon-high")
                     self.assertNotIn("--effort", args)
