@@ -8,10 +8,10 @@ Transferring context costs time. Give each child its role, bounded question, min
 
 | Role | Coordinator supplies and verifies |
 | --- | --- |
-| Design child | Need, dimensions, primary evidence (read-only/scratch). Freeze before peer exposure. |
+| Design child | Need, dimensions, primary evidence (read-only/scratch). |
 | Builder | Agreed behavior, exclusive paths and stopping condition. Return changed paths, checks with results, and open choices to the root for verification and integration. |
-| Candidate reviewer | Pin, criteria, primary inputs, commands. Freeze before builder/peer results. |
-| Process auditor | Audit question, interval, read-only Inbox/native commands. Freeze before prior conclusions ([stream reviews](review.md#stream-reviews)). |
+| Candidate reviewer | Commit, criteria, commands, the builder's evidence and findings so far. |
+| Process auditor | Question, interval, read-only Inbox/native commands and findings so far ([when to use one](review.md#stream-reviews)). |
 
 ## Dispatch and return
 
@@ -31,7 +31,7 @@ Delegation: leaf=Deep model=<alias-or-id> effort=high child=<exact-native-ID>; r
 
 ## Preserve the child's evidence
 
-Freeze raw, unedited child returns before summarizing. Save substantive design, review, audit, or disagreement returns to [private stream storage](thread.md#private-artifacts) and attach the file with its SHA-256 to the topic-linked post (or cite native session + event range). Withhold fenced citations and attachments until release; freeze all first reports before cross-exposure. Before deleting scratch, open the saved copy of every patch, digest, check result and binary that is cited or still needed.
+Freeze raw, unedited child returns before summarizing. Save substantive design, review, audit, or disagreement returns to [private stream storage](thread.md#private-artifacts) and attach the file with its SHA-256 to the topic-linked post (or cite native session + event range). Withhold them from a child only for a benchmark holdout or when the person asks. Before deleting scratch, open the saved copy of every patch, digest, check result and binary that is cited or still needed.
 
 ## Check a builder return
 

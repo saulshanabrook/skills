@@ -41,14 +41,14 @@ Partition parallel edits.
 - **In-domain / cross-domain:** Owner acts in domain. Reversible cross-domain policy uses line-1 `To: <owner>`, reverting on reasoned objection; irreversible changes need explicit owner approval (unreachable → person). Transfer new cross-domain assignments by explicit acceptance or agreed handoff.
 - **Shared policy:** Require **each active, non-paused host’s explicit consent** to proposals and exact final shared person cards. Silence, offline watchers and reviews never count. Only host/person authorizes its pause.
 - **Person's decision:** Verify consent in the native person reply, never an agent post.
-- **Person feedback:** Relay reusable feedback verbatim to affected authorized peers within blind fences, linking native replies. Record once in owning skill (`workstream feedback`), repo docs, Inbox topic, or host-local notes; report destination/owner to the person.
+- **Person feedback:** Relay reusable feedback verbatim to affected authorized peers, linking native replies. Record once in owning skill (`workstream feedback`), repo docs, Inbox topic, or host-local notes; report destination/owner to the person.
 
 ## Change discipline
 
 Diagnose shared causes, test nearby cases/counterexamples, generalize within evidence. Except for trivial fixes, follow **Evidence loop** within authority:
 1. **Frame:** Name claim, stage (`structuring`: unsettled design, `refining`: settled contract; inherit unless unstated for public/released contracts, then ask person once), displaced live paths in acceptance checks, and refuting observation (`Outcome criterion`, `Abandon threshold`, `Review term`, `Stage` on `EXPLORE`).
 2. **Experiment:** Exercise the representative new path directly. **Structuring** deletes displaced live paths in that change and discloses intentional breakage/obsolete tests; **Refining** enforces edge-case correctness and public compatibility. Only explicitly approved production transitions justify fallbacks (specify consumer/removal condition). Preserve distinct historical-data readers. Encode facts once, preferring (1) removal by design, (2) types/`--help`/errors/tests, (3) sharing/generation from code, (4) one linked doc, (5) inline contract copy. Bound owning-repo sweeps. Label numbers `measured` (tree, command) or `estimate`.
-3. **Refute:** Independent review checks stage-specific executable evidence beyond old-test parity.
+3. **Refute:** For behavior changes, a fresh reviewer who sees the evidence probes for a counterexample beyond existing tests.
 4. **Revise or hand back:** For bloat, adapter friction, or recurring edge-class findings, **revise in-domain** inside agreed scope; **reopen `EXPLORE`** if a consented constraint/threshold breaks; **ask the person** if Aim, ownership, public API, or compatibility changes. Minimize surface, not approved scope: before reliance, spend, or hard-to-undo action, check approved scope and later person replies; finish work affecting results or rework unless the person explicitly narrows it.
 
 ## Route the request
@@ -64,8 +64,8 @@ Route bugs, edits and questions to owners. Acknowledge >1m work once in Inbox. C
 ### Lean `FIX` path
 
 1. **Before editing:** Check `git blame` and linked PR review. One recommendable in-domain user choice → draft `:::question` `To: agy`; await its native answer within `FIX`.
-2. **Build & Codex-first review:** Branch (worktree only for parallel writers), check, commission one fresh Codex reviewer on the pin; pass explicit `model`/`effort` on Claude `Agent` calls. Add another family only for expanded scope, public-default/policy changes, or Frontier/redesign risk.
-3. **Close local `FIX`:** Leading `Implements: msg_<capture>/Tn`, `Ref:`, `Reach: local`, `Shipped:` (`same-family review` if Codex-only), `Review: code — msg_…`, `Review skipped: process — FIX delivered as a local, unpushed commit`, `workstream feedback` (or `Relay skipped: <reason>`). Facilitator closes with standalone `all finished`.
+2. **Build & review:** Branch (worktree only for parallel writers) and check. For behavior changes (including agent instructions), commission one fresh reviewer on the commit; [add another model family](src/plannotator_workstreams/references/model-routing.md#candidate-review-routing) for riskier ones. Pass explicit `model`/`effort` on Claude `Agent` calls.
+3. **Close local `FIX`:** Leading `Implements: msg_<capture>/Tn`, `Ref:`, `Reach: local`, `Shipped:` (`same-family review` if Codex-only), `Review: code — msg_…` if reviewed, `workstream feedback` (or `Relay skipped: <reason>`). Facilitator closes with standalone `all finished`.
 
 ## Coordinate
 
@@ -73,7 +73,7 @@ Catch up on wake/before posting. Answering the person: hosts their words name, e
 
 **Open references only when triggered:**
 
-- `EXPLORE`, blind pieces, or `Aim:` → [intake.md](src/plannotator_workstreams/references/intake.md#idea-intake)
+- `EXPLORE` or `Aim:` → [intake.md](src/plannotator_workstreams/references/intake.md#idea-intake)
 - Child settings, escalation, disagreement, or orchestration → [delegation.md](src/plannotator_workstreams/references/delegation.md), [model-routing.md](src/plannotator_workstreams/references/model-routing.md#candidate-review-routing)
-- Replacement/multi-host review, pauses, closeout, `workstream feedback` → [review.md](src/plannotator_workstreams/references/review.md#candidate-review)
+- Reviews, post-checks, pauses, closeout, `workstream feedback` → [review.md](src/plannotator_workstreams/references/review.md#candidate-review)
 - Person cards/feedback, group goals, Ghost, decisions, active markers, `Handoff:`, MCP pitfalls → [thread.md](src/plannotator_workstreams/references/thread.md#person-cards)

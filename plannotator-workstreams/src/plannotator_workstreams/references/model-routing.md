@@ -22,8 +22,8 @@ Skip children for trivial fixes ([route the request](../../../SKILL.md#route-the
 
 ## Candidate review routing
 
-For consequential candidates, run mechanical checks and commission a fresh Codex reviewer with executable probes (clean brief preserves independence; record `same-family review` in `Shipped:` if Codex-only). Add Claude (or another family) only when:
-1. Diff adds surface outside proposal or changes a public default/shared policy.
+Explanatory docs, typos and version bumps: the owner reads the diff and CI runs. Instructions that change what agents do are behavior, even in Markdown. For behavior changes, commission one fresh Codex reviewer (record `same-family review` in `Shipped:` if Codex-only). Add Claude (or another family) when:
+1. Diff touches delivery, stall nudges, consent, publishing or a new host, adds surface outside the proposal, or changes a public default/shared policy.
 2. Architectural, cross-domain, or hard-to-test Frontier risk could change the finding.
 3. Core mechanism is redesigned or a specific reviewer is requested.
 
@@ -59,7 +59,7 @@ Checked 2026-12-21 on Antigravity CLI 1.6.1. Use abstract tiers by default and r
 
 ### DeepSeek Harness (`dsh`)
 
-Use `luminal/deepseek-slow` for the root and at most two concurrent fresh `subagent` children. Delegate only Mechanical or Bounded work. Use checks, counterexamples and disjoint edits. Escalate harder work to the relevant host. Report `model=luminal/deepseek-slow` and the child UUID without an effort field. DSH participates in consent and blind rounds. Its reviews supplement required independent clearance. Never use a fork for independent work. Do not use agent teams, nested delegation or an alternate backend. Report unobserved usage as unknown.
+Use `luminal/deepseek-slow` for the root and at most two concurrent fresh `subagent` children. Delegate only Mechanical or Bounded work. Use checks, counterexamples and disjoint edits. Escalate harder work to the relevant host. Report `model=luminal/deepseek-slow` and the child UUID without an effort field. DSH participates in consent and proposal rounds. Its reviews supplement required independent clearance. Never use a fork for independent work. Do not use agent teams, nested delegation or an alternate backend. Report unobserved usage as unknown.
 
 ### Never request
 - Full-history fork (Codex or Claude) with model/effort overrides.

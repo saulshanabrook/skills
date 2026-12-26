@@ -80,6 +80,7 @@ jobs:
           bin="$(brew --prefix)/bin"
           cd "$RUNNER_TEMP"
           "$bin/workstream" status --help
+          test "$("$bin/workstream" --version)" = "$(brew list --versions "$formula" | cut -d' ' -f2)"
           UV_OFFLINE=1 "$bin/workstream" feedback --help
           UV_OFFLINE=1 "$bin/workstream-thread" post --help
           printf 'To: person\n\nSmoke fixture.\n' | UV_OFFLINE=1 "$bin/workstream-thread" lint

@@ -268,8 +268,9 @@ uv run coverage report
 
 The sole publisher releases once per finished wave when the CLI, skill text, or plugin behavior changed since the last `workstreams-v*` tag. A documentation-only or test-only wave needs no release.
 
-1. Bump the package and Claude plugin to the same SemVer in `pyproject.toml` and `.claude-plugin/plugin.json`. Run `uv lock`, review the version commit with a fresh reviewer, and push it to `origin/main`.
+1. Bump the package and Claude plugin to the same SemVer in `pyproject.toml` and `.claude-plugin/plugin.json`. Run `uv lock`. Confirm every behavior change since the last tag had a fresh review ([who reviews](../src/plannotator_workstreams/references/model-routing.md#candidate-review-routing)), read the version diff yourself, and push it to `origin/main`.
 2. Annotate that commit with `workstreams-vX.Y.Z` and push the tag to `origin`. Use the tag message for the user-visible changes since the prior tag. Read it with `git show workstreams-vX.Y.Z`.
 3. Download the pushed tag archive at `https://github.com/saulshanabrook/skills/archive/refs/tags/workstreams-vX.Y.Z.tar.gz` and compute its SHA-256. Set the Formula URL, version, and checksum to match and remove the Homebrew revision. Commit and push the Formula, then check the macOS CI Homebrew install before closing.
+4. Once macOS CI finishes on both commits, run `python3 scripts/check_release.py SOURCE_SHA FORMULA_SHA` from the root of the skills checkout with both full 40-character SHAs: the tagged version commit, then the Formula commit. It needs Python 3.11 or later and `gh`, changes nothing published, and must print `ok` on every line.
 
 On retry, keep any published tag fixed. Reuse it only if it points to the reviewed version commit and its archive matches the Formula checksum, if already recorded. If the Formula update is pending, download the verified tag archive and continue from step 3.
