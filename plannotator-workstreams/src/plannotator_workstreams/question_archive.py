@@ -78,9 +78,7 @@ def archived_questions(
         return None
 
     posts = {mid: post for mid, post in messages.items() if post["thread_id"] == thread}
-    if expected_posts is not None and list(posts.values()) != [
-        post for post in expected_posts if post["thread_id"] == thread
-    ]:
+    if expected_posts is not None and list(posts.values()) != expected_posts:
         return None
     person_replies = {mid: post for mid, post in posts.items() if post["author"]["kind"] == "person"}
     recorded_replies = set()

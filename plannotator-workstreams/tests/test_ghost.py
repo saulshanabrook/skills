@@ -64,6 +64,17 @@ def test_history_keeps_native_identity_dupes_and_bounds(inbox):
     assert text.index("FYI") < text.index("Main cutoff")
 
 
+def test_companion_is_not_a_workstream(inbox):
+    journal, _ = inbox
+    journal.write_bytes((FIXTURES / "ghost.jsonl").read_bytes())
+    parent, _, root, _ = [json.loads(line)["record"] for line in journal.read_text().splitlines()]
+    assert workspace.resolve_thread(parent["subject"], journal.parent)[0] == parent["id"]
+    with pytest.raises(ValueError, match="Expected one Inbox thread"):
+        workspace.resolve_thread(root["id"], journal.parent)
+    with pytest.raises(ValueError, match="main thread"):
+        team.scan(journal, {"offset": 0, "seen": []}, root["id"], initial=True)
+
+
 def test_only_one_companion_of_a_present_parent(inbox):
     journal, run = inbox
     events = (FIXTURES / "ghost.jsonl").read_text().splitlines(keepends=True)

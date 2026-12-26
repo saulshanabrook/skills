@@ -9,13 +9,12 @@ import select
 import subprocess
 import sys
 import tempfile
-import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TypedDict
 
-from . import ghost, team
+from . import team
 from .handoffs import Owner, journal_owner, native_owner, registrations
 from .native_idle import stamp
 from .routing_compliance import POLICIES
@@ -25,7 +24,6 @@ TOPIC = re.compile(rf"{team.THREAD_ID.pattern}/{team.LOCAL_TOPIC.pattern}")
 FROZEN = re.compile(r"Frozen return: `(/[^`\r\n]+)` \(SHA-256 ([0-9a-f]{64})\)")
 
 
-FREEZE_WAIT = 30
 PIECE_USAGE = "Supply --topic MSG_ID/Tn, --round MSG_ID, --frozen FILE and a summary via --body-file FILE or stdin"
 
 
@@ -98,11 +96,7 @@ def round_roster(driver: team.InboxMessage, topic: str, registered: Mapping[str,
 
 def first_messages(journal: Path, thread: str) -> team.JournalRows:
     first = {}
-    if (team.roster_dir(thread) / ghost.STATE).exists():
-        appends, _ = ghost.evidence(journal, thread, allow_pending=True)
-    else:
-        appends = team.journal_messages(journal, thread, strict=True)
-    for seq, record in appends:
+    for seq, record in team.journal_messages(journal, thread, strict=True):
         first.setdefault(record["id"], (seq, record))
     if not first or next(iter(first)) != thread:
         raise ValueError("Thread root missing from the registered journal")
@@ -137,15 +131,6 @@ def require_active_topic(first: team.JournalRows, scope: str) -> None:
         raise ValueError(f"Topic {scope} is not active tracked work")
 
 
-def destination(owner: Owner, contributors: Sequence[Owner], synthesis: Owner) -> Owner:
-    if owner != synthesis:
-        return synthesis
-    for peer in contributors:
-        if peer != synthesis:
-            return peer
-    raise ValueError("A contributing synthesis owner needs another contributor for Ghost delivery")
-
-
 def receipts(
     first: team.JournalRows,
     driver_seq: int,
@@ -160,30 +145,14 @@ def receipts(
     wake_key = f"workstream-piece/{round_id}/wake"
     pieces = {}
     wake = None
-    pilot = "_ghost_key" in first[round_id][1]
     for seq, record in first.values():
-        key = record.get("_ghost_key" if pilot else "idempotency_key")
+        key = record.get("idempotency_key")
         if key not in keys and key != wake_key:
             continue
         author = journal_owner(record, registered)
         if seq <= driver_seq or author is None or not isinstance(record.get("body"), str):
             raise ValueError("Round receipt lacks verified scope, body or native author")
         topic_row = f"**{author.host}:** Topic: {topic}"
-        if pilot:
-            lines = record["body"].split("\n", 5)
-            if (
-                author != keys.get(key)
-                or author in pieces
-                or len(lines) != 6
-                or lines[:3]
-                != [f"To: {destination(author, contributors, synthesis).host}", topic_row, f"Piece: {round_id}"]
-                or not re.fullmatch(r"Frozen return: SHA-256 [0-9a-f]{64}", lines[3])
-                or lines[4]
-                or not lines[5].strip()
-            ):
-                raise ValueError("Invalid Ghost piece receipt")
-            pieces[author] = record
-            continue
         if key == wake_key:
             if (
                 wake is not None
@@ -304,93 +273,6 @@ def validate_piece_input(args: argparse.Namespace, owner: Owner) -> None:
         raise ValueError("Use the native session for the selected host")
 
 
-def ghost_piece(
-    args: argparse.Namespace,
-    owner: Owner,
-    registered: Mapping[str, Owner],
-    journal: Path,
-    saved: Path,
-    raw: bytes,
-    summary: str,
-) -> dict[str, str | list[str]]:
-    """Freeze privately, then release only this author's words when all local snapshots exist."""
-    roster = team.roster_dir(args.thread)
-    gate = roster / f"{args.round}.pieces.lock"
-    with team.lock(gate):
-        digest = freeze(saved, raw)
-        first = first_messages(journal, args.thread)
-        driver_seq, driver = require_capture_witness(first, args.topic, args.round)
-        if "_ghost_key" not in driver:
-            raise ValueError("Use a verified Ghost Driver for this round")
-        contributors, synthesis = round_roster(driver, args.topic, registered)
-        if owner not in contributors:
-            raise ValueError("This native session is outside the Driver's contributor roster")
-        recipient = destination(owner, contributors, synthesis)
-        body = (
-            f"To: {recipient.host}\n**{owner.host}:** Topic: {args.topic}\nPiece: {args.round}\n"
-            f"Frozen return: SHA-256 {digest}\n\n{team.stamp_delegation_pins(summary)}"
-        )
-        ghost.targets(body, owner.host, {peer.host for peer in registered.values()})
-        summary_digest = freeze(saved.with_suffix(".summary"), summary.encode())
-        # Commit last. The barrier hashes files privately and exposes no peer text.
-        markers = {peer: roster / peer.host / peer.session / "pieces" / f"{args.round}.ready" for peer in contributors}
-        freeze(markers[owner], f"{digest} {summary_digest} {hashlib.sha256(body.encode()).hexdigest()}".encode())
-
-    deadline = time.monotonic() + FREEZE_WAIT
-    while missing := [peer.host for peer, marker in markers.items() if not marker.is_file()]:
-        if time.monotonic() >= deadline:
-            return {"status": "frozen", "missing": missing}
-        time.sleep(0.2)
-
-    with team.lock(gate):
-        if any(
-            item.is_symlink() or not item.is_file() or not item.stat().st_size
-            for marker in markers.values()
-            for item in (marker, marker.with_suffix(".raw"), marker.with_suffix(".summary"))
-        ):
-            raise ValueError("Missing or invalid local piece freeze")
-        for marker in markers.values():
-            hashes = marker.read_bytes().split()
-            if len(hashes) != 3:
-                raise ValueError("Invalid piece witness")
-            for suffix, expected in zip((".raw", ".summary"), hashes[:2], strict=True):
-                with marker.with_suffix(suffix).open("rb") as stream:
-                    if hashlib.file_digest(stream, "sha256").hexdigest().encode() != expected:
-                        raise ValueError("Changed local piece freeze")
-        first = first_messages(journal, args.thread)
-        if require_capture_witness(first, args.topic, args.round) != (driver_seq, driver):
-            raise ValueError("Round Driver changed after freeze")
-        scope = (driver_seq, args.topic, args.round, contributors, synthesis, registered)
-        posted, _ = receipts(first, *scope)
-        if owner not in posted:
-            key = f"workstream-piece/{args.round}/{owner.session}"
-            # Closing a topic bars new appends, never confirmation of an interrupted one.
-            if ghost.load(roster / ghost.STATE, journal).get("pending") != key:
-                require_active_topic(first, args.topic)
-            team.warn_piece_lint(body)
-            mid = ghost.send(journal, args.thread, owner, key, body)
-            first = first_messages(journal, args.thread)
-            posted, _ = receipts(first, *scope)
-            if owner not in posted or posted[owner]["id"] != mid:
-                raise UnconfirmedAppend("Ghost piece did not match its verified receipt")
-        if posted[owner]["body"] != body:
-            raise ValueError("Stored piece differs from this frozen return or summary")
-        missing = [peer.host for peer in contributors if peer not in posted]
-        result: dict[str, str | list[str]] = {"piece": posted[owner]["id"], "missing": missing}
-        if missing:
-            return result | {"status": "waiting"}
-        # The directed native deliveries are the only wakes. Record readiness exactly once per Driver.
-        ready = roster / f"{args.round}.ready.json"
-        receipt_ids = [posted[peer]["id"] for peer in contributors]
-        if ready.exists():
-            if json.loads(ready.read_text()) != receipt_ids:
-                raise ValueError("Synthesis receipt set changed")
-            return result | {"status": "complete"}
-        require_active_topic(first, args.topic)
-        team.save(ready, receipt_ids)
-        return result | {"status": "ready", "synthesis": synthesis.host}
-
-
 def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: str) -> dict[str, str | list[str]]:
     validate_piece_input(args, owner)
     if not summary:
@@ -413,10 +295,6 @@ def post_piece(args: argparse.Namespace, member: Path, owner: Owner, summary: st
     folder = member / "pieces"
     folder.mkdir(mode=0o700, exist_ok=True)
     saved = folder.resolve(strict=True) / f"{args.round}.raw"
-    if (roster / ghost.STATE).exists():
-        return ghost_piece(args, owner, registered, journal, saved, raw, summary)
-    if registration.get("ghost"):
-        raise ValueError("Missing Ghost pilot state")
     if re.search(r"[`\r\n]", str(saved)):
         raise ValueError("Frozen return citation path contains an unsupported character")
 
@@ -538,7 +416,7 @@ def piece_command(args: argparse.Namespace, member: Path, owner: Owner) -> int:
         team.usage_error(PIECE_USAGE)
     try:
         result = post_piece(args, member, owner, summary)
-    except (UnconfirmedAppend, ghost.UnresolvedSend) as exc:
+    except UnconfirmedAppend as exc:
         result = {"status": "unknown", "reason": str(exc)}
     if args.json:
         print(json.dumps(result))

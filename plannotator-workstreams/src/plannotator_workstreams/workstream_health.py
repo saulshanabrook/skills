@@ -617,7 +617,7 @@ def workstream_activity(
     unapplied_answers = set()
     for index, post in enumerate(messages):
         mid = post["id"]
-        key = post.get("_ghost_key") or post.get("idempotency_key") or ""
+        key = post.get("idempotency_key") or ""
         # A supervisor envelope remains machine traffic even if replay metadata gives it person attribution.
         if key.startswith(team.STALL_KEY_PREFIX):
             continue
