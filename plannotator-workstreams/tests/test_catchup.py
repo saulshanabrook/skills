@@ -109,6 +109,22 @@ def test_compact_matches_history_after_long_headers(inbox):
     assert "reply to msg_2" in team.compact_history_row(1, post | {"reply_to": "msg_2"})
 
 
+def test_person_rows_name_recorded_addressees_only(inbox):
+    append, run, _, _ = inbox
+    routing = {
+        "delivery": {"state": "delivered", "host": "dsh"},
+        "tags": [{"host": "claude-code", "wakes": False}, {"host": "antigravity"}, {"host": None}],
+    }
+    post = append(1, "To: codex\nWhich one?", **routing)
+    assert team.compact_history_row(1, post).endswith("  To: dsh, claude, agy  To: codex Which one?")
+    assert run().splitlines()[0].endswith("  To: dsh, claude, agy")
+    unrouted = append(2, "To: codex\nWhich one?")
+    assert team.compact_history_row(2, unrouted).endswith("  To: unrecorded  To: codex Which one?")
+    assert team.full_history_row(2, unrouted).splitlines()[0].endswith("  To: unrecorded")
+    agent = post | {"author": {"kind": "agent", "name": "Codex"}}
+    assert team.compact_history_row(1, agent).endswith("  Codex  To: codex  Which one?")
+
+
 def test_interruption_invalid_end_and_no_inheritance(inbox):
     append, run, bookmark, base = inbox
     append(1, "A" * 3100)

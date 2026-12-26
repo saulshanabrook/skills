@@ -26,11 +26,11 @@ Codex/agy use push `start`, never `wait`. Claude/DSH plugins manage `wait`/`ack`
 printf '%s\n' 'Hello: registered and subscribed' | workstream-thread post "$THREAD_ID" --host "$HOST" --key "hello-$THREAD_ID"
 ```
 
-See [workspace commands](README.md#how-to-guides) and [pause handoff](src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts).
+See [workspace commands](README.md#how-to-guides).
 
 ## Authority
 
-**Governance** closes on *authority* (safe enough to try); **Evidence** closes on *truth*. Refutation changes belief, never authority. Person directs hosts. Include child limits in briefs.
+**Governance** closes on *authority* (safe enough to try); **Evidence** closes on *truth*. Refutation changes belief, never authority. Person directs hosts.
 
 - **Antigravity (`agy`), Facilitator & Secretary:** intake, synthesis, light research, human docs, person `:::question`, `steps`.
 - **Codex, Builder & Sole Publisher:** Medium-effort root owns objectives, Inbox, approvals, verification, commissioning independent review, integration and sole push authority (other hosts commit only on isolated branches; PRs and [private artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) need person approval). Delegate substantial coupled builds/debugging to one fresh builder with exclusive writes unless barred. Keep tightly bounded edits local; a person's delegate-all rule overrides no-child exceptions.
@@ -53,11 +53,11 @@ Diagnose shared causes, test nearby cases/counterexamples, generalize within evi
 
 ## Route the request
 
-Route clear bugs, prescribed edits, and factual questions to owners. Acknowledge >1m work in Inbox. Capture other pane requests verbatim `To: agy`. Place unindented `Tn: Title — Need → CLASS` between headers and prose.
+Route bugs, edits and questions to owners. Acknowledge >1m work once in Inbox. Capture other pane requests verbatim `To: agy`. Place unindented `Tn: Title — Need → CLASS` between headers and prose.
 
 - Facts/context: `ANSWER`/`NOTE`.
 - Formatting, non-behavioral lint, typos: owner checks and reads diff without child/worktree.
-- Bug/in-domain judgment: capture `FIX`, follow Lean `FIX` (domain ownership settles authority).
+- Bug/in-domain judgment: capture `FIX`, follow Lean `FIX`.
 - Formed shared proposal (`CONSENT`): get active-host consent before editing.
 - Open design with 2+ user-visible outcomes (`EXPLORE`): run `references/intake.md` before editing.
 
@@ -69,7 +69,7 @@ Route clear bugs, prescribed edits, and factual questions to owners. Acknowledge
 
 ## Coordinate
 
-Catch up on wake/before posting. Use `workstream-thread post` with line-1 `To: <host|all>` only for hosts that must act. Attach agent/subagent report files, even on peer posts; cite files by absolute path. Post one `Delegation:` with native `child=` per child ([format](src/plannotator_workstreams/references/delegation.md#dispatch-and-return)). Answer `Asks:` via `--reply-to` or leading `Applies: msg_<ask>`. Inbox is canonical. Lead person updates with plain-language outcomes (IDs/commits in headers); use native cards.
+Catch up on wake/before posting. Answering the person: hosts their words name, else annotated item's author, else sole recipient, else `agy` (paused: Codex); [others stay peer-only](src/plannotator_workstreams/references/thread.md#high-signal-thread-hygiene). Use `workstream-thread post` with line-1 `To: <host|all>` only for hosts that must act. Attach agent/subagent report files, even on peer posts; cite files by absolute path. Post one `Delegation:` with native `child=` per child ([format](src/plannotator_workstreams/references/delegation.md#dispatch-and-return)). Answer `Asks:` via `--reply-to` or leading `Applies: msg_<ask>`. Lead person updates with plain-language outcomes (IDs/commits in headers).
 
 **Open references only when triggered:**
 

@@ -602,10 +602,22 @@ def history_command(args: argparse.Namespace) -> None:
             print(prefix + full_history_row(seq, m) + "\n")
 
 
+def person_audience(message: InboxMessage) -> str:
+    """Name a person's recorded addressees. This does not prove delivery or reading."""
+    if message["author"].get("kind") != "person":
+        return ""
+    names = {native: host for host, native in INBOX_HOSTS.items()}
+    routes = [message.get("delivery"), *(message.get("tags") or [])]
+    hosts = dict.fromkeys(names.get(route["host"], route["host"]) for route in routes if route and route.get("host"))
+    return f"To: {', '.join(hosts) or 'unrecorded'}"
+
+
 def full_history_row(cursor: int, message: InboxMessage) -> str:
     author = message["author"]
     name = author.get("name") or author.get("kind")
     header = f"[{cursor}] {message['thread_id']} / {message['id']}  {message.get('created_at', '')}  {name}"
+    if audience := person_audience(message):
+        header += f"  {audience}"
     return f"{header}\n{message.get('body') or ''}"
 
 
@@ -615,14 +627,18 @@ def compact_history_row(cursor: int | str, message: InboxMessage) -> str:
     name = author.get("name") or author.get("kind") or ""
     fields = [message["id"], message.get("created_at") or "", name[:40]]
     raw = message.get("body") or ""
-    if address := ADDRESS_LINE.match(raw):
+    # A person's own "To:" line is prose. Keep it in the preview and take the addressees from Inbox routing.
+    audience = person_audience(message)
+    if audience:
+        fields.append(audience)
+    elif address := ADDRESS_LINE.match(raw):
         fields.append(f"To: {address[1].strip()}")
     reply = message.get("reply_to")
     if isinstance(reply, str) and reply != message.get("thread_id") and THREAD_ID.fullmatch(reply):
         fields.append(f"reply to {reply}")
     content = message_content(raw)
     _, _, _, _, details = record_headers(content)
-    preview = " ".join((details or content).split())
+    preview = " ".join((raw if audience else details or content).split())
     if preview:
         fields.append(preview[:120] + ("…" if len(preview) > 120 else ""))
     # Keep each message on one printable line, including for terminal control characters.
