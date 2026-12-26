@@ -384,7 +384,7 @@ class NativeUsageTests(unittest.TestCase):
         with closing(sqlite3.connect(db_path)) as db:
             db.executescript(
                 "CREATE TABLE trajectory_meta(cascade_id);"
-                "CREATE TABLE steps(step_type, step_format, metadata, step_payload);"
+                "CREATE TABLE steps(step_type, step_format, metadata, step_payload, idx INTEGER);"
             )
             db.execute("INSERT INTO trajectory_meta VALUES (?)", (ROOT,))
             invoked = datetime.fromisoformat(LATER)
@@ -394,7 +394,7 @@ class NativeUsageTests(unittest.TestCase):
             # A response for a different child, in this correctly identified native
             # parent, supplies no setting for the child in the usage tree.
             entries.append((132, 0, metadata, launch(GRANDCHILD, "flash", "flash")))
-            db.executemany("INSERT INTO steps VALUES (?,?,?,?)", entries)
+            db.executemany("INSERT INTO steps VALUES (?,?,?,?,NULL)", entries)
             db.commit()
             parent, node = self.snapshot(after=CUTOFF)["nodes"]
             self.assertEqual(node["requested_settings"], {"model": None, "effort": None, "tier": "inherit"})
@@ -417,7 +417,7 @@ class NativeUsageTests(unittest.TestCase):
             db.execute("UPDATE steps SET step_payload=?", (launch(CHILD, "inherit", "pro"),))
             db.commit()
             self.assertNotIn("tier", self.snapshot(after=CUTOFF)["nodes"][1]["requested_settings"])
-            db.executemany("INSERT INTO steps VALUES (?,?,?,?)", entries)
+            db.executemany("INSERT INTO steps VALUES (?,?,?,?,NULL)", entries)
             db.commit()
             self.assertTrue(self.snapshot(after=CUTOFF)["nodes"][1]["requested_settings"]["ambiguous"])
             db.execute(
@@ -434,7 +434,6 @@ class NativeUsageTests(unittest.TestCase):
                 return metadata + field(20, origin)
 
             db.execute("DELETE FROM steps")
-            db.execute("ALTER TABLE steps ADD COLUMN idx INTEGER")
             db.execute("INSERT INTO steps VALUES (15,0,?,?,10)", (native_metadata(10, 3), b""))
             db.execute("INSERT INTO steps VALUES (15,0,?,?,20)", (native_metadata(20, 4), b""))
             db.execute("INSERT INTO steps VALUES (132,0,?,?,13)", (native_metadata(13, 3), entries[0][3]))
@@ -448,24 +447,35 @@ class NativeUsageTests(unittest.TestCase):
             self.assertEqual(
                 classify_route("agy", "frontier", node, table_pin=TABLE_PIN, parent_settings={})["verdict"], "primary"
             )
-            for origin, model in (
-                (native_metadata(13, 4), None),  # points to a later planner
-                (native_metadata(13, 3, CHILD), None),  # foreign cascade
-                (native_metadata(13, 7), None),  # no matching generation
-                (native_metadata(21, 4), "gemini-4-neon-xhigh"),
+            for index, origin, model in (
+                (13, native_metadata(13, 4), None),  # points to a later planner
+                (13, native_metadata(13, 3, CHILD), None),  # foreign cascade
+                (13, native_metadata(13, 7), None),  # no matching generation
+                (21, native_metadata(21, 4), "gemini-4-neon-xhigh"),
+                (5, native_metadata(23, 3), None),  # contradictory SQL and native launch indices
             ):
-                db.execute("UPDATE steps SET metadata=? WHERE step_type=132", (origin,))
+                db.execute("UPDATE steps SET idx=?, metadata=? WHERE step_type=132", (index, origin))
                 db.commit()
                 node = self.snapshot(after=CUTOFF)["nodes"][1]
-                self.assertEqual(node.get("launch_parent_model"), model)
-                self.assertEqual(
-                    classify_route("agy", "frontier", node, table_pin=TABLE_PIN, parent_settings={})["verdict"],
-                    "unknown",
-                )
-            db.execute("UPDATE steps SET metadata=? WHERE step_type=132", (native_metadata(23, 3),))
+                with self.subTest(index=index):
+                    self.assertEqual(node.get("launch_parent_model"), model)
+                    self.assertEqual(
+                        classify_route("agy", "frontier", node, table_pin=TABLE_PIN, parent_settings={})["verdict"],
+                        "unknown",
+                    )
+            db.execute("UPDATE steps SET idx=23, metadata=? WHERE step_type=132", (native_metadata(23, 3),))
             db.execute("UPDATE steps SET metadata=? WHERE idx=20", (native_metadata(20, 3),))
             db.commit()
-            self.assertNotIn("launch_parent_model", self.snapshot(after=CUTOFF)["nodes"][1])
+            for model in (later["model"], None):
+                with self.subTest(second_model=model):
+                    self.log(root, planner, dict(later, model=model))
+                    parent, node = self.snapshot(after=CUTOFF)["nodes"]
+                    self.assertEqual(parent["settings"], {})
+                    self.assertNotIn("launch_parent_model", node)
+                    self.assertEqual(
+                        classify_route("agy", "frontier", node, table_pin=TABLE_PIN, parent_settings={})["verdict"],
+                        "unknown",
+                    )
 
     def test_stale_report_and_overlapping_claude_request(self):
         root = self.home / "projects/proj" / (ROOT + ".jsonl")

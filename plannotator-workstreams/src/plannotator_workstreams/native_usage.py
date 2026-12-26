@@ -203,18 +203,19 @@ def agy_launches(
                 for index, metadata in db.execute(
                     "SELECT idx, metadata FROM steps WHERE step_type=15 AND step_format=0"
                 ):
-                    if index not in planners:
-                        continue
                     try:
                         key = agy_generation(metadata, parent)
-                        if key is not None and protobuf_field(metadata, 20, 2) == index:
-                            generations[key] = index if key not in generations else None
+                        if key is not None:
+                            # Count every native identity before consulting the transcript.
+                            # Missing model evidence cannot disambiguate two planner steps.
+                            unique = key not in generations and type(index) is int
+                            generations[key] = index if unique and protobuf_field(metadata, 20, 2) == index else None
                     except READ_ERRORS:
                         continue
             # The transcript JSONL exports resolved models and tool arguments, but omits
             # the structured child identity. The native tool step stores both.
-            for metadata, payload in db.execute(
-                "SELECT metadata, step_payload FROM steps "
+            for index, metadata, payload in db.execute(
+                "SELECT idx, metadata, step_payload FROM steps "
                 "WHERE step_type=132 AND step_format=0 AND instr(step_payload, ?)",
                 (AGY_INVOKE_SUBAGENT,),
             ):
@@ -261,8 +262,8 @@ def agy_launches(
                         key = agy_generation(metadata, parent)
                         launch = protobuf_field(metadata, 20, 2)
                         planner = generations.get(key) if key is not None else None
-                        if planner is not None and isinstance(launch, int) and planner < launch:
-                            model = planners[planner]
+                        if planner is not None and type(index) is int and planner < index == launch:
+                            model = planners.get(planner)
                     except READ_ERRORS:
                         pass
                 result.setdefault(owner.session, []).append((tier, model))
