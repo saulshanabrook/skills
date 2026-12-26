@@ -253,6 +253,7 @@ def test_multipart_utf8_stable_during_append(inbox, char):
         "Asks: claude (Review)\n- codex (Hold the merge)",
         "Asks:\n\n- codex (Hold the merge)",
         "Asks: claude (Review)\n\n- codex (Hold the merge)",
+        "Asks: claude (Review)\n\ncodex (Hold\nthis now)",
     ],
 )
 def test_unclear_asks_after_prose_open_in_full(inbox, asks):

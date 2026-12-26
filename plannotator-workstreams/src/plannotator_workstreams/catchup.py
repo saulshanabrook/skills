@@ -38,7 +38,7 @@ def compact_for(message: team.InboxMessage, host: str, session: str) -> bool:
             continue
         if team.ADDRESS_CANDIDATE.match(line):
             return False  # Conflicting address.
-        if ask_line is not None and (index == ask_line + 1 or not line[0].isalnum() or team.ASK_LINT.match(line)):
+        if ask_line is not None and (index == ask_line + 1 or not line[0].isalnum() or "(" in line):
             return False  # Possible wrapped list, including Markdown after a blank line.
         ask_line = None
         if ASK_MARKER.search(line):
