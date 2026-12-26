@@ -7,7 +7,7 @@ import pytest
 
 from plannotator_workstreams import team
 from plannotator_workstreams.chat_markdown import ChatMarkdown, walk_tokens
-from plannotator_workstreams.pr_transcript import TranscriptError, prepare_draft, topic_admission
+from plannotator_workstreams.pr_transcript import TranscriptError, prepare_draft
 
 ROOT = "msg_thread"
 TOPIC = "msg_capture/T1"
@@ -50,41 +50,24 @@ def journal(tmp_path, *posts):
     return path
 
 
-def draft(path, **options):
-    return prepare_draft(path, ROOT, **({"after": None, "until": None, "topic": TOPIC} | options))
-
-
-def test_strict_topic_excludes_shared_and_unlinked_messages(tmp_path):
+def test_range_includes_bare_replies_without_exposing_private_fields(tmp_path):
     path = journal(
         tmp_path,
-        message("msg_pair", T1.replace("/T1", "/T1, msg_capture/T2") + "UNRELATED CANARY"),
-        message("msg_topic", T1 + "Read this at /Users/demo/project.", attachments=[{"path": "PRIVATE ATTACHMENT"}]),
-        message("msg_reply", "UNLINKED REPLY", reply_to="msg_topic"),
-        message("msg_bare", "Topic: msg_topic\n\nUNLINKED BARE TOPIC"),
-        message("msg_cardscope", T1 + ":::question\nTopic: msg_capture/T2\nPRIVATE RAW CARD\n:::"),
+        launcher_message("msg_launch", "agy", "Launch task."),
+        message("msg_note", "Read this at /Users/demo/project.", attachments=[{"path": "PRIVATE ATTACHMENT"}]),
+        message("msg_reply", "Bare peer reply.", reply_to="msg_note"),
+        message("msg_person", "Go ahead.", author={"kind": "person", "name": "PRIVATE PERSON"}),
     )
-    result = draft(path)
+    result = prepare_draft(path, ROOT, after="msg_capture", until="msg_person")
     part = result.markdown
-    assert "/Users/demo/project" in part
-    assert "Codex" in part
+    assert result.admitted_turns == 4
+    assert "Launch task." in part and "Bare peer reply." in part and "Go ahead." in part
+    assert "/Users/demo/project" in part and "Codex" in part
     assert "Produced with [plannotator-workstreams]" in result.pr_attribution
     assert "[Workstream transcript](GIST_URL)" in result.pr_attribution
     assert len(result.pr_attribution.splitlines()) == 1
-    for private in (
-        "PRIVATE ROOT",
-        "UNRELATED CANARY",
-        "Separate change",
-        "PRIVATE ATTACHMENT",
-        "Private local name",
-        "UNLINKED REPLY",
-        "UNLINKED BARE TOPIC",
-        "PRIVATE RAW CARD",
-    ):
+    for private in ("PRIVATE ROOT", "Separate change", "PRIVATE ATTACHMENT", "Private local name", "PRIVATE PERSON"):
         assert private not in part
-    assert result.omitted == {
-        "outside_or_ambiguous_scope": ["msg_capture", "msg_pair", "msg_bare", "msg_cardscope"],
-        "unlinked_reply": ["msg_reply"],
-    }
 
 
 @pytest.mark.parametrize("host", ["agy", "claude", "codex"])
@@ -95,7 +78,7 @@ def test_launcher_task_turn_preserves_leading_headers_and_closes_fences(tmp_path
     end = message("msg_end", "Following turn.")
     root = message(ROOT, "Root")
     private = "\n".join(ChatMarkdown().render(root, [seed, end]))
-    public = draft(journal(tmp_path, seed, end), after=ROOT, until=end["id"], topic=None).markdown
+    public = prepare_draft(journal(tmp_path, seed, end), ROOT, after=ROOT, until=end["id"]).markdown
 
     for markdown in (private, public):
         assert "## Workstream task · " in markdown
@@ -130,7 +113,7 @@ def test_launcher_task_turn_preserves_leading_headers_and_closes_fences(tmp_path
 def test_both_renderers_reject_launcher_task_lookalikes(tmp_path, fields):
     seed = launcher_message("msg_task", "codex", "Review: requested work\nDo the work.") | fields
     private = "\n".join(ChatMarkdown().render(message(ROOT, "Root"), [seed]))
-    public = draft(journal(tmp_path, seed), after=ROOT, until=seed["id"], topic=None).markdown
+    public = prepare_draft(journal(tmp_path, seed), ROOT, after=ROOT, until=seed["id"]).markdown
     assert "## Workstream task · " not in private
     assert "## Workstream task · " not in public
 
@@ -150,48 +133,12 @@ def test_private_history_qualifies_reserved_agent_names():
     assert "## Person · " in private
 
 
-def test_topic_omission_buckets_and_bounded_range(tmp_path):
-    path = journal(
-        tmp_path,
-        launcher_message("msg_launch", "agy", "Unscoped launch task."),
-        message("msg_review", T1 + "Scoped review."),
-        message("msg_second", T1 + "Another scoped review."),
-        message("msg_reply", "Bare peer reply.", reply_to="msg_review"),
-        message("msg_applies", "Applies: msg_review, msg_second\n\nApplies-only peer reply."),
-        message("msg_outside", "Topic: msg_capture/T2\n\nCompeting-scope reply.", reply_to="msg_review"),
-        message("msg_competing", "Applies: msg_review, msg_outside\n\nCompeting Applies targets."),
-        message("msg_lookalike", "To: agy\n\nLauncher lookalike.", reply_to=ROOT),
-        launcher_message("msg_tagged", "claude", T1 + "Explicitly scoped launch task."),
-        message("msg_end", "Replies to a withheld post.", reply_to="msg_reply"),
-    )
-    result = draft(path, until="msg_end")
-    assert result.omitted == {
-        "launcher_task": ["msg_launch"],
-        "unlinked_reply": ["msg_reply", "msg_applies"],
-        "outside_or_ambiguous_scope": ["msg_capture", "msg_outside", "msg_competing", "msg_lookalike", "msg_end"],
-    }
-    assert result.admitted_turns == 3
-    assert f"## Workstream task · 2026-12-11 18:00 UTC\n\n{T1}Explicitly scoped launch task." in result.markdown
-    for private in (
-        "Unscoped launch task.",
-        "Bare peer reply.",
-        "Applies-only peer reply.",
-        "Competing-scope reply.",
-        "Competing Applies targets.",
-    ):
-        assert private not in result.markdown
-
-    ranged = draft(path, after=ROOT, until="msg_end", topic=None)
-    assert ranged.omitted == {}
-    assert "Unscoped launch task." in ranged.markdown and "Bare peer reply." in ranged.markdown
-
-
 def test_launcher_task_credential_screen_runs_before_url_scrubbing(tmp_path):
     secret = "%67hp_" + "x" * 36
     task = f"Review: [Inbox](http://localhost:63253/#thread={secret})"
     path = journal(tmp_path, launcher_message("msg_task", "agy", task))
     with pytest.raises(TranscriptError, match=r"Possible credential in message msg_task, line 3") as exc:
-        draft(path, after=ROOT, until="msg_task", topic=None)
+        prepare_draft(path, ROOT, after=ROOT, until="msg_task")
     assert secret not in str(exc.value)
 
 
@@ -202,7 +149,7 @@ def test_inclusive_cutoff_uses_first_append_and_bounds_are_supported(tmp_path):
         message("msg_end", T1 + "ORIGINAL END"),
         message("msg_end", T1 + "LATE EDIT"),
     )
-    part = draft(path, after="msg_first", until="msg_end").markdown
+    part = prepare_draft(path, ROOT, after="msg_first", until="msg_end").markdown
     assert "ORIGINAL END" in part
     assert "FIRST" not in part
     assert "LATE EDIT" not in part
@@ -220,7 +167,7 @@ def test_preview_noise_links_and_details_are_safe(tmp_path):
         message("msg_refs", T1 + "Read [design][ref]. [missing][pr].\n\n[ref]: https://example.test/right"),
         message("msg_url", T1 + "[Inbox](http://localhost:63253/#thread=msg_sample)\n\nFinal text."),
     )
-    part = draft(path).markdown
+    part = prepare_draft(path, ROOT, after="msg_capture", until="msg_url").markdown
     assert part.count("Which path?") == 1
     assert "Review this:" in part and "Final text." in part
     assert not any(value in part for value in ("STALL NOISE", "Hello: registered", "localhost", "msg_sample"))
@@ -258,8 +205,8 @@ def test_secrets_fail_closed_without_echoing_the_value(tmp_path, value, capsys):
         "msg_secret",
         "--journal",
         str(path),
-        "--topic",
-        TOPIC,
+        "--after",
+        "msg_capture",
         "--out-dir",
         str(out),
     ]
@@ -278,18 +225,12 @@ def test_long_utf8_draft_keeps_complete_turns(tmp_path):
         message("msg_second", T1 + f"Second\n\n```\n{source}\n```"),
         message("msg_final", T1 + "Finishes here."),
     ]
-    result = draft(journal(tmp_path, *posts))
+    result = prepare_draft(journal(tmp_path, *posts), ROOT, after="msg_capture", until="msg_final")
     assert len(result.markdown.encode()) > 60_000
     assert result.markdown.count(source) == 2
     assert result.markdown.count("```") == 4
     assert result.markdown.index("First") < result.markdown.index("Second")
     assert "Finishes here." in result.markdown
-
-
-def test_empty_scope(tmp_path):
-    path = journal(tmp_path)
-    with pytest.raises(TranscriptError, match="Topic is outside"):
-        draft(path, topic="msg_unknown/T1")
 
 
 def test_cli_writes_one_local_transcript_and_one_line_attribution(tmp_path, capsys):
@@ -304,15 +245,15 @@ def test_cli_writes_one_local_transcript_and_one_line_attribution(tmp_path, caps
         "msg_topic",
         "--journal",
         str(path),
-        "--topic",
-        TOPIC,
+        "--after",
+        "msg_capture",
     ]
     with (
         patch("sys.argv", [*args, "--out-dir", str(out)]),
         patch.object(team.subprocess, "run", side_effect=AssertionError),
     ):
         team.main()
-    assert sorted(item.name for item in out.iterdir()) == ["omissions.json", "pr-attribution.md", "transcript.md"]
+    assert sorted(item.name for item in out.iterdir()) == ["pr-attribution.md", "transcript.md"]
     transcript = (out / "transcript.md").read_text()
     attribution = (out / "pr-attribution.md").read_text()
     assert "Public discussion." in transcript
@@ -325,112 +266,7 @@ def test_cli_writes_one_local_transcript_and_one_line_attribution(tmp_path, caps
     assert result["markdown"] == transcript
     assert result["pr_attribution"] == attribution.rstrip()
     assert result["sha256"] == hashlib.sha256(transcript.encode()).hexdigest()
-    assert result["omitted"]["outside_or_ambiguous_scope"] == ["msg_capture"]
-
-
-def test_scope_can_include_verified_person_answer_without_native_card_metadata(tmp_path, fake_gh, capsys):
-    path = journal(
-        tmp_path,
-        message("msg_card", T1 + ":::question\nWhich outcome?\n- [ ] Use it\n:::"),
-        message(
-            "msg_answer",
-            "Use the reviewed result.",
-            author={"kind": "person", "name": "PRIVATE PERSON"},
-            reply_to="msg_card",
-        ),
-        message("msg_cutoff", T1 + "Applied the answer."),
-    )
-    appends = [json.loads(line) for line in path.read_text().splitlines()]
-    for event in appends:
-        event["seq"] *= 10
-        event["record"]["project_id"] = "fixture-project"
-    path.write_text("".join(json.dumps(event) + "\n" for event in appends))
-    card = {
-        "id": "msg_card/q-check",
-        "message_id": "msg_card",
-        "project_id": "fixture-project",
-        "key": "q-check",
-        "kind": "single",
-        "position": 0,
-        "prompt": "Native-only prompt",
-        "revision": 1,
-        "sent_revision": 1,
-        "sent_reply_id": "msg_answer",
-        "answer": {"selected": ["NATIVE VALUE"]},
-    }
-    args = ["--journal", path, "--topic", TOPIC, "--until", "msg_cutoff"]
-    run_export(*args, "--transcript", "--json")
-    preview = json.loads(capsys.readouterr().out)
-    path.with_name("questions.jsonl").write_text(
-        json.dumps({"kind": "question", "seq": 45, "id": card["id"], "record": card}) + "\n"
-    )
-    with pytest.raises(SystemExit):
-        run_export(*args, "--gist", "--sha256", preview["sha256"])
-    result_output = capsys.readouterr()
-    assert "differs from the approved preview" in result_output.err
-    assert not result_output.out and not fake_gh[0].exists()
-    assert "Use the reviewed result." not in draft(path, until="msg_answer").markdown
-    result = draft(path, until="msg_cutoff")
-    assert "Use the reviewed result." in result.markdown
-    assert all(detail not in result.markdown for detail in ("PRIVATE PERSON", "Native-only prompt", "NATIVE VALUE"))
-    path.write_text("".join(json.dumps(event) + "\n" for event in appends[:-1]))
-    assert "Use the reviewed result." in draft(path).markdown
-
-
-def test_strict_scope_vetoes_linked_siblings_and_keeps_reclassification(tmp_path):
-    posts = [
-        message("msg_old", "Resolves: msg_capture/T2\ndecision: Earlier sibling choice"),
-        message("msg_class", T1 + "T1: Public change — Update requirement → CONSENT"),
-        message(
-            "msg_supersede",
-            "Resolves: msg_capture/T1\ndecision: Compare\nSupersedes: msg_old\n\nPRIVATE SIBLING CHANGE",
-        ),
-        message("msg_malformed", "Topic: msg_capture/T1\nResolves: msg_capture/T2, TBD\n\nPRIVATE MALFORMED CHANGE"),
-        message("msg_direct", "Implements: msg_capture/T1\n\nPublic delivery."),
-        message("msg_choice", "Resolves: msg_capture/T1\ndecision: Keep the tested change."),
-        message("msg_unscoped", "decision: Unscoped decision"),
-        message("msg_mixtopic", "Topic: msg_capture/T1, msg_unscoped\n\nPRIVATE UNSCOPED TOPIC"),
-        message("msg_mixdelivery", "Implements: msg_choice, msg_unscoped\n\nPRIVATE UNSCOPED DELIVERY"),
-        message("msg_outcome", "Topic: msg_choice\nMeasured: working — Verified public result."),
-        message("msg_taintedcheck", "Topic: msg_supersede\nMeasured: working — PRIVATE FOLLOWUP"),
-        message("msg_tainteddelivery", "Implements: msg_supersede\n\nPRIVATE CHAINED DELIVERY"),
-    ]
-    part = draft(journal(tmp_path, *posts)).markdown
-    assert "Update requirement" in part
-    assert "Public delivery." in part
-    assert "Verified public result." in part
-    assert "PRIVATE SIBLING CHANGE" not in part
-    assert "PRIVATE MALFORMED CHANGE" not in part
-    assert "PRIVATE UNSCOPED TOPIC" not in part
-    assert "PRIVATE UNSCOPED DELIVERY" not in part
-    assert "PRIVATE FOLLOWUP" not in part
-    assert "PRIVATE CHAINED DELIVERY" not in part
-
-
-def test_scope_vetoes_applied_foreign_card_and_shared_native_answer():
-    answer = message("msg_answer", "PRIVATE SHARED ANSWER", author={"kind": "person"})
-    first = {"key": "q-first", "kind": "single", "state": "sent", "prompt": "First?", "sent_reply_id": answer["id"]}
-    other = first | {"key": "q-other", "prompt": "Other?"}
-    messages = [
-        message(ROOT, "PRIVATE ROOT"),
-        message("msg_capture", "T1: Public — Show result → FIX\nT2: Private — Evaluate separately → FIX"),
-        message("msg_first", T1 + "First?", questions=[first]),
-        message("msg_mixed", "Topic: msg_capture/T1, msg_capture/T2\n\nOther?", questions=[other]),
-        message("msg_applies", "Topic: msg_capture/T1\nApplies: msg_mixed/q-other\n\nPRIVATE APPLIED CARD"),
-        answer,
-    ]
-    messages.insert(
-        -1,
-        message(
-            "msg_context",
-            T1 + "Question with mixed context",
-            questions=[first | {"key": "q-context", "context": "Topic: msg_capture/T1, msg_capture/T2"}],
-        ),
-    )
-    admitted = topic_admission(messages, TOPIC)
-    assert "msg_context" not in admitted
-    assert "msg_first" in admitted
-    assert not {"msg_mixed", "msg_applies", "msg_answer"} & admitted
+    assert "omitted" not in result
 
 
 def test_preview_elision_requires_verbatim_content_and_closed_fence(tmp_path):
@@ -442,30 +278,9 @@ def test_preview_elision_requires_verbatim_content_and_closed_fence(tmp_path):
         message("msg_open", T1 + f"````\n{card}"),
         message("msg_card", card),
     )
-    part = draft(path).markdown
+    part = prepare_draft(path, ROOT, after="msg_capture", until="msg_card").markdown
     assert part.count("Which path?") == 3
     assert "After." in part
-
-
-def test_native_answer_scope_veto_reaches_decision_followups():
-    answer = message("msg_answer", "Sibling answer", author={"kind": "person"})
-    messages = [
-        message(ROOT, "Root"),
-        message("msg_capture", "T1: Public — Show result → FIX\nT2: Sibling — Evaluate separately → FIX"),
-        message(
-            "msg_card",
-            "Topic: msg_capture/T2\n\nQuestion for sibling scope.",
-            questions=[
-                {"key": "q-other", "kind": "single", "state": "sent", "prompt": "Other?", "sent_reply_id": answer["id"]}
-            ],
-        ),
-        answer,
-        message("msg_decision", "Resolves: msg_capture/T1\nApplies: msg_answer\ndecision: Mixed decision"),
-        message("msg_check", "Topic: msg_decision\nMeasured: working — Mixed check."),
-        message("msg_deliver", "Implements: msg_decision\n\nMixed delivery."),
-        message("msg_control", T1 + "Independent public discussion."),
-    ]
-    assert topic_admission(messages, TOPIC) == {"msg_control"}
 
 
 @pytest.fixture
@@ -531,9 +346,6 @@ def test_ghost_transcript_range_is_bounded_and_screened(tmp_path, fake_gh, capsy
         end,
         side | {"id": "msg_more", "body": "Future"},
     )
-    assert "PRIVATE" not in draft(path).markdown
-    run_export(*bounds, "--metadata", "--json")
-    assert "PRIVATE CANARY" not in capsys.readouterr().out
     run_export(*bounds, "--transcript", "--json")
     preview = json.loads(capsys.readouterr().out)
     text = preview["markdown"]
@@ -548,7 +360,7 @@ def test_ghost_transcript_range_is_bounded_and_screened(tmp_path, fake_gh, capsy
     assert preview["sha256"] == hashlib.sha256(text.encode()).hexdigest() != before["sha256"]
     for lower, upper in [(ROOT, "msg_more"), ("msg_more", "msg_end")]:
         with pytest.raises(TranscriptError, match="parent messages"):
-            draft(path, topic=None, after=lower, until=upper)
+            prepare_draft(path, ROOT, after=lower, until=upper)
     with pytest.raises(SystemExit):
         run_export(*bounds, "--gist", "--sha256", before["sha256"])
     assert "differs from the approved preview" in capsys.readouterr().err
@@ -570,7 +382,6 @@ def test_ghost_transcript_range_is_bounded_and_screened(tmp_path, fake_gh, capsy
     [
         (),
         ("--json",),
-        ("--topic", TOPIC),
         ("--after", ROOT, "--until", "msg_capture"),
         ("--after", ROOT, "--until", "msg_capture", "--json"),
     ],
@@ -581,7 +392,7 @@ def test_legacy_export_requires_explicit_mode(args, capsys):
     assert failed.value.code == 2
     output = capsys.readouterr()
     assert not output.out
-    assert all(flag in output.err for flag in ("--metadata", "--transcript", "--gist"))
+    assert all(flag in output.err for flag in ("--transcript", "--gist"))
 
 
 def test_removed_command_has_no_alias(capsys):
@@ -595,7 +406,7 @@ def test_removed_command_has_no_alias(capsys):
 def test_gist_receives_only_the_screened_markdown(tmp_path, fake_gh, capsys, flags):
     calls, stdin = fake_gh
     path = journal(tmp_path, message("msg_topic", T1 + "Screened non-ASCII discussion: é."))
-    args = ["--journal", path, "--topic", TOPIC, "--until", "msg_topic"]
+    args = ["--journal", path, "--after", "msg_capture", "--until", "msg_topic"]
     run_export(*args, "--transcript", "--json")
     preview = json.loads(capsys.readouterr().out)
     assert preview["sha256"] == hashlib.sha256(preview["markdown"].encode()).hexdigest()
@@ -609,22 +420,22 @@ def test_gist_receives_only_the_screened_markdown(tmp_path, fake_gh, capsys, fla
     assert calls.read_text().splitlines() == ["gist", "create", "--filename", "transcript.md", "-", "github.com", "1"]
     assert stdin.read_bytes() == preview["markdown"].encode()
     assert str(path) not in uploaded["markdown"]
-    assert uploaded["omitted"]
+    assert "omitted" not in uploaded
 
 
 @pytest.mark.parametrize(
     ("flags", "expected"),
     [
         (("--sha256", "0" * 64), "differs from the approved preview"),
-        (("--metadata",), "cannot be combined"),
-        (("--after", ROOT), "Supply"),
+        (("--metadata",), "--metadata"),
+        (("--topic", TOPIC), "--topic"),
     ],
 )
 def test_gist_rejects_invalid_modes_and_digests_before_gh(tmp_path, fake_gh, capsys, flags, expected):
     calls, _ = fake_gh
     path = journal(tmp_path, message("msg_topic", T1 + "Discussion."))
     with pytest.raises(SystemExit):
-        run_export("--journal", path, "--topic", TOPIC, "--until", "msg_topic", "--gist", *flags)
+        run_export("--journal", path, "--after", "msg_capture", "--until", "msg_topic", "--gist", *flags)
     output = capsys.readouterr()
     assert not output.out and not calls.exists()
     assert expected in output.err
@@ -641,7 +452,7 @@ def test_gist_zero_turn_and_credential_guards(tmp_path, fake_gh, capsys, body, d
     calls, _ = fake_gh
     path = journal(tmp_path, message("msg_topic", body))
     with pytest.raises(SystemExit):
-        run_export("--journal", path, "--topic", TOPIC, "--until", "msg_topic", "--gist")
+        run_export("--journal", path, "--after", "msg_capture", "--until", "msg_topic", "--gist")
     output = capsys.readouterr()
     assert diagnostic in output.err and not output.out
     assert "ghp_" not in output.err and not calls.exists()
@@ -654,7 +465,7 @@ def test_gist_requires_valid_auth_before_upload(tmp_path, fake_gh, monkeypatch, 
     monkeypatch.setenv("GH_TEST_TOKEN", token)
     monkeypatch.setenv("GH_TEST_AUTH_EXIT", status)
     with pytest.raises(SystemExit):
-        run_export("--journal", path, "--topic", TOPIC, "--until", "msg_topic", "--gist")
+        run_export("--journal", path, "--after", "msg_capture", "--until", "msg_topic", "--gist")
     output = capsys.readouterr()
     assert "No Gist upload was attempted" in output.err and "private" not in output.err
     assert not output.out and not calls.exists() and not stdin.exists()
@@ -676,7 +487,7 @@ def test_gist_uncertain_result_is_not_retried_or_echoed(tmp_path, fake_gh, monke
     monkeypatch.setenv("GH_TEST_EXIT", status)
     monkeypatch.setenv("GH_TEST_ERROR", "PRIVATE CHILD DIAGNOSTIC")
     with pytest.raises(SystemExit):
-        run_export("--journal", path, "--topic", TOPIC, "--until", "msg_topic", "--gist")
+        run_export("--journal", path, "--after", "msg_capture", "--until", "msg_topic", "--gist")
     output = capsys.readouterr()
     assert "Could not verify" in output.err and "PRIVATE CHILD" not in output.err
     assert not output.out
@@ -687,6 +498,6 @@ def test_gist_reports_missing_gh(tmp_path, monkeypatch, capsys):
     path = journal(tmp_path, message("msg_topic", T1 + "Discussion."))
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises(SystemExit):
-        run_export("--journal", path, "--topic", TOPIC, "--until", "msg_topic", "--gist")
+        run_export("--journal", path, "--after", "msg_capture", "--until", "msg_topic", "--gist")
     output = capsys.readouterr()
     assert "Install GitHub CLI" in output.err and not output.out

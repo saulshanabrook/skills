@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import team
-from .handoffs import native_owner
+from .owners import native_owner
 
 HELLO = "Hello: registered and subscribed"
 HELLO_LABEL = re.compile(team.HOST_LABEL.pattern, re.IGNORECASE)

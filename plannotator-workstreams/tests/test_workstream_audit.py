@@ -13,7 +13,7 @@ from unittest.mock import patch
 from plannotator_workstreams import native_usage, team, workspace
 from plannotator_workstreams import workstream_audit as audit
 from plannotator_workstreams import workstream_health as health
-from plannotator_workstreams.handoffs import Owner
+from plannotator_workstreams.owners import Owner
 from plannotator_workstreams.question_archive import archived_questions
 from plannotator_workstreams.routing_compliance import TABLE_PIN
 
@@ -99,28 +99,6 @@ class WorkstreamAuditTest(unittest.TestCase):
             audit.report(self.thread, audit=True, child=CHILD)
         collect.assert_not_called()
 
-    def test_topic_audit_keeps_post_close_chatter_and_late_revision_measurement(self):
-        thread = self.thread | {
-            "messages": [
-                post("msg_cap", 0, "T1: Topic — Need → EXPLORE"),
-                post("msg_before", 1, "Topic: msg_cap/T1\nDiscussing the options."),
-                post("msg_choice", 2, "Resolves: msg_cap/T1\ndecision: Use first choice"),
-                post("msg_ship", 3, "Implements: msg_choice\nShipped: First choice"),
-                post("msg_check", 4, "Topic: msg_choice\nMeasured: working — Verified after shipping."),
-                post("msg_closed", 5, "Resolves: msg_cap/T1\nclosed: End the experiment"),
-                post("msg_chatter", 6, "Topic: msg_cap/T1\nSave this note."),
-                post("msg_later", 7, "Topic: msg_choice\nMeasured: reopen — Late observation."),
-            ]
-        }
-        with patch.object(audit, "usage_snapshot", return_value=self.usage):
-            result = audit.report(thread, topic="msg_cap/T1", as_of=OBSERVED, audit=True, offline=True)
-        timeline = {row["id"]: row for row in result["timeline"]}
-        self.assertEqual(timeline["msg_chatter"]["after_close"], ["msg_cap/T1"])
-        self.assertEqual(timeline["msg_later"]["late"], "msg_choice")
-        self.assertNotIn("after_close", timeline["msg_before"])
-        self.assertNotIn("late", timeline["msg_check"])
-        self.assertNotIn("after_close", timeline["msg_later"])
-
     def test_historical_audit_is_deterministic_and_excludes_future_or_private_fields(self):
         with (
             patch.object(audit, "usage_snapshot", return_value=self.usage) as collect,
@@ -139,7 +117,7 @@ class WorkstreamAuditTest(unittest.TestCase):
         self.assertEqual([p["id"] for p in result["timeline"]], ["msg_dispatch"])
         self.assertEqual(result["timeline"][0]["author"], {"kind": "agent", "host": "codex", "session": ROOT})
         self.assertEqual(result["timeline"][0]["to"], ["claude"])
-        self.assertEqual(result["topics"][0]["id"], "msg_first/T1")
+        self.assertTrue({"topics", "handoffs", "parser_warnings"}.isdisjoint(result))
         links = result["delegation"]
         self.assertEqual([r["native_id"] for r in links["records"]], [f"codex:{CHILD}", None, None])
         self.assertEqual([r["evidence"] for r in links["records"]], ["legacy"] * 3)
@@ -149,25 +127,6 @@ class WorkstreamAuditTest(unittest.TestCase):
         self.assertEqual(links["unmatched_native_children"], [f"agy:{CHILD}"])
         for private in ("private", "PRIVATE_FILE", "tracked title", "msg_later"):
             self.assertNotIn(private, json.dumps(result))
-
-    def test_audit_scopes_topics_and_handoffs_by_activity_with_prefix_state(self):
-        self.thread["messages"] = [
-            post("msg_cap", 1, "T1: First — Need → FIX\nT2: Second — Need → FIX"),
-            post("msg_old", 2, "Handoff: old accept a stale obligation"),
-            post("msg_start", 2, "Handoff: active accept a delivery"),
-            post("msg_update", 3, "Topic: msg_cap/T2\nHandoff: active deliver\nDone."),
-            post("msg_future", 4, "Topic: msg_cap/T1\nA later update."),
-        ]
-        with patch.object(audit, "usage_snapshot", return_value=self.usage):
-            result = audit.report(self.thread, after="msg_start", until="msg_update", as_of=OBSERVED, audit=True)
-            empty = audit.report(self.thread, after="msg_update", until="msg_update", as_of=OBSERVED, audit=True)
-        self.assertEqual([row["id"] for row in result["topics"]], ["msg_cap/T2"])
-        self.assertEqual(
-            [(row["id"], row["state"], row["source"]) for row in result["handoffs"]],
-            [("active", "delivered", "msg_start")],
-        )
-        self.assertEqual(empty["topics"], [])
-        self.assertEqual(empty["handoffs"], [])
 
     def test_window_unmatched_excludes_inactive_ancestors_but_keeps_completion_only_children(self):
         ancestor = node(CHILD, child=True) | {"source_lines": None}
@@ -683,56 +642,7 @@ class WorkstreamAuditTest(unittest.TestCase):
                 self.assertEqual(raised.exception.code, 1)
                 self.assertEqual(err.getvalue(), "Invalid Inbox message metadata in journal\n")
 
-    def test_topic_filters_inbox_but_labels_shared_native_session_evidence(self):
-        self.thread["messages"].extend(
-            [
-                post("msg_second", 4, "T1: Another topic — A separate need → FIX"),
-                post("msg_seconddispatch", 5, f"Topic: msg_second/T1\n\nDelegation: child={LATER} leaf=Deep."),
-            ]
-        )
-        usage = self.usage | {
-            "as_of": OBSERVED.isoformat(),
-            "scope": "native_session",
-            "coverage": "observed",
-            "reasons": [],
-            "totals": {
-                "output_delegation": {
-                    "codex": {"root_output_tokens": 100, "child_output_tokens": 50, "child_output_share": 1 / 3}
-                }
-            },
-            "nodes": [
-                witness | {"observed_span_seconds": None, "reasons": []}
-                for witness in [*self.usage["nodes"], node(LATER, child=True)]
-            ],
-        }
-        for topic, timeline, joined, other in (
-            ("msg_first/T1", ["msg_first", "msg_dispatch"], CHILD, LATER),
-            ("msg_second/T1", ["msg_second", "msg_seconddispatch"], LATER, CHILD),
-        ):
-            with (
-                self.subTest(topic=topic),
-                patch.object(audit, "usage_snapshot", return_value=usage) as collect,
-                patch.object(audit, "observe", return_value=None),
-            ):
-                result = audit.report(self.thread, topic=topic, as_of=OBSERVED, audit=True)
-                self.assertEqual([row["id"] for row in result["timeline"]], timeline)
-                self.assertIsNone(collect.call_args.kwargs["after"])
-                self.assertIsNone(collect.call_args.kwargs["until"])
-                self.assertEqual(result["usage"]["totals"], usage["totals"])
-                self.assertIn("session-level evidence", result["interval"]["native_attribution"])
-                delegation = result["delegation"]
-                self.assertEqual(
-                    [row["child"] for row in delegation["records"] if row["native_id"] is not None], [joined]
-                )
-                self.assertEqual(delegation["unmatched_native_children_scope"], "native_session")
-                self.assertIn(f"codex:{other}", delegation["unmatched_native_children"])
-                markdown = audit.report_markdown(result)
-                self.assertIn("Native totals are session-level evidence.", markdown)
-                self.assertIn("exact topic-linked delegation joins", markdown)
-                self.assertIn("unmatched native session children", markdown)
-                self.assertIn("| codex | 100 | 50 |", markdown)
-
-    def test_topic_audit_recovers_exact_codex_children_beyond_the_usage_cap(self):
+    def test_audit_recovers_exact_codex_children_beyond_the_usage_cap(self):
         root = f"codex:{ROOT}"
         unrelated = "290f282e-2446-4f92-8cbf-78c0273151d8"
         wrong_parent = "905092c8-658b-491b-8ae1-f1b9875173dd"
@@ -778,7 +688,7 @@ class WorkstreamAuditTest(unittest.TestCase):
                 patch.object(team, "roster_dir", return_value=roster),
                 patch.object(native_usage, "NODE_LIMIT", 4),
             ):
-                result = audit.report(self.thread, topic="msg_first/T1", as_of=OBSERVED, audit=True, offline=True)
+                result = audit.report(self.thread, as_of=OBSERVED, audit=True, offline=True)
                 usage = native_usage.usage_snapshot(
                     self.thread, as_of=OBSERVED, until=datetime(2026, 12, 1, 4, tzinfo=UTC)
                 )

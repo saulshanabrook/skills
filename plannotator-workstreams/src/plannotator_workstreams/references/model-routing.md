@@ -22,7 +22,7 @@ Skip children for trivial fixes ([route the request](../../../SKILL.md#route-the
 
 ## Candidate review routing
 
-Explanatory docs, typos and version bumps: the owner reads the diff and CI runs. Instructions that change what agents do are behavior, even in Markdown. For behavior changes, commission one fresh Codex reviewer (record `same-family review` in `Shipped:` if Codex-only). Add Claude (or another family) when:
+Explanatory docs, typos and version bumps: the owner reads the diff and CI runs. Instructions that change what agents do are behavior, even in Markdown. For behavior changes, commission one fresh Codex reviewer (record `same-family review` at closeout if Codex-only). Add Claude (or another family) when:
 1. Diff touches delivery, stall nudges, consent, publishing or a new host, adds surface outside the proposal, or changes a public default/shared policy.
 2. Architectural, cross-domain, or hard-to-test Frontier risk could change the finding.
 3. Core mechanism is redesigned or a specific reviewer is requested.
@@ -31,7 +31,7 @@ Core multi-domain redesigns keep both non-author clearances. Follow [candidate r
 
 ## Starting choices by host
 
-Route table pin 2026-12-14 (`post`/`piece` auto-stamp when omitted) requires a Neon-high Antigravity parent for Frontier `inherit`. Use the primary setting. Use a listed fallback only if the primary is unavailable, and record why in `Delegation:`. Report any proposed budget reduction explicitly and honor person-required settings.
+Route table pin 2026-12-14 (`post` auto-stamps when omitted) requires a Neon-high Antigravity parent for Frontier `inherit`. Use the primary setting. Use a listed fallback only if the primary is unavailable, and record why in `Delegation:`. Report any proposed budget reduction explicitly and honor person-required settings.
 
 | Leaf | Codex `spawn_agent` (`fork_turns="none"`, `model`, `reasoning_effort`) | Claude `Agent` (explicit `model` alias + `effort`) | Antigravity `invoke_subagent` (`tier`; no per-call effort) |
 | --- | --- | --- | --- |

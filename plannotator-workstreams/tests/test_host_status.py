@@ -22,13 +22,10 @@ def test_plain_status_reports_host_presence_pause_and_auth_diagnostics(capsys):
         "stall_supervisor": {"first_at": "2026-11-30T07:10:00Z", "reason": "Inbox did not respond"},
     }
     evidence = {
-        "aim": None,
         "recent_person_posts": [],
         "card_coverage": "unknown",
         "open_questions": [],
         "owed": [],
-        "handoffs": [],
-        "topics": [],
     }
     print_status({"thread_id": "msg_start", "name": "Agent status"}, observation, evidence)
     lines = capsys.readouterr().out.splitlines()
@@ -37,5 +34,5 @@ def test_plain_status_reports_host_presence_pause_and_auth_diagnostics(capsys):
     assert "Codex push watcher stale. · codex-session" in lines
     assert "Codex authentication failed. Sign in again in Codex. · 2026-11-30T07:29:59Z" in lines
     assert "All expected hosts idle" in lines
-    assert "Open questions ? · Owed ? · Open handoffs 0" in lines
+    assert "Open questions ? · Owed ?" in lines
     assert "Question coverage unknown · counts may be incomplete" in lines

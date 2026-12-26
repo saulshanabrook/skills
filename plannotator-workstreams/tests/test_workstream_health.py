@@ -12,7 +12,6 @@ from uuid import UUID
 
 from plannotator_workstreams import team
 from plannotator_workstreams.workstream_health import (
-    flow_and_follow_through,
     health_snapshot,
     native_observations,
     stall_evidence,
@@ -40,228 +39,6 @@ class HealthReplayTest(unittest.TestCase):
         state.start()
         self.addCleanup(state.stop)
         self.root = Path(temp.name)
-
-    def test_revised_decision_long_open_topic_and_direct_fix_remain_distinct(self):
-        thread = {
-            "thread_id": THREAD,
-            "messages": [
-                record("longopen", "08:00", "T1: Open task — Need → EXPLORE"),
-                record("change", "10:00", "T1: Change scope — Need → CONSENT"),
-                record("initial", "10:15", "Resolves: msg_change/T1\ndecision: First choice"),
-                record(
-                    "revised", "10:30", "Resolves: msg_change/T1\nSupersedes: msg_initial\ndecision: Revised choice"
-                ),
-                record("fix", "11:00", "T1: Direct repair — Need → FIX"),
-                record("done", "11:10", "Implements: msg_fix/T1\nShipped: Repair"),
-                record("delivery", "11:50", "Implements: msg_revised\nShipped: Revised change"),
-            ],
-        }
-        flow = health_snapshot(thread, NOW)["flow"]
-        old, revised, fix = flow["topics"]
-        self.assertEqual((old["state"], old["open_age_seconds"]), ("Captured", 8 * 3600))
-        self.assertEqual((revised["current_decision"], revised["revisions"]), ("msg_revised", 2))
-        self.assertTrue(fix["direct_fix"])
-        self.assertEqual(flow["counts"], {"Captured": 1, "Shipped": 2})
-        self.assertNotIn("clocks", flow)
-
-    def test_historical_measurements_keep_their_original_target_through_closeout(self):
-        messages = [
-            record("capture", "10:00", "T1: Policy — Need → CONSENT\nT2: Repair — Need → FIX"),
-            record("first", "10:05", "Resolves: msg_capture/T1\ndecision: Try first design"),
-            record("undatedship", "10:06", "Implements: msg_first\nShipped: First rollout", created_at=None),
-            record("checkbefore", "10:15", "Topic: msg_first\nMeasured: adjust — Before dated delivery."),
-            record("shipfirst", "10:20", "Implements: msg_first\nShipped: First rollout with date"),
-            record("checkbackward", "10:19", "Topic: msg_first\nMeasured: adjust — Earlier timestamp."),
-            record("checksamedate", "10:20", "Topic: msg_first\nMeasured: working — Same date in later append."),
-            record("checkagain", "10:25", "Topic: msg_first\nMeasured: working — Follow-up."),
-            record("new", "10:30", "Resolves: msg_capture/T1\nSupersedes: msg_first\ndecision: Try second design"),
-            record("lateold", "10:32", "Topic: msg_first\nMeasured: reopen — Old design."),
-            record("shipnew", "10:40", "Implements: msg_new\nShipped: Second rollout"),
-            record("checknew", "10:43", "Topic: msg_new\nMeasured: working — New design."),
-            record("withdrawal", "10:45", "Topic: msg_new\nWithdrawn: Retire new design"),
-            record("latenew", "10:46", "Topic: msg_new\nMeasured: adjust — Retired design."),
-            record("shipfix", "10:50", "Implements: msg_capture/T2\nShipped: Repair"),
-            record("checkfix", "10:56", "Topic: msg_capture/T2\nMeasured: working — Repair verified."),
-            record("closefix", "10:57", "Resolves: msg_capture/T2\nclosed: Retire repair"),
-            record("latefix", "10:59", "Topic: msg_capture/T2\nMeasured: reopen — Repair already retired."),
-        ]
-        thread = {"messages": messages}
-        entries = team.decision_entries(thread)
-        flow, follow_through = flow_and_follow_through(thread, entries, NOW)
-        self.assertNotIn("clocks", flow)
-        self.assertEqual(follow_through, [])
-        self.assertEqual(
-            entries.late_measurements,
-            {
-                "msg_lateold": "msg_first",
-                "msg_latenew": "msg_new",
-                "msg_latefix": "msg_capture/T2",
-            },
-        )
-
-    def test_historical_outcome_does_not_create_a_remeasurement_obligation(self):
-        thread = {
-            "thread_id": THREAD,
-            "messages": [
-                record("capture", "10:00", "T1: Policy — Need → CONSENT"),
-                record(
-                    "choice", "10:30", "Resolves: msg_capture/T1\ndecision: Policy\nWorking if: Fewer missed replies"
-                ),
-                record(
-                    "review", "10:40", "Topic: msg_capture/T1\nReview: code — verified old head", reply_to="msg_choice"
-                ),
-                record("delivered", "11:00", "Implements: msg_choice\nRef: commit old\nShipped: Policy"),
-                record("checked", "12:00", "Topic: msg_choice\nMeasured: adjust — Increase support"),
-                record("adjusted", "13:00", "Implements: msg_choice\nRef: commit new\nShipped: Adjustment"),
-            ],
-        }
-        snapshot = health_snapshot(thread, NOW)
-        self.assertFalse(snapshot["follow_through"])
-        self.assertNotIn("shipped_head_review", snapshot)
-        thread["messages"].append(
-            record("rechecked", "14:00", "Topic: msg_choice\nMeasured: working — Replies recovered")
-        )
-        self.assertFalse(health_snapshot(thread, NOW)["follow_through"])
-
-    def test_open_handoffs_replay_exact_owner_without_writes(self):
-        codex, claude = str(UUID(int=1)), str(UUID(int=2))
-        root = self.root / "plannotator-workstreams" / THREAD
-        for host, sid in [("codex", codex), ("claude", claude)]:
-            member = root / host / sid
-            member.mkdir(parents=True)
-            log = member / f"{sid}.jsonl"
-            (member / "registration.json").write_text(json.dumps({"host": host, "session": sid, "log": str(log)}))
-            (member / "enabled").touch()
-            if host == "codex":
-                rows = [
-                    {"type": "session_meta", "payload": {"id": codex, "source": "cli"}},
-                    {"type": "event_msg", "payload": {"type": "task_complete"}, "timestamp": "2026-11-30T14:00:00Z"},
-                ]
-            else:
-                rows = [
-                    {
-                        "type": "system",
-                        "subtype": "turn_duration",
-                        "sessionId": sid,
-                        "isSidechain": False,
-                        "timestamp": "2026-11-30T14:30:00Z",
-                    }
-                ]
-            log.write_text("".join(json.dumps(row) + "\n" for row in rows))
-        receipts = root / "codex" / codex / "handoffs"
-        receipts.mkdir()
-        (receipts / "undated.json").write_text('{"child_id":"child","summary":"Post result"}')
-        (receipts / "undated.child.done").touch()
-
-        def post(mid, when, text, sid=codex):
-            author = {"kind": "agent", "session": sid, "host": "claude" if sid == claude else "codex"}
-            return record(mid, when, text, author=author)
-
-        thread = {
-            "thread_id": THREAD,
-            "messages": [
-                post("accept", "13:00", "Handoff: review accept Return the verdict"),
-                post("quote", "13:15", "> Handoff: review deliver\nA quote"),
-                post("peer", "13:16", "Handoff: review deliver\nA peer result", claude),
-                post("restart", "13:17", "Handoff: review deliver\nRestarted", str(UUID(int=3))),
-                post("late", "14:00", "Handoff: late accept Another verdict"),
-                post("done", "13:10", "Handoff: done accept Report"),
-                post("delivered", "13:20", "Handoff: done deliver\nComplete"),
-                post("unknown", "13:30", "Handoff: unknown accept Undated", codex) | {"created_at": None},
-                post("request", "13:01", "Asks: claude (Report findings)"),
-            ],
-        }
-
-        def disk_state():
-            return {
-                path: (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
-                for path in self.root.rglob("*")
-            }
-
-        with patch("plannotator_workstreams.workstream_health.is_session_live", return_value=True) as presence:
-            before = disk_state()
-            snapshot = health_snapshot(thread, NOW)
-            self.assertEqual(disk_state(), before)
-            self.assertEqual(
-                snapshot["handoff_coverage"],
-                {
-                    "recorded_acceptances": 4,
-                    "open_recorded_acceptances": 3,
-                    "comparable_open_acceptances": 2,
-                    "observed_stopped_owing": 1,
-                },
-            )
-            (owed,) = snapshot["coordination"]
-            self.assertEqual(
-                owed,
-                {
-                    "type": "stopped_owing",
-                    "handoff": "review",
-                    "source": "msg_accept",
-                    "host": "codex",
-                    "session": codex,
-                    "obligation_at": "2026-11-30T13:00:00+00:00",
-                    "completion": {"kind": "task_complete", "at": "2026-11-30T14:00:00+00:00"},
-                },
-            )
-            presence.return_value = False
-            self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
-            (root / "codex" / codex / "enabled").unlink()
-            before = disk_state()
-            paused = health_snapshot(thread, NOW)
-            self.assertEqual(disk_state(), before)
-            self.assertEqual(
-                paused["coordination"],
-                [
-                    {
-                        "type": "paused_owner",
-                        "handoff": handoff,
-                        "host": "codex",
-                        "session": codex,
-                        "source": source,
-                    }
-                    for handoff, source in (("review", "msg_accept"), ("late", "msg_late"), ("unknown", "msg_unknown"))
-                ],
-            )
-            self.assertEqual(paused["handoff_coverage"]["observed_stopped_owing"], 0)
-            (root / "codex" / codex / "registration.json").unlink()
-            self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
-
-    def test_pending_native_question_waits_only_on_the_owner_and_matching_scope(self):
-        session = str(UUID(int=1))
-        author = {"kind": "agent", "host": "codex", "session": session}
-        ask = {"key": "q-choice", "prompt": "Which version?", "state": "open"}
-        accept = record("accept", "13:00", "Handoff: report accept Post result", author=author)
-        question = record("ask", "13:30", "", author=author, questions=[ask])
-        thread = {"thread_id": THREAD, "messages": [accept, question]}
-        sessions = [
-            {
-                "host": "codex",
-                "session": session,
-                "presence": "live",
-                "delivery_enabled": True,
-                "native": {"completion": {"kind": "task_complete", "at": "2026-11-30T14:00:00+00:00"}},
-            }
-        ]
-        sessions.append(sessions[0] | {"session": str(UUID(int=2))})
-        with patch("plannotator_workstreams.workstream_health.runtime_and_usage", return_value=sessions):
-            for state in ("open", "picked"):
-                ask["state"] = state
-                self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
-            ask["state"] = "sent"
-            self.assertEqual(len(health_snapshot(thread, NOW)["coordination"]), 1)
-            ask["state"] = "open"
-            question["author"] = author | {"session": str(UUID(int=2))}
-            self.assertEqual(len(health_snapshot(thread, NOW)["coordination"]), 1)
-            question["author"] = author
-            thread["messages"] = [question, accept]
-            self.assertEqual(len(health_snapshot(thread, NOW)["coordination"]), 1)
-            accept["body"] = "Topic: msg_topic/T1\n" + accept["body"]
-            ask["context"] = "Topic: msg_topic/T1"
-            self.assertEqual(health_snapshot(thread, NOW)["coordination"], [])
-            thread["messages"] = [accept, question]
-            ask["context"] = "Topic: msg_topic/T2"
-            self.assertEqual(len(health_snapshot(thread, NOW)["coordination"]), 1)
 
     def test_completion_uses_its_own_record_and_is_superseded_by_native_work(self):
         sid, foreign = str(UUID(int=1)), str(UUID(int=2))
@@ -336,16 +113,18 @@ class HealthReplayTest(unittest.TestCase):
         def replay(*rows):
             log.write_text("".join(json.dumps(row) + "\n" for row in rows))
             with patch("plannotator_workstreams.workstream_health.is_session_live", return_value=True):
-                return health_snapshot(thread, now)["coordination"]
+                return health_snapshot(thread, now)["sessions"][0]["native"]["completion"]
 
         for value in (1, 2, "1", False, -1, None):
             with self.subTest(pending=value):
-                self.assertEqual(replay(boundary, pending | {"pendingBackgroundAgentCount": value}, metadata), [])
-        self.assertEqual(replay(pending, metadata, boundary | {"timestamp": "2026-11-30T22:59:55Z"}), [])
+                self.assertIsNone(replay(boundary, pending | {"pendingBackgroundAgentCount": value}, metadata))
+        self.assertIsNone(replay(pending, metadata, boundary | {"timestamp": "2026-11-30T22:59:55Z"}))
         # The next idle parent boundary stands on its own. Child/foreign records cannot supersede it.
         for idle in (later, later | {"pendingBackgroundAgentCount": 0}):
-            (owed,) = replay(pending, metadata, idle, pending | {"isSidechain": True}, pending | {"sessionId": foreign})
-            self.assertEqual(owed["completion"], {"kind": "turn_duration", "at": "2026-11-30T23:13:36.529000+00:00"})
+            completion = replay(
+                pending, metadata, idle, pending | {"isSidechain": True}, pending | {"sessionId": foreign}
+            )
+            self.assertEqual(completion, {"kind": "turn_duration", "at": "2026-11-30T23:13:36.529000+00:00"})
 
     def test_startup_observations_in_json(self):
         rows = [
@@ -792,7 +571,7 @@ class ActiveIdleTest(unittest.TestCase):
             )
         )
         self.assertEqual(self.snapshot()["activity"]["idle"], "all_idle")
-        self.messages.append(record("ship", "12:07", "Implements: msg_new/T1\nShipped: Fix.", author=self.codex))
+        self.messages.append(record("done2", "12:07", "All finished.", author=self.codex))
         self.assertEqual(self.snapshot()["activity"]["state"], "settled")
         self.assertEqual(self.snapshot()["coordination"], [])
 
@@ -908,16 +687,8 @@ class ActiveIdleTest(unittest.TestCase):
                 activity = self.snapshot()["activity"]
                 self.assertEqual((activity["state"], activity["source"]), ("active", "msg_topic"))
                 self.messages.pop()
-        self.messages.pop(0)
-        self.messages.append(record("audit", "12:04", "Handoff: audit accept Verify the shipment", author=self.codex))
-        self.messages.append(
-            record("close", "12:05", "Topic: msg_fix/T1\n**All finished** for the menu.", author=self.codex)
-        )
-        self.assertEqual(self.snapshot()["activity"]["source"], "msg_audit")
-        self.messages.append(record("done", "12:06", "Handoff: audit deliver\nVerified.", author=self.codex))
-        self.assertEqual(self.snapshot()["activity"]["state"], "settled")
 
-    def test_new_partial_and_adopted_replacement_after_shipment(self):
+    def test_new_activity_after_whole_thread_closeout(self):
         self.messages.extend(
             [
                 record("choose", "12:01", "Resolves: msg_topic/T1\ndecision: Use a file", author=self.codex),
@@ -930,23 +701,6 @@ class ActiveIdleTest(unittest.TestCase):
             activity = self.snapshot()["activity"]
             self.assertEqual((activity["state"], activity["source"]), ("active", "msg_partial"))
             self.messages.pop()
-        self.messages.extend(
-            [
-                record("reopen", "12:04", "Topic: msg_topic/T1\nreopened: Need controls", author=self.codex),
-                record(
-                    "replace",
-                    "12:05",
-                    "Resolves: msg_topic/T1\nSupersedes: msg_choose\ndecision: Add a keyboard control",
-                    author=self.codex,
-                ),
-            ]
-        )
-        activity = self.snapshot()["activity"]
-        self.assertEqual((activity["state"], activity["source"]), ("active", "msg_replace"))
-        self.messages.append(
-            record("shipped", "12:06", "Implements: msg_replace\nShipped: Added controls.", author=self.codex)
-        )
-        self.assertEqual(self.snapshot()["activity"]["state"], "settled")
 
     def test_bad_question_records_leave_other_cards_and_the_health_report_available(self):
         real = {"key": "q-real", "state": "open", "prompt": "Which option?"}

@@ -3,6 +3,7 @@
 import json
 import re
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 from . import team
@@ -13,67 +14,70 @@ CARD_KEY = re.compile(r"[qa]-[A-Za-z0-9_-]{1,80}")
 QUESTION_START = re.compile(r" {0,3}:::[ \t]*question\b")
 
 
+def question_records(journal: Path, until: int | None) -> Iterator[tuple[int, dict]]:
+    """Read native question events in append order, retaining revisions through the given cursor."""
+    if not journal.name.endswith("messages.jsonl"):
+        raise ValueError("Expected the native Inbox journal name")
+    sidecar = journal.with_name(journal.name.removesuffix("messages.jsonl") + "questions.jsonl")
+    with sidecar.open("rb") as stream:
+        prior = 0
+        for line in stream:
+            if not line.endswith(b"\n"):
+                raise ValueError("Incomplete question journal append")
+            event = json.loads(line)
+            seq = event["seq"]
+            if type(seq) is not int or seq <= prior:
+                raise ValueError("Invalid question journal sequence")
+            if until is not None and seq > until:
+                break
+            prior = seq
+            record = event["record"]
+            mid, key = record["message_id"], record["key"]
+            card_id = f"{mid}/{key}"
+            if (
+                event["kind"] != "question"
+                or not isinstance(record.get("kind"), str)
+                or not record["kind"]
+                or not team.THREAD_ID.fullmatch(mid)
+                or not CARD_KEY.fullmatch(key)
+                or event["id"] != card_id
+                or record["id"] != card_id
+            ):
+                raise ValueError("Invalid native question identity")
+            yield seq, record
+
+
 def archived_questions(
     journal: Path,
     thread: str,
     until: int | None,
     *,
     expected_posts: list[dict] | None = None,
-    references: set[str] | None = None,
 ) -> dict[str, list[dict]] | None:
-    """Verify selected cards or require full thread coverage through the requested bound."""
-    if not journal.name.endswith("messages.jsonl"):
-        return None
-    sidecar = journal.with_name(journal.name.removesuffix("messages.jsonl") + "questions.jsonl")
+    """Require full thread coverage through the requested bound."""
     try:
-        with sidecar.open("rb") as stream:
-            appends = list(team.journal_messages(journal, through=until, strict=True))
-            messages = {post["id"]: post for _, post in appends}
-            first = {}
-            for seq, post in appends:
-                first.setdefault(post["id"], seq)
-            project = messages[thread]["project_id"]
-            seqs = {seq for seq, _ in appends}
-            if (
-                not isinstance(project, str)
-                or not project
-                or messages[thread]["thread_id"] != thread
-                or any(
-                    post["project_id"] != project or not team.THREAD_ID.fullmatch(post["thread_id"])
-                    for post in messages.values()
-                )
-            ):
+        appends = list(team.journal_messages(journal, through=until, strict=True))
+        messages = {post["id"]: post for _, post in appends}
+        first = {}
+        for seq, post in appends:
+            first.setdefault(post["id"], seq)
+        project = messages[thread]["project_id"]
+        seqs = {seq for seq, _ in appends}
+        if (
+            not isinstance(project, str)
+            or not project
+            or messages[thread]["thread_id"] != thread
+            or any(
+                post["project_id"] != project or not team.THREAD_ID.fullmatch(post["thread_id"])
+                for post in messages.values()
+            )
+        ):
+            return None
+        current = {}
+        for seq, record in question_records(journal, until):
+            if seq in seqs or record["project_id"] != project or seq <= first[record["message_id"]]:
                 return None
-            current = {}
-            prior = 0
-            for line in stream:
-                if not line.endswith(b"\n"):
-                    return None
-                event = json.loads(line)
-                seq = event["seq"]
-                if type(seq) is not int or seq <= prior:
-                    return None
-                if until is not None and seq > until:
-                    break
-                prior = seq
-                record = event["record"]
-                mid, key = record["message_id"], record["key"]
-                card_id = f"{mid}/{key}"
-                if (
-                    event["kind"] != "question"
-                    or seq in seqs
-                    or record["project_id"] != project
-                    or not isinstance(record.get("kind"), str)
-                    or not record["kind"]
-                    or not team.THREAD_ID.fullmatch(mid)
-                    or mid not in first
-                    or seq <= first[mid]
-                    or not CARD_KEY.fullmatch(key)
-                    or event["id"] != card_id
-                    or record["id"] != card_id
-                ):
-                    return None
-                current[card_id] = record
+            current[record["id"]] = record
     except OSError, ValueError, AttributeError, KeyError, TypeError:
         return None
 
@@ -85,9 +89,7 @@ def archived_questions(
     cards: dict[str, list[dict]] = {}
     positions = set()
     active_positions = set()
-    for card_id, record in current.items():
-        if references is not None and card_id not in references:
-            continue
+    for record in current.values():
         mid, key = record["message_id"], record["key"]
         if mid not in posts or key.startswith("a-") or record.get("kind") in OPERATIONAL_CARDS:
             continue
@@ -95,8 +97,6 @@ def archived_questions(
             return None
         card = question_state(record, posts, current, person_replies)
         if card is None:
-            if references is not None:
-                continue
             return None
         cards.setdefault(mid, []).append(card)
         position = mid, record["position"]
@@ -108,8 +108,6 @@ def archived_questions(
         if reply := card.get("sent_reply_id") or (card.get("answered_in_reply") or {}).get("reply_id"):
             recorded_replies.add(reply)
 
-    if references is not None:
-        return cards
     position_counts = Counter(mid for mid, _ in positions)
     for mid, post in posts.items():
         expected = sum(

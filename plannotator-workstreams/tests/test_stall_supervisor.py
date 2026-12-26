@@ -14,7 +14,7 @@ import pytest
 
 from plannotator_workstreams import stall_supervisor as stalls
 from plannotator_workstreams import team, workstream_health
-from plannotator_workstreams.handoffs import Owner
+from plannotator_workstreams.owners import Owner
 from plannotator_workstreams.workspace import status_diagnostics
 from plannotator_workstreams.workstream_audit import observe
 
@@ -33,6 +33,25 @@ def event(mid=SOURCE, at="2026-11-30T12:05:00Z", **changes):
         "author": {"kind": "agent", "host": "agy", "session": SID},
         "body": "Handoff: review accept Review the candidate",
     } | changes
+
+
+def idle_agy_log(root, session):
+    log = root / "brain" / session / ".system_generated/logs/transcript.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"type": "USER_INPUT", "created_at": "2026-11-30T12:04:00Z"}) + "\n")
+    with closing(sqlite3.connect(root / "conversation_summaries.db")) as database, database:
+        database.executescript(
+            """
+                CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status, not_fully_idle,
+                    killed, last_modified_time, last_user_input_time, parent_conversation_id);
+                CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id);
+                """
+        )
+        database.execute(
+            "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 0, 0, ?, ?, '')",
+            (session, "2026-11-30T12:10:00Z", "2026-11-30T12:04:00Z"),
+        )
+    return log
 
 
 @pytest.fixture
@@ -93,21 +112,7 @@ def running(tmp_path, monkeypatch, request):
         with closing(sqlite3.connect(root / "queue_1.sqlite")) as queue, queue:
             queue.execute("CREATE TABLE queued_items (thread_id TEXT)")
     else:
-        log = root / "brain" / SID / ".system_generated/logs/transcript.jsonl"
-        log.parent.mkdir(parents=True)
-        log.write_text(json.dumps({"type": "USER_INPUT", "created_at": "2026-11-30T12:04:00Z"}) + "\n")
-        with closing(sqlite3.connect(root / "conversation_summaries.db")) as database, database:
-            database.executescript(
-                """
-                    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status, not_fully_idle,
-                        killed, last_modified_time, last_user_input_time, parent_conversation_id);
-                    CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id);
-                    """
-            )
-            database.execute(
-                "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 0, 0, ?, ?, '')",
-                (SID, "2026-11-30T12:10:00Z", "2026-11-30T12:04:00Z"),
-            )
+        log = idle_agy_log(root, SID)
     team.save(
         member / "registration.json",
         {
@@ -152,33 +157,6 @@ def running(tmp_path, monkeypatch, request):
         if guard:
             fcntl.flock(guard, fcntl.LOCK_EX)
         yield worker, root, member, journal, window, clock, send, guard
-
-
-def test_verified_pending_round_uses_existing_nudge_and_respects_explicit_stop(running):
-    worker, _, _, _, window, clock, send, _ = running
-    topic = f"{THREAD}/T1"
-    window["messages"][:] = [
-        event(THREAD, at="2026-11-30T12:03:00Z", body="T1: Choose — Consider alternatives → EXPLORE"),
-        event("msg_driver", body=f"To: agy\nTopic: {topic}\nPiece round: agy/{SID}\nSynthesis: agy/{SID}\n\nDriver."),
-    ]
-    steering = event("msg_steering", at="2026-11-30T12:06:00Z", author={"kind": "person"}, body="Please keep going.")
-    window["messages"].append(steering)
-    sample, _ = worker.tick(None)
-    assert sample.candidate.source == "msg_steering"
-    steering["reply_to"] = "msg_driver"
-    before = observe(window, now=NOW, inspect_native=True)
-    assert before["pending_pieces"][0]["missing"] == ["agy"]
-    first, _ = worker.tick(None)
-    assert first.candidate.source == "msg_driver"
-    clock.now.return_value = NOW + stalls.MIN_SAMPLE_GAP
-    second, _ = worker.tick(first)
-    send.assert_called_once()
-    assert send.call_args.args[0]["body"] == team.stall_body("agy", "msg_driver")
-    clock.now.return_value += stalls.MIN_SAMPLE_GAP
-    worker.tick(second)
-    send.assert_called_once()
-    window["messages"].append(event("msg_stop", at="2026-11-30T12:21:00Z", body="All finished."))
-    assert worker.tick(second) == (None, True)
 
 
 def test_only_open_supervisor_ticks_request_quota_refresh(running):
@@ -509,9 +487,7 @@ def replace_fixture_posts(window, journal, members, messages):
 )
 def test_display_blockers_do_not_hide_native_supervisor_eligibility(running, blocker):
     worker, _, member, journal, window, clock, send, _ = running
-    source = SOURCE
     if blocker == "unanswered_steering":
-        source = "msg_blocker"
         change = {"author": {"kind": "person"}, "body": "Choose the simpler path."}
     else:
         card = {"key": "q-choice", "kind": "question", "prompt": "Which option?", "state": "open"}
@@ -528,121 +504,10 @@ def test_display_blockers_do_not_hide_native_supervisor_eligibility(running, blo
     assert display["blockers"] and display["idle"] != "all_idle"
 
     first, _ = worker.tick(None)
-    assert first.candidate.source == source
+    assert first.candidate.source == "msg_blocker"
     clock.now.return_value += timedelta(seconds=30)
     worker.tick(first)
     send.assert_called_once()
-
-
-@pytest.mark.parametrize(
-    ("case", "expected_source"),
-    (
-        ("open", None),
-        ("picked", None),
-        ("person kickoff", None),
-        ("card replies to kickoff", None),
-        ("sibling first", SOURCE),
-        ("sibling last", SOURCE),
-        ("optional", SOURCE),
-        ("negative stop", SOURCE),
-        ("standalone decision", "msg_independent"),
-        ("handoff", "msg_independent"),
-        ("blind round", "msg_independent"),
-        ("fresh answer", "msg_answer"),
-        ("unapplied answer", "msg_answer"),
-        ("applied answer", None),
-        ("other person reply", "msg_answer"),
-        ("work after closeout", "msg_independent"),
-        ("legacy address", "msg_independent"),
-        ("later partial", "msg_independent"),
-        ("later scoped shipment", "msg_independent"),
-    ),
-)
-def test_only_current_blocking_topics_suppress_stall_nudges(running, case, expected_source):
-    worker, _, member, journal, window, clock, send, _ = running
-    waiting = f"{SOURCE}/T1"
-    capture = "T1: Choose a direction — Needs a decision → CONSENT"
-    if case.startswith("sibling"):
-        sibling = "T2: Verify the build — Independent check → FIX"
-        capture = f"{sibling}\n{capture}" if case == "sibling first" else f"{capture}\n{sibling}"
-    posts = []
-    if case == "person kickoff":
-        posts.append(event(THREAD, "2026-11-30T12:04:00Z", author={"kind": "person"}, body="Help me choose."))
-        capture = f"Applies: {THREAD}\n\n{capture}"
-    if case == "card replies to kickoff":
-        posts.append(event("msg_kickoff", "2026-11-30T12:04:00Z", author={"kind": "person"}, body="Help me choose."))
-    posts.append(event(SOURCE, body=capture))
-
-    card = {"key": "q-choice", "kind": "question", "prompt": "Which route?", "state": "open"}
-    if case == "picked":
-        card["state"] = "picked"
-    elif case == "optional":
-        card["holds_up"] = "Report wording"
-    elif case == "negative stop":
-        card["stopped"] = "Optional."
-    elif case in ("fresh answer", "unapplied answer", "applied answer"):
-        card.update(state="sent", sent_reply_id="msg_answer")
-    posts.append(
-        event(
-            "msg_card",
-            "2026-11-30T12:06:00Z",
-            body=f"Topic: {waiting}",
-            questions=[card],
-            reply_to="msg_kickoff" if case == "card replies to kickoff" else THREAD,
-        )
-    )
-    if case in ("fresh answer", "unapplied answer", "applied answer", "other person reply"):
-        posts.append(
-            event("msg_answer", "2026-11-30T12:07:00Z", author={"kind": "person"}, body="Try the small option.")
-        )
-    if case == "applied answer":
-        posts.append(
-            event(
-                "msg_applied",
-                "2026-11-30T12:07:30Z",
-                body=f"Topic: {waiting}\nApplies: msg_answer\n\nWe'll use the small option.",
-            )
-        )
-    if case in ("unapplied answer", "applied answer"):
-        posts.append(
-            event(
-                "msg_secondcard",
-                "2026-11-30T12:08:00Z",
-                body=f"Topic: {waiting}",
-                questions=[card | {"key": "q-second", "state": "open", "sent_reply_id": None}],
-            )
-        )
-    if case == "later scoped shipment":
-        posts.insert(1, event("msg_other", "2026-11-30T12:05:10Z", body="T1: Fix cache — Avoid stale results → FIX"))
-    if case == "work after closeout":
-        posts.append(event("msg_done", "2026-11-30T12:07:00Z", body="All finished."))
-    independent = {
-        "standalone decision": "decision: Implement the unrelated fix",
-        "handoff": "Handoff: review accept Check the candidate",
-        "blind round": f"Topic: {waiting}\nPiece round: agy/{SID}\nSynthesis: agy/{SID}\n\nDriver",
-        "work after closeout": "T1: Recheck the new patch — Confirm behavior → FIX",
-        "legacy address": "To: release manager, all\n\nT1: Verify Linux — Tests still to run → FIX",
-        "later partial": f"Topic: {waiting}\n\nPartial: Implementation is underway.",
-        "later scoped shipment": "Implements: msg_other/T1\nRef: abcdef0\nReach: main\nShipped: Cache fixed.",
-    }.get(case)
-    if independent:
-        posts.append(event("msg_independent", "2026-11-30T12:08:00Z", body=independent))
-
-    replace_fixture_posts(window, journal, (member,), posts)
-    activity = workstream_health.stall_evidence(window, NOW)
-    if expected_source is None:
-        assert activity == {"state": "settled"}
-        assert worker.tick(None) == (None, True)
-        clock.now.return_value += stalls.MIN_SAMPLE_GAP
-        assert worker.tick(None) == (None, True)
-        send.assert_not_called()
-    else:
-        assert (activity["state"], activity["source"]) == ("active", expected_source)
-        first, _ = worker.tick(None)
-        assert first.candidate.source == expected_source
-        clock.now.return_value += stalls.MIN_SAMPLE_GAP
-        worker.tick(first)
-        send.assert_called_once()
 
 
 @pytest.mark.parametrize("stop", ("all_finished", "stopped_card", "picked_stop"))
@@ -707,9 +572,7 @@ def test_last_real_message_and_coordinator_control_the_stop(stop_kind):
     wrong_owner = stop | {"author": ack["author"]}
 
     def activity(posts, owners):
-        return workstream_health.workstream_activity(
-            posts, team.decision_entries({"messages": posts}), {}, owners, (), THREAD, for_stall=True
-        )
+        return workstream_health.workstream_activity(posts, owners, (), THREAD, for_stall=True)
 
     both = {SID: agy, peer: codex}
     assert activity([wrong_owner], both)["source"] == "msg_stop"
@@ -870,30 +733,6 @@ def test_inconsistent_idle_observation_cannot_produce_a_candidate(running):
     assert stalls.candidate_for(window, observation, registered) is None
 
 
-def test_two_exact_handoff_owners_for_the_source_scope_prevent_nudging(running):
-    _, root, _, journal, window, clock, _, _ = running
-    registered = stalls.registrations(THREAD, journal, project=root)
-    observation = workstream_health.stall_evidence(window, clock.now())
-    original = window["messages"][0]
-    window["messages"] = [
-        original | {"body": "T1: Candidate — Verify the result → FIX"},
-        event("msg_first", body=f"Topic: {SOURCE}/T1\nHandoff: review accept Verify"),
-    ]
-    observation["basis"] = f"{SOURCE}/T1"
-    assert stalls.candidate_for(window, observation, registered).owner == Owner("agy", SID)
-    second_session = str(UUID(int=2))
-    registered[second_session] = Owner("codex", second_session)
-    observation["hosts"].append(observation["hosts"][0] | {"host": "codex", "sessions": [second_session]})
-    window["messages"].append(
-        event(
-            "msg_second",
-            body=f"Topic: {SOURCE}/T1\nHandoff: verify accept Verify independently",
-            author={"kind": "agent", "host": "codex", "session": second_session},
-        )
-    )
-    assert stalls.candidate_for(window, observation, registered) is None
-
-
 def test_native_completion_must_be_sixty_seconds_old_before_both_qualifying_samples(running):
     worker, _, _, _, _, clock, send, _ = running
     completion = NOW.replace(minute=10)
@@ -912,7 +751,7 @@ def test_native_completion_must_be_sixty_seconds_old_before_both_qualifying_samp
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
 def test_codex_child_progress_defers_a_nudge_and_keeps_the_parent_input_boundary(running):
-    worker, _, _, _, window, clock, send, _ = running
+    worker, root, member, _, window, clock, send, _ = running
     observed = observe(window, clock.now(), inspect_native=True)
     assert observed["idle"] == "all_idle"
     assert observed["sessions"][0]["idle_evidence"]["completion"] == {
@@ -923,17 +762,39 @@ def test_codex_child_progress_defers_a_nudge_and_keeps_the_parent_input_boundary
     newer_input = window["messages"][0] | {"created_at": NOW.replace(minute=12).isoformat()}
     assert observe(window | {"messages": [newer_input]}, clock.now(), inspect_native=True)["idle"] == "unknown"
 
-    clock.now.return_value = CODEX_CHILD_END + stalls.STALL_AFTER - timedelta(seconds=1)
+    # Without a facilitator the Codex root cannot receive a supervisor nudge.
+    clock.now.return_value = CODEX_CHILD_END + stalls.STALL_AFTER
     assert worker.tick(None) == (None, True)
     send.assert_not_called()
 
-    clock.now.return_value = CODEX_CHILD_END + stalls.STALL_AFTER
-    first, _ = worker.tick(None)
-    assert first.candidate.progress == CODEX_CHILD_END
-    send.assert_not_called()
-    clock.now.return_value += stalls.MIN_SAMPLE_GAP
-    worker.tick(first)
-    send.assert_called_once()
+    facilitator = str(UUID(int=4))
+    agy = worker.roster / "agy" / facilitator
+    agy.mkdir(parents=True)
+    registration = json.loads((member / "registration.json").read_text())
+    team.save(
+        agy / "registration.json",
+        registration | {"host": "agy", "session": facilitator, "log": str(idle_agy_log(root, facilitator))},
+    )
+    team.save(agy / "cursor.json", json.loads((member / "cursor.json").read_text()))
+    (agy / "enabled").touch()
+    launch = worker.roster / "startup/test.json"
+    receipt = json.loads(launch.read_text())
+    receipt["hosts"]["agy"] = {"expects_hello": False, "resumed_session": facilitator, "prior_sessions": []}
+    team.save(launch, receipt)
+    (root / "presence").mkdir()
+    with team.lock(root / "presence" / f"{facilitator}.lock"), team.lock(agy / "watch.lock"):
+        clock.now.return_value = CODEX_CHILD_END + stalls.STALL_AFTER - timedelta(seconds=1)
+        assert worker.tick(None) == (None, True)
+        send.assert_not_called()
+        clock.now.return_value += timedelta(seconds=1)
+        first, _ = worker.tick(None)
+        assert first.candidate.owner == Owner("agy", facilitator)
+        assert first.candidate.progress == CODEX_CHILD_END
+        send.assert_not_called()
+        clock.now.return_value += stalls.MIN_SAMPLE_GAP
+        worker.tick(first)
+        send.assert_called_once()
+        assert send.call_args.args[0]["idempotency_key"].endswith(f"/{SOURCE}/agy/{facilitator}")
 
 
 def test_uncertain_source_nudge_is_never_retargeted(running):
@@ -983,12 +844,6 @@ def implementation(running, monkeypatch, request):
         return native(path, native_host, session, now, **options)
 
     monkeypatch.setattr(workstream_health, "native_observations", observation)
-    owner_still_idle = worker.owner_still_idle
-
-    def still_idle(target, row):
-        return target == owner or owner_still_idle(target, row)
-
-    monkeypatch.setattr(worker, "owner_still_idle", still_idle)
     monkeypatch.setattr(
         workstream_health, "is_session_live", lambda reg: reg["session"] == owner.session or presence(reg)
     )
@@ -1004,58 +859,28 @@ def implementation(running, monkeypatch, request):
         messages = [*decision, *posts, *([partial] if include_partial else [])]
         replace_fixture_posts(window, journal, (agy, peer), messages)
         observed = observe(window, clock.now(), inspect_native=True)
-        assert (observed["state"], observed["idle"], observed["source"], observed["basis"]) == (
-            "active",
-            "all_idle",
-            "msg_partial" if include_partial else "msg_revision",
-            f"{SOURCE}/T1",
-        )
+        assert (observed["state"], observed["idle"]) == ("active", "all_idle")
 
     with team.lock(peer / "watch.lock"):
         yield worker, root, journal, window, clock, send, peer, owner, record_work
 
 
-@pytest.mark.parametrize(
-    ("implementation", "watching", "nudged", "include_partial"),
-    [
-        ("claude", False, False, True),
-        ("claude", False, False, False),
-        ("codex", False, False, True),
-        ("codex", True, True, True),
-    ],
-    indirect=["implementation"],
-)
-def test_exact_implements_handoff_prevents_fallback_to_live_agy(implementation, watching, nudged, include_partial):
-    worker, _, _, _, clock, send, peer, owner, record_work = implementation
+@pytest.mark.parametrize("implementation", ["codex", "claude"], indirect=True)
+def test_old_handoff_cannot_redirect_stall_away_from_facilitator(implementation):
+    worker, _, _, _, clock, send, _, owner, record_work = implementation
     obligation = event(
         "msg_obligation",
         "2026-11-30T12:07:00Z",
         body="Implements: msg_revision\nHandoff: review accept Verify the candidate",
         author={"kind": "agent", "host": owner.host, "session": owner.session},
     )
-    if owner.host == "claude":
-        record_work(
-            obligation | {"body": obligation["body"].replace("msg_revision", "msg_unrelated")},
-            include_partial=include_partial,
-        )
-        assert worker.tick(None)[0].candidate.owner == Owner("agy", SID)
-    record_work(obligation, include_partial=include_partial)
+    record_work(obligation)
     sample, _ = worker.tick(None)
-    if owner.host == "claude":
-        assert sample is None
-    else:
-        assert sample.candidate.owner == owner
+    assert sample.candidate.owner == Owner("agy", SID)
     clock.now.return_value += timedelta(minutes=1)
-    if watching or owner.host == "claude":
-        worker.tick(sample)
-    else:
-        (peer / "watch.lock").rename(peer / "previous-watch.lock")
-        assert worker.tick(sample) == (None, True)
-    if nudged:
-        send.assert_called_once()
-        assert send.call_args.args[0]["idempotency_key"].endswith(f"/msg_partial/codex/{owner.session}")
-    else:
-        send.assert_not_called()
+    worker.tick(sample)
+    send.assert_called_once()
+    assert send.call_args.args[0]["idempotency_key"].endswith(f"/msg_partial/agy/{SID}")
 
 
 def test_detached_supervisor_checks_reconnected_watcher_on_new_port(running, monkeypatch):
@@ -1252,13 +1077,10 @@ def test_stale_auth_does_not_ping_after_restart_or_during_ambiguity(running, con
     assert codex["current_session"] == SID
     assert codex["sessions"] == [SID]
     assert status.get("ambiguous_registrations") is None
-    sample, _ = worker.tick(None)
-    assert sample.candidate.owner == Owner("codex", SID)
-    send.assert_not_called()
+    assert worker.tick(None) == (None, True)
     clock.now.return_value += stalls.MIN_SAMPLE_GAP
-    worker.tick(sample)
-    send.assert_called_once()
-    assert send.call_args.args[0]["body"].startswith("To: codex\n")
+    assert worker.tick(None) == (None, True)
+    send.assert_not_called()
     assert not stalls.lease_state(worker.path, root).get("advisories")
 
 
@@ -1409,52 +1231,6 @@ def test_recent_agy_native_progress_is_retained(running):
     send.assert_not_called()
 
 
-@pytest.mark.parametrize("running", ["codex"], indirect=True)
-@pytest.mark.parametrize("change", ["queued", "late_completion"])
-def test_final_codex_root_read_rejects_new_native_progress(running, change):
-    worker, root, member, _, window, clock, send, _ = running
-    clock.now.return_value += stalls.STALL_AFTER
-    sample, _ = worker.tick(None)
-    assert sample.candidate.owner == Owner("codex", SID)
-    clock.now.return_value += stalls.MIN_SAMPLE_GAP
-    read = team.read_window_decisions
-
-    def final_window(*args, **kwargs):
-        if read.call_count != 3:
-            return window
-        if change == "queued":
-            with closing(sqlite3.connect(root / "queue_1.sqlite")) as queue, queue:
-                queue.execute("INSERT INTO queued_items VALUES (?)", (SID,))
-        else:
-            log = Path(json.loads((member / "registration.json").read_text())["log"])
-            with log.open("a") as stream:
-                event = {
-                    "type": "event_msg",
-                    "timestamp": clock.now().isoformat(),
-                    "payload": {
-                        "type": "item_completed",
-                        "thread_id": SID,
-                        "turn_id": f"{SID}-turn",
-                        "item": {
-                            "type": "SubAgentActivity",
-                            "kind": "completed",
-                            "id": "child-activity",
-                            "agent_thread_id": str(UUID(int=2)),
-                        },
-                        "started_at_ms": int(CODEX_CHILD_END.timestamp() * 1000),
-                        "completed_at_ms": int(clock.now().timestamp() * 1000),
-                    },
-                }
-                stream.write(json.dumps(event) + "\n")
-        return window
-
-    read.side_effect = final_window
-    worker.tick(sample)
-    assert read.call_count == 3
-    send.assert_not_called()
-    assert stalls.lease_state(worker.path, worker.project)["last_attempt"] is None
-
-
 @pytest.mark.parametrize("change", ["working", "expired", "unreadable", "invalid_registration", "none", "large_record"])
 def test_final_owner_read_checks_progress_without_spending_cooldown(running, monkeypatch, change):
     worker, root, member, _, window, clock, send, _ = running
@@ -1547,13 +1323,6 @@ def test_working_peer_and_another_owners_open_handoff_stay_quiet(implementation)
     assert {row["host"]: row["state"] for row in coverage["hosts"]} == {"agy": "working", "claude": "idle"}
     assert worker.check(None, stalls.lease_state(worker.path, worker.project)["epoch"])[2] is None
     send.assert_not_called()
-
-
-def test_full_health_reports_an_agy_owner_with_verified_idle_evidence(running):
-    _, _, _, _, window, clock, _, _ = running
-    status = observe(window, now=clock.now(), inspect_native=True)
-    assert status["handoff_coverage"]["observed_stopped_owing"] == 1
-    assert any(row["type"] == "stopped_owing" and row["handoff"] == "review" for row in status["findings"])
 
 
 def test_person_attributed_advisory_does_not_change_agent_idle_boundary(running):
@@ -1692,40 +1461,6 @@ def test_explicit_peer_with_no_local_registration_keeps_quorum_unknown(running):
 
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)
-def test_hostless_recorded_handoff_survives_registration_loss(running):
-    worker, _, member, journal, window, clock, _, _ = running
-    registration = json.loads((member / "registration.json").read_text())
-    launch = worker.roster / "startup" / "test.json"
-    receipt = json.loads(launch.read_text())
-    receipt["hosts"]["codex"]["prior_sessions"].append(SECOND_CODEX)
-    team.save(launch, receipt)
-    old_member = member.parent / SECOND_CODEX
-    old_member.mkdir()
-    old_registration = old_member / "registration.json"
-    team.save(old_registration, registration | {"session": SECOND_CODEX})
-    messages = [
-        event(
-            SOURCE,
-            "2026-11-30T09:00:00Z",
-            body="Handoff: prior accept Original assignment",
-            author={"kind": "agent", "session": SECOND_CODEX},
-        ),
-        event(
-            "msg_hello",
-            "2026-11-30T10:30:00Z",
-            body="Hello: registered and subscribed",
-            author={"kind": "agent", "host": "codex", "session": SID},
-        ),
-    ]
-    replace_fixture_posts(window, journal, (member,), messages)
-    active = workstream_health.stall_evidence(window, clock.now())
-    assert active["basis"] == "handoff prior"
-    old_registration.unlink()
-    active = workstream_health.stall_evidence(window, clock.now())
-    assert active["basis"] == "handoff prior"
-
-
-@pytest.mark.parametrize("running", ["codex"], indirect=True)
 def test_final_reread_must_confirm_recovery_to_rearm_auth(running):
     worker, root, member, _, window, clock, send, _ = running
     registration = write_codex_auth_failure(member)
@@ -1797,53 +1532,6 @@ def test_unreadable_launch_directory_is_not_evidence_of_absence(running):
         send.assert_not_called()
     finally:
         startup.chmod(0o700)
-
-
-@pytest.mark.parametrize("running", ["codex"], indirect=True)
-@pytest.mark.parametrize("earlier_receipt", [False, True])
-def test_status_command_keeps_original_hostless_handoff_owner(running, monkeypatch, capsys, earlier_receipt):
-    from plannotator_workstreams import workspace
-
-    worker, root, member, journal, window, clock, _, _ = running
-    launch = worker.roster / "startup" / "test.json"
-    receipt = json.loads(launch.read_text())
-    if earlier_receipt:
-        earlier_member = receipt["hosts"]["codex"] | {"resumed_session": SECOND_CODEX, "prior_sessions": [SECOND_CODEX]}
-        team.save(
-            launch.with_name("old.json"),
-            receipt
-            | {
-                "attempt_id": "old",
-                "started_at": "2026-11-30T08:00:00Z",
-                "hosts": {"codex": earlier_member},
-            },
-        )
-    else:
-        receipt["hosts"]["codex"]["prior_sessions"].append(SECOND_CODEX)
-        team.save(launch, receipt)
-        (member.parent / SECOND_CODEX).mkdir()
-    messages = [
-        event(
-            SOURCE,
-            "2026-11-30T09:00:00Z",
-            body="Handoff: prior accept Original assignment",
-            author={"kind": "agent", "session": SECOND_CODEX},
-        ),
-        event(
-            "msg_new",
-            "2026-11-30T10:30:00Z",
-            body="Handoff: prior accept Later assignment",
-            author={"kind": "agent", "host": "codex", "session": SID},
-        ),
-    ]
-    replace_fixture_posts(window, journal, (member,), messages)
-    monkeypatch.setattr(workspace, "resolve_status_target", lambda *_: (THREAD, root))
-    monkeypatch.setattr(workspace.subprocess, "check_output", lambda *args, **kwargs: str(root))
-    monkeypatch.setattr(workspace, "status_appends", lambda *_: (messages, None, None, {}))
-    assert workstream_health.stall_evidence(window, clock.now())["source"] == SOURCE
-    workspace.status_command(THREAD, as_json=True)
-    status = json.loads(capsys.readouterr().out)
-    assert status["handoffs"][0]["owner"] == {"host": "codex", "session": SECOND_CODEX}
 
 
 @pytest.mark.parametrize("running", ["codex"], indirect=True)

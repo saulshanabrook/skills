@@ -15,7 +15,7 @@ Transferring context costs time. Give each child its role, bounded question, min
 
 ## Dispatch and return
 
-Post one unindented canonical `Delegation:` line per child (including re-reviews/audits) in the topic-linked Inbox post:
+Post one unindented canonical `Delegation:` line per child (including re-reviews/audits) in the main thread:
 
 ```text
 Delegation: leaf=Deep model=<alias-or-id> effort=high child=<exact-native-ID>; reason=Check concurrent writes.
@@ -31,7 +31,7 @@ Delegation: leaf=Deep model=<alias-or-id> effort=high child=<exact-native-ID>; r
 
 ## Preserve the child's evidence
 
-Freeze raw, unedited child returns before summarizing. Save substantive design, review, audit, or disagreement returns to [private stream storage](thread.md#private-artifacts) and attach the file with its SHA-256 to the topic-linked post (or cite native session + event range). Withhold them from a child only for a benchmark holdout or when the person asks. Before deleting scratch, open the saved copy of every patch, digest, check result and binary that is cited or still needed.
+Freeze raw, unedited child returns before summarizing. Save substantive design, review, audit, or disagreement returns to [private stream storage](thread.md#private-artifacts) and attach the file with its SHA-256 to the main thread (or cite native session + event range). Withhold them from a child only for a benchmark holdout or when the person asks. Before deleting scratch, open the saved copy of every patch, digest, check result and binary that is cited or still needed.
 
 ## Check a builder return
 

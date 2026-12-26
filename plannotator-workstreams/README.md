@@ -3,8 +3,8 @@
 **Run Codex, Claude Code, Antigravity and optional DeepSeek Harness together on one task.** Workstreams builds on iTerm2, [Plannotator](https://plannotator.ai), and each agent's native CLI to add three lightweight pieces:
 
 - **Quiet, targeted peer wakes** across resumable local sessions (`To:`)
-- **Lightweight decision and delivery headers** read directly from Plannotator Inbox—no separate ledger files
-- **A compact terminal diagnostic** (`workstream status`) showing host activity, quota pace, unanswered replies, and open topics
+- **Follow-through on Inbox cards** with a link from the agent’s response to your answer (`Applies:`)
+- **A compact terminal diagnostic** (`workstream status`) showing host activity, quota pace and card answers awaiting follow-through
 
 | Split iTerm2 workspace (`agy`, `codex`, `claude`) | Shared Plannotator Inbox thread (questions, `To:` wakes & live checklist) |
 | --- | --- |
@@ -75,7 +75,7 @@ Work across two clear surfaces—each has one job:
 - **Plannotator Inbox (your main home):** Read summaries, answer `:::question` cards (answer them here, not in a terminal pane), and track the live checklist.
 - **iTerm2 agent panes:** Optional low-level view of live tool output—not where decisions or status live.
 
-When you want an on-demand terminal snapshot of registered hosts, quota pace, pending blind pieces, unanswered replies, or open topics, run `workstream status`.
+When you want an on-demand terminal snapshot of registered hosts, quota pace, or card answers awaiting follow-through, run `workstream status`.
 
 ---
 
@@ -87,7 +87,7 @@ From a project folder with one open workstream, you can omit the thread name on 
 
 ```sh
 workstream                # List active workstreams (same as workstream list)
-workstream status         # Print compact host, quota, owed-reply, and topic status
+workstream status         # Print host activity, quota pace and card answers awaiting follow-through
 workstream pause          # Stop wakes and stall supervision, preserving read cursors
 workstream resume         # Reopen paused sessions in their saved directories
 ```
@@ -155,7 +155,7 @@ flowchart TD
         inbox["Per-project journals: messages, questions, and steps"]
     end
     subgraph projected["2 · Derived by Workstreams"]
-        proj["Aim, topics, decisions, implementation, and To: wakes"]
+        proj["Card answers awaiting follow-through and To: wakes"]
     end
     subgraph local["3 · Local session state"]
         state["Host registrations, read cursors, and pause flags"]
@@ -168,24 +168,9 @@ flowchart TD
 | --- | --- | --- |
 | **Workspace** | iTerm2 split panes and tabs | `workstream start` / `pause` / `resume` launches and reopens each host in its saved directory |
 | **Agent harnesses** | Native subagents and tools on each host | Disjoint write sets, single publisher, and quiet `To:` peer wakes |
-| **Shared record** | Plannotator Inbox threads, `:::question` cards, attachments, and `steps` | Topic → decision → implementation conventions and compact `workstream status` diagnostics |
+| **Shared record** | Plannotator Inbox threads, `:::question` cards, attachments, and `steps` | Answer links and compact `workstream status` diagnostics |
 
-Intake matches ceremony to uncertainty: clear fixes (`FIX`) go straight to their owner, formed shared proposals (`CONSENT`) go straight to consent, and open design choices (`EXPLORE`) run a time-boxed **Proposal Forming** round (`Driver → Dimensions → Pieces → Proposal → Consent`) before coding:
-
-```mermaid
-flowchart TD
-    req["Your request"] --> cap["Capture and triage"]
-    cap -->|"quick answer or note"| ans["Handled directly"]
-    cap -->|"clear fix (FIX)"| impl["Implemented / Partial"]
-    cap -->|"formed proposal (CONSENT)"| con["Consent check"]
-    cap -->|"open design (EXPLORE)"| exp["Proposal Forming (Driver → Dimensions → Pieces)"]
-    exp <-->|"optional :::question"| wait["Waiting"]
-    exp -->|"synthesized proposal"| con
-    con -->|"decision:"| dec["Decided"]
-    dec -->|"shipped / partial"| impl
-    dec -.->|"Supersedes: + decision:"| dec
-    dec -.->|"closed:"| cls["Closed"]
-```
+Clear fixes go straight to their owner. A formed shared proposal goes to the active hosts for consent. For open designs, hosts discuss options in the thread and shape a proposal together before seeking consent. Agents announce decisions in plain language to all hosts and track progress on the Inbox checklist.
 
 - **Specialized roles without bureaucracy:** Antigravity facilitates and talks to you; Codex builds, verifies, and holds sole push authority; Claude Code shapes minimal-surface proposals and performs independent review ([standing roles](SKILL.md#authority)).
 - **Right-sized subagents & independent review:** Coordinators stay lightweight and delegate right-sized children via the [model routing guide](src/plannotator_workstreams/references/model-routing.md); behavior changes get a fresh review before release ([review and closeout rules](src/plannotator_workstreams/references/review.md#candidate-review)).
@@ -194,14 +179,14 @@ flowchart TD
 
 ## Documentation
 
-For a private Markdown transcript, run `workstream-thread history THREAD --markdown > transcript.md`. Thread history and range transcripts include [labelled Ghost discussion](docs/reference.md#workstream-thread-commands). Use `workstream-thread export THREAD --metadata` for a shareable redacted packet.
+For a private Markdown transcript, run `workstream-thread history THREAD --markdown > transcript.md`. Thread history and range transcripts include [labelled Ghost discussion](docs/reference.md#workstream-thread-commands). For a PR, preview the exact message range and check for unrelated or private material before sharing.
 
 | Need | Read |
 | --- | --- |
 | **CLI flags, compact status, stall supervision, quota cache & manual recovery** | [User & CLI Reference](docs/reference.md) (`workstream --help`, `workstream-thread --help`) |
 | **Sociocracy, cybernetics & workstream terms** | [Glossary](docs/glossary.md) |
 | **Why it is designed this way & research citations** | [Design Rationale](docs/rationale.md) · [Evidence Ledger](docs/evidence.md) |
-| **Active marker grammar & decision records** | [Thread & Decision Records](src/plannotator_workstreams/references/thread.md#decision-records) |
+| **Following up on Inbox cards** | [Decisions and answers](src/plannotator_workstreams/references/thread.md#decisions-and-answers) |
 | **Agent runbook loaded at session start** | [SKILL.md](SKILL.md) |
 
 ## Credits and licenses

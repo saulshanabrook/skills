@@ -12,8 +12,8 @@ from typing import Any
 from uuid import UUID
 
 from . import team
-from .handoffs import message_owner, native_owner, registered_by_session
 from .native_idle import codex_top_level, file_version, native_database, stamp
+from .owners import message_owner, native_owner, registered_by_session
 from .routing_compliance import AGY_TIERS, CODEX_EFFORTS, EFFORTS
 from .session_live import session_root
 from .workstream_health import TOKEN_FIELDS

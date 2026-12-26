@@ -18,8 +18,7 @@ from uuid import uuid4
 from markdown_it import MarkdownIt
 
 from plannotator_workstreams import chat_markdown, native_usage, team, workstream_audit
-from plannotator_workstreams.handoffs import Owner, enabled_owners, native_owner, registrations
-from plannotator_workstreams.question_archive import archived_questions
+from plannotator_workstreams.owners import Owner, enabled_owners, native_owner, registrations
 from plannotator_workstreams.routing_compliance import TABLE_PIN
 from plannotator_workstreams.workstream_health import runtime_and_usage
 
@@ -28,14 +27,6 @@ NATIVE_CHILD = "01234567-89ab-cdef-0123-456789abcdef"
 
 class PostLintTest(unittest.TestCase):
     def test_valid_records_and_markdown_examples(self):
-        fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
-        historical = {"msg_promote", "msg_pieces", "msg_joint", "msg_late", "msg_release"}
-        for message in fixture["messages"]:
-            if message["author"]["kind"] != "agent":
-                continue
-            with self.subTest(message=message["id"]):
-                self.assertEqual(bool(team.post_lint(message["body"])), message["id"] in historical)
-
         for body in (
             "To: Codex, Claude Code, ANTIGRAVITY\n**agy:**\nFYI",
             "To: claude\n**agy:** Topic: msg_topic/T1\nHandoff: review accept Report\nAsks: claude (Confirm)",
@@ -112,12 +103,19 @@ class PostLintTest(unittest.TestCase):
                 )
         self.assertEqual(team.post_lint("Asks: codex (Follow up on my own work)", host="codex"), [])
         self.assertEqual(team.post_lint("Asks: person (Decide), external team (Check)"), [])
-        self.assertEqual(team.post_lint(asks, delegation_only=True), [])
         long_ask = "Asks: claude (" + "x" * team.POST_LINT_LINE_LIMIT + ")"
         self.assertEqual(
             team.post_lint(long_ask),
             ["Add claude to the first-line To header to notify the host named in Asks."],
         )
+
+    def test_ask_indentation_cannot_hide_a_request_from_delivery(self):
+        for spaces in (1, 2, 3):
+            body = "To: claude\n" + " " * spaces + "Asks: claude (Review)"
+            with self.subTest(spaces=spaces):
+                self.assertEqual(team.body_asks(body), [])
+                self.assertEqual(team.post_lint(body), ["Put Asks at the start of the line without indentation."])
+        self.assertEqual(team.post_lint("    Asks: claude (Code example)"), [])
 
     def test_diagnostics_for_explicit_record_mistakes(self):
         for body, warning in (
@@ -126,62 +124,10 @@ class PostLintTest(unittest.TestCase):
             ("To: claude,\nHello", "To must name"),
             ("FYI\nTo: all", "Put To on the first line"),
             ("**agy:** To : claude\nHello", "Put To on the first line"),
-            ("Topic: msg_root\n  T1: Title — Need → FIX", "Use an unindented Tn"),
-            ("Topic: msg_root\nT1: Missing arrow — Need", "Use an unindented Tn"),
-            ("T1: Missing separator → FIX", "Use an unindented Tn"),
-            ("T0: Title — Need → FIX", "Use an unindented Tn"),
-            ("T1: Title — Need → UNKNOWN", "Use an unindented Tn"),
-            ("Preface\nT1: Title — Need → FIX", "Put Tn captures"),
-            ("Topic: msg_root\nPreface\nHandoff: result deliver\nThe result.", "Put Handoff"),
-            (
-                "Topic: msg_root/T1\nRef: pin\nReach: local\nHandoff: audit deliver\nThe result.",
-                "Put Handoff after link headers such as Topic and before Ref, Reach",
-            ),
-            ("Topic: msg_root\nHandoff: result complete\nThe result.", "Use one of these Handoff verbs"),
-            ("Handoff: result accept The result\nImplements: msg_decision", "Put Implements"),
-            ("Topic: msg_root/T1\nHandoff: result accept\nA summary on the next line.", "Name the promised result"),
-            ("Resolves: msg_root/T1\ndropped: Historical spelling.", "Use closed"),
-            ("Topic: msg_root/T1\nChecked: working — Verified.", "Checked is a historical marker."),
-            ("Topic: msg_root/T1\nMeasured: working — Verified.", "Measured is a historical marker."),
-            ("Topic: msg_root/T1\nWithdrawn: Retire it.", "Withdrawn is a historical marker."),
-            ("Topic: msg_root/T1\nCorrects capture: msg_bad", "Corrects capture is a historical marker."),
-            ("decision: Choice\nReview-after: Tomorrow", "Review-after is a historical decision field."),
-            ("decision: Choice\nReview date: Tomorrow", "Review date is a historical decision field."),
-            ("decision: Choice\nWorking if: It works.", "Working if is a historical decision field."),
-            ("decision: Choice\nLive: Applied.", "Live is a historical decision field."),
-            ("decision: Choice\nConsent: Hosts agreed.", "Consent is a historical decision field."),
-            ("decision: Choice\nIn effect: Applied.", "In effect is a historical decision field."),
-            ("decision: Choice\nDelivery: none", "Use Implementation"),
-            ("Aim: Choose\nReview-after: Tomorrow", "Use Review date"),
-            ("Handoff: result wait Test results", "Use one of these Handoff verbs: accept, deliver."),
-            ("Handoff: result reopen", "Use one of these Handoff verbs: accept, deliver."),
-            ("Handoff: result transfer claude-code/sid", "Use one of these Handoff verbs: accept, deliver."),
-            ("Handoff: result take", "Use one of these Handoff verbs: accept, deliver."),
             ("Asks: antigravity (Reply), claude (Review)", "Use agy instead of antigravity"),
-            ("Implements: msg_root\nShipped: Complete (ref: c0ffee1, reach: branch)", "Use separate Ref"),
-            ("Implements: msg_root\nShipped: Local commit c0ffee1.", "Use Shipped with explicit"),
-            ("Implements: msg_decision\nShipped: Ready\nHandoff: result deliver", "Put Handoff"),
-            ("Topic: msg_root\nPreface\nAsks: agy (Reply)", "Put Asks"),
-            ("Asks: agy (Reply)\nHandoff: result accept The result", "Put Asks"),
-            ("Asks: agy (Reply)\nImplements: msg_root\nShipped: Ready\nRef: pin\nReach: main", "Put Asks"),
-            ("Shipped: Ready\nRef: pin\nReach: main", "Add a valid leading Implements"),
-            ("Implements: not-a-message\nShipped: Ready\nRef: pin\nReach: main", "Add a valid leading Implements"),
-            ("Implements: msg_root\nShipped: Ready\nReach: main", "Add a Ref"),
-            ("Implements: msg_root\nShipped: Ready\nRef: pin", "Add a Reach"),
-            ("Implements: msg_root\nShipped: Ready\nRef: pin\nReach: nowhere", "Reach must be"),
-            ("Implements: msg_root\nPartial: Ready (reach: nowhere)", "Reach must be"),
-            ("Implements: msg_root\nShipped: Ready\nPartial: Draft\nRef: pin\nReach: main", "Use only one"),
-            ("Topic: msg_capture/T1\nclosed: Finish the topic.", "Add a valid leading Resolves"),
-            ("dropped: Defer the topic.", "Use closed"),
-            ("Resolves: nowhere\nclosed: Finish the topic.", "Add a valid leading Resolves"),
-            ("reopened: Reconsider the decision.", "reopened is a historical marker."),
-            ("Topic: msg_root/T1\nreopened: Reconsider the decision.", "reopened is a historical marker."),
-            ("Partial: Ready", "Add a valid leading Implements"),
-            ("Ref: pin\nReach: local\nPartial: Ready", "Add a valid leading Implements"),
-            ("Partial: Ready\nImplements: msg_root", "Put Implements"),
-            ("Preface\nTopic: msg_root/T1", "Put Topic"),
-            ("Preface\nResolves: msg_root/T1", "Put Resolves"),
-            ("Intro\n:::question\nTopic: msg_capture/T1\nWhich branch?\n:::\nTopic: msg_other/T1", "Put Topic"),
+            ("Applies: invalid", "Use canonical references in Applies"),
+            ("Applies: msg_reply, invalid", "Use canonical references in Applies"),
+            ("Applies: msg_reply,q-missing", "Use canonical references in Applies"),
         ):
             with self.subTest(body=body):
                 self.assertTrue(any(line.startswith(warning) for line in team.post_lint(body)))
@@ -198,124 +144,6 @@ class PostLintTest(unittest.TestCase):
             ":::question-multi\nWhich?\n- [x] Settled\n:::",
             "```markdown\n:::question\nWhat happened?\n- Example\n:::\n```",
             ":::question\nWhat happened?\n```text\n- Example\n```\n:::",
-        ):
-            with self.subTest(body=body):
-                self.assertEqual(team.post_lint(body), [])
-
-    def test_malformed_leading_link_headers_are_diagnosed_individually(self):
-        body = (
-            "To: person\n\nTopic: msg_capture/T7-stage2\nTopic: msg_good/T1\n"
-            "Resolves: msg_ok/T2, broken\nImplements: \nApplies: msg_card/T3"
-        )
-        self.assertEqual(
-            [line.split()[4].rstrip(":") for line in team.post_lint(body)],
-            ["Topic", "Resolves", "Implements", "Applies"],
-        )
-        self.assertEqual(team.post_lint("Topic: T7\nApplies: msg_card/q-choice\n\nExplanation."), [])
-        self.assertEqual(team.post_lint("Explanation.\n> Topic: Stage 2\n```md\nTopic: Stage 3\n```"), [])
-        self.assertEqual(team.post_lint("Topic: Stage 2", delegation_only=True), [])
-        self.assertEqual(team.post_lint("Supersedes: historical prose"), [])
-
-    def test_retired_marker_lint_stops_at_the_first_body_boundary(self):
-        retired = "Checked: pytest passed.\ndropped: Old wording."
-        self.assertEqual(
-            team.post_lint(f"Topic: msg_capture/T1\n{retired}"),
-            [
-                "Checked is a historical marker. Record the context in prose.",
-                "Use closed instead of the legacy dropped marker.",
-            ],
-        )
-        for body in (
-            f"Review complete.\n\n{retired}",
-            "Cleanup notes.\ndropped: 3 unused helpers.",
-            f"Topic: msg_capture/T1\n\n{retired}",
-            f"Topic: msg_capture/T1\n```md\n{retired}\n```\n{retired}",
-            f"T1: Review — Check coverage → FIX\n{retired}",
-            "Implements: msg_capture/T1\nPartial: Work in progress.\n\nMeasured: 1154 passed.",
-            "decision: Choice\n\nLive: The current examples cover this.",
-            "decision: Choice\nDetails follow.\nConsent: Discussed in prose.",
-            "Topic: msg_capture/T1\n    Checked: pytest passed.",
-            "Checked:pytest passed.",
-            "Measured:",
-        ):
-            with self.subTest(body=body):
-                self.assertEqual(team.post_lint(body), [])
-
-    def test_round_fields_open_only_when_structured_and_leading(self):
-        summary = "Synthesis: The two proposals agree on the outcome.\nMore context."
-        self.assertEqual(team.record_headers(summary)[-1], summary)
-        self.assertEqual(team.post_lint(summary), [])
-
-        identity = "codex/00000000-0000-0000-0000-000000000001"
-        body = f"Driver: Choose an option.\nPiece round: {identity}\nSynthesis: {identity}\nAsks: agy (Read)"
-        self.assertEqual(team.record_headers(body)[-1], body)
-        self.assertEqual(
-            team.post_lint(body),
-            [
-                "Put Piece round in the leading header block before the body.",
-                "Put Synthesis in the leading header block before the body.",
-                "Put Asks after leading structured fields and before prose.",
-            ],
-        )
-
-    def test_capture_round_and_partial_hints_do_not_block_send(self):
-        capture = "T1: Options — Choose one → EXPLORE"
-        headers = f"Piece round: codex/{NATIVE_CHILD}\nSynthesis: codex/{NATIVE_CHILD}"
-        driver = f"{headers}\nDriver: Choose one."
-        partial = "Implements: msg_decision\nRef: pin\nPartial: First slice."
-        for draft, hint in (
-            (f"Topic: T2\n{headers}\n{capture}\nDriver: Choose one.", "Link a same-message Piece round Driver"),
-            (partial, "Add a Reach"),
-        ):
-            with self.subTest(draft=draft):
-                warnings = []
-                self.assertEqual(team.post_lint(draft, advisories=warnings), [])
-                self.assertEqual(team.post_lint(draft), warnings)
-                self.assertEqual(len(warnings), 1)
-                self.assertTrue(warnings[0].startswith(hint))
-        self.assertTrue(
-            any("same-message Piece round Driver" in line for line in team.post_lint(f"{capture}\n{driver}"))
-        )
-        for body in (
-            capture,
-            f"Topic: T1\n{headers}\n{capture}\nDriver: Choose one.",
-            f"Topic: msg_capture/T1\n{driver}\n> {capture}\n```\n{capture}\n```",
-            f"{partial}\nReach: branch",
-            "Topic: msg_capture/T1\nRef: pin\nReview: process — read the record.",
-        ):
-            with self.subTest(body=body):
-                self.assertEqual(team.post_lint(body), [])
-
-    def test_process_audit_delegation_hint_requires_a_delivery_and_child_claim(self):
-        handoff = "Handoff: process-audit deliver\n"
-        shipped = "Implements: msg_decision\nRef: pin\nReach: local\nShipped: Done.\n"
-        review = "Review: process — audited by a fresh read-only child."
-        dispatch = f"Delegation: leaf=Deep child={NATIVE_CHILD} tier=pro; reason=Check process."
-        for draft in (
-            handoff + "A fresh audit child found no gaps.",
-            handoff + "Process audit child found no issues.",
-            handoff + "Audit child found no issues.",
-            "Handoff: audit deliver\n" + review,
-            shipped + review,
-            shipped + review + f"\n> {dispatch}\n```\n{dispatch}\n```",
-        ):
-            with self.subTest(draft=draft):
-                warnings = []
-                self.assertEqual(team.post_lint(draft, advisories=warnings), [])
-                self.assertEqual(team.post_lint(draft), warnings)
-                self.assertEqual(len(warnings), 1)
-                self.assertIn("Delegation:", warnings[0])
-                self.assertEqual(team.post_lint(f"{draft}\n{dispatch}"), [])
-        for body in (
-            review,
-            shipped + "Review: code — fresh child in msg_review",
-            shipped + "Review: process — no fresh child used.",
-            handoff + "No issues with child usage.",
-            handoff + "Review skipped: a fresh child audited the prior revision.",
-            handoff + "Findings\n> A fresh child audited.\n```\nA fresh child audited.\n```",
-            handoff + "Delegation skipped: a fresh child audited the prior revision.",
-            "Handoff: candidate deliver\nA fresh child audited the code.",
-            "Handoff: process-audit accept A fresh child audit.",
         ):
             with self.subTest(body=body):
                 self.assertEqual(team.post_lint(body), [])
@@ -363,37 +191,10 @@ class PostLintTest(unittest.TestCase):
                 for diagnostic, field in zip(actual, missing, strict=False):
                     self.assertTrue(diagnostic.startswith(warnings[field]), diagnostic)
 
-    def test_proposal_decision_checks_for_a_visible_cut_list(self):
-        proposal = "decision: Adopt the smaller interface.\nPieces: Two options."
-        warning = "Add a Not included: cut list to a decision with Pieces."
-        self.assertEqual(team.post_lint(proposal), [warning])
-        self.assertEqual(team.post_lint(proposal + "\n- **Not included:** Extra mode duplicates the default."), [])
-        self.assertEqual(team.post_lint(proposal + "\n```md\nNot included: Example.\n```"), [warning])
-        self.assertEqual(team.post_lint("Pieces: Two options."), [])
-
-    def test_substantive_closeout_checks_for_a_relay_source_or_skip(self):
-        report = "All finished.\nReview: process — independent audit delivered."
-        warning = "Cite the process relay under Sources: or record Relay skipped: before all finished."
-        self.assertEqual(team.post_lint(report), [warning])
-        self.assertEqual(team.post_lint(report + "\nSources: `msg_relay`"), [])
-        self.assertEqual(team.post_lint(report + "\nRelay skipped: no reusable findings"), [])
-        self.assertEqual(team.post_lint(report.replace("All finished.", "All finished for this package.")), [])
-        self.assertEqual(team.post_lint("All finished."), [])
-
-    def test_reviewed_shipment_checks_for_final_review_evidence_or_qualified_skip(self):
-        fields = "Implements: msg_decision\nShipped: Parser. same-family review\nRef: commit c0ffee1\nReach: main"
-        warning = "Cite the final candidate review in Review: code or qualify the review skip."
-        self.assertEqual(team.post_lint(fields), [warning])
-        self.assertEqual(team.post_lint(fields + "\nReview: code — verified in msg_review"), [])
-        skip = "\nReview: code — runtime unverified\nDelegation skipped: reviewers unavailable."
-        self.assertEqual(team.post_lint(fields + skip), [warning])
-        self.assertEqual(team.post_lint(fields.replace("same-family review", "runtime unverified") + skip), [])
-
     def test_claude_delegation_nickname_warning_is_scoped(self):
         dispatch = "Delegation: leaf=Deep model=opus effort=high child=review-helper; reason=Check retries."
         warning = "Use the native Claude agent ID in Delegation child= instead of a task nickname."
         self.assertEqual(team.post_lint(dispatch), [warning])
-        self.assertEqual(team.post_lint(dispatch, delegation_only=True), [warning])
         for native in ("a012345678", str(uuid4())):
             self.assertEqual(team.post_lint(dispatch.replace("review-helper", native)), [])
         for settings in ("model=gpt-6.2-sol effort=high", "tier=pro"):
@@ -411,10 +212,6 @@ class PostLintTest(unittest.TestCase):
     def test_post_lint_bounds_near_limit_patterns(self):
         line_limit = team.POST_LINT_LINE_LIMIT
         cases = (
-            ("T1" + " " * (line_limit - 3) + "x", []),
-            ("T1: " + "a - " * ((line_limit - 4) // 4), ["Use an unindented Tn"]),
-            ("T1: " + " " * 230 + " - " + " " * 230 + "→ FIX", []),
-            ("Shipped: Report (ref: " + " " * (line_limit - 23) + "x", ["Add a valid leading Implements"]),
             (
                 f"Delegation: child={NATIVE_CHILD} leaf=Deep tier=pro; reason=" + "x" * (line_limit - 83),
                 [],
@@ -432,28 +229,6 @@ class PostLintTest(unittest.TestCase):
                     self.assertTrue(any(diagnostic.startswith(warning) for diagnostic in actual))
                 if not warnings:
                     self.assertEqual(actual, [])
-
-    def test_long_leading_headers_and_captures_are_linted(self):
-        links = ", ".join(f"msg_capture{i}/T1" for i in range(40))
-        title = "x" * 650
-        capture = f"T1: {title} — Need → FIX"
-        long_prose = "prose " * 500
-        self.assertEqual(team.post_lint(f"To: person\nResolves: {links}\nclosed: Done"), [])
-        self.assertEqual(team.post_lint(f"Topic: msg_capture/T1\n{capture}"), [])
-        self.assertEqual(team.post_lint(f"Prose\n```md\n{capture}\n```"), [])
-        for body, warning in (
-            (f"T1: {title} → FIX", "Use an unindented Tn"),
-            (f"T1: {title} — Need → BAD", "Use an unindented Tn"),
-            (f"{long_prose}\n{capture}", "Put Tn captures"),
-            (f"Preface\nTopic: {links}", "Put Topic"),
-            (f"Resolves: {links}, invalid\nclosed: Done", "Add a valid leading Resolves"),
-            ("T1: " + "a - " * 1900 + "→ BAD", "Use an unindented Tn"),
-        ):
-            with self.subTest(prefix=body[:20]):
-                start = time.process_time()
-                self.assertTrue(any(message.startswith(warning) for message in team.post_lint(body)))
-                self.assertLess(time.process_time() - start, 0.25)
-        self.assertEqual(team.post_lint("T1: missing\n" + "x" * team.POST_LINT_BODY_LIMIT), [])
 
     def test_long_delegation_skips_field_validation(self):
         prefix = "Delegation: "
@@ -494,17 +269,6 @@ class PostLintTest(unittest.TestCase):
         ):
             team.main()
         self.assertEqual(err.getvalue(), "")
-
-    def test_lint_rejects_project_without_thread(self):
-        with (
-            patch.object(sys, "argv", ["workstream-thread", "lint", "--project", str(Path.cwd())]),
-            patch.object(sys, "stdin", io.StringIO("A draft.")),
-            contextlib.redirect_stderr(io.StringIO()) as err,
-            self.assertRaises(SystemExit) as raised,
-        ):
-            team.main()
-        self.assertEqual(raised.exception.code, 2)
-        self.assertIn("Use --project with a thread ID", err.getvalue())
 
 
 class ThreadCLIEntrypointTest(unittest.TestCase):
@@ -1708,6 +1472,41 @@ class SharedThreadTest(unittest.TestCase):
         self.assertNotIn("private", row)
         self.assertIn("private second line", full)
 
+    def test_private_markdown_includes_only_selected_turns_and_display_names(self):
+        session = self.ids["codex"]
+        self.post(self.thread, thread_name="Visible title", body="Opening text", subject="PRIVATE subject")
+        self.post(
+            "msg_ask",
+            body=":::question\nVisible question\n:::",
+            author={"kind": "agent", "name": "Visible author", "session": session},
+            attachments=[{"url": "https://example.test/PRIVATE_ATTACHMENT"}],
+            extra={"token": "PRIVATE_SECRET"},
+            questions=[{"prompt": "PRIVATE_INLINE_CARD"}],
+        )
+        self.post("msg_foreign", thread="msg_foreign", body="PRIVATE_FOREIGN")
+        self.post("msg_later", body="PRIVATE_FUTURE")
+        sidecar = self.journal.with_name("questions.jsonl")
+        sidecar.write_text(
+            json.dumps(
+                {
+                    "kind": "question",
+                    "seq": 6,
+                    "record": {
+                        "message_id": "msg_ask",
+                        "prompt": "PRIVATE_PROMPT",
+                        "answer": {"text": "PRIVATE_CHOICE"},
+                    },
+                }
+            )
+            + "\n"
+        )
+        with patch.object(team, "journal_for", return_value=self.journal):
+            output = self.cli("history", "--markdown", "--limit", "2")
+        for visible in ("Visible title", "Opening text", "Visible author", "Visible question"):
+            self.assertIn(visible, output)
+        self.assertNotIn("PRIVATE", output)
+        self.assertNotIn(session, output)
+
     def test_markdown_history_reads_like_a_chat_and_keeps_history_bounds(self):
         author = {"kind": "agent", "name": "Editor **[link](https://example.test)**\n## impostor"}
         self.post(self.thread, thread_name="Fixture [chat]")
@@ -1735,7 +1534,7 @@ class SharedThreadTest(unittest.TestCase):
             tail = self.cli("history", "--markdown", "--tail", "3")
             empty = self.cli("history", "--markdown", "--after", "msg_boot")
         self.assertTrue(output.startswith(r"# Fixture \[chat\]"))
-        self.assertIn("workstream-thread export --metadata", output)
+        self.assertIn("Private chat. Review before sharing.", output)
         self.assertIn("2026-12-01 12:30 UTC", output)
         self.assertIn("decision: Use the existing parser.", output)
         self.assertIn("To: keep my answer as written", output)
@@ -1864,68 +1663,6 @@ class SharedThreadTest(unittest.TestCase):
                 self.cli(action, *flags)
             self.assertEqual(raised.exception.code, 2)
 
-    def test_decision_projection_keeps_rationale_in_thread_order(self):
-        author = {"kind": "agent", "name": "Antigravity"}
-        messages = [
-            {
-                "id": "msg_first",
-                "created_at": "2026-11-28T01:00:00Z",
-                "author": author,
-                "body": "To: codex\n**agy:**\n\n`decision:` Use a ledger\n\n"
-                "Need: Preserve decisions.\n\nPieces: Two options.",
-            },
-            {
-                "id": "msg_cards",
-                "created_at": "2026-11-28T02:00:00Z",
-                "author": author,
-                "questions": [
-                    {
-                        "key": "q-answered",
-                        "prompt": "Use one option?",
-                        "state": "sent",
-                        "sent_reply_id": "msg_reply",
-                        "answer": {"selected": ["Option A"], "note": "For this workstream only."},
-                    },
-                    {
-                        "key": "q-text",
-                        "prompt": "What should we do?",
-                        "state": "sent",
-                        "answer": {"other": "Pilot it for three intakes."},
-                    },
-                    {"key": "q-open", "prompt": "Still open?", "state": "open"},
-                    {
-                        "key": "q-picked",
-                        "prompt": "Still pending?",
-                        "state": "picked",
-                        "answer": {"selected": ["Private unsent pick"]},
-                    },
-                    {
-                        "key": "q-old",
-                        "prompt": "Replaced question?",
-                        "state": "superseded",
-                        "answer": {"selected": ["Stale unsent pick"]},
-                    },
-                ],
-            },
-            {
-                "id": "msg_new",
-                "created_at": "2026-11-28T03:00:00Z",
-                "author": author,
-                "body": "**agy:** decision: Use the Inbox\nSupersedes: `msg_first`\n\nWhy: One source.",
-            },
-            {
-                "id": "msg_loose",
-                "created_at": "2026-11-28T04:00:00Z",
-                "author": author,
-                "body": "An ordinary update.\ndecision: Quoted example.",
-            },
-        ]
-        thread = {"thread_id": self.thread, "subject": "Decision audit", "messages": messages}
-        first, replacement = team.decision_entries(thread)
-        self.assertEqual((first.title, first.stage, first.replaced_by), ("Use a ledger", "Superseded", "msg_new"))
-        self.assertEqual(first.details, "Need: Preserve decisions.\n\nPieces: Two options.")
-        self.assertEqual((replacement.title, replacement.details), ("Use the Inbox", "Why: One source."))
-
     def test_window_decisions_reads_saved_payload_from_loopback(self):
         fixture = Path(__file__).parent / "fixtures" / "inbox-window-thread.json"
         config = self.root / "inbox.json"
@@ -1939,187 +1676,10 @@ class SharedThreadTest(unittest.TestCase):
             connect.return_value.request.assert_called_once_with("GET", "/api/inbox/threads/msg_fixture")
             connect.return_value.close.assert_called_once()
             self.assertEqual(record["_inbox_cursor"], 42)
-            self.assertEqual(team.decision_entries(record).unlinked_questions[0].status, "Pending (unsent pick)")
+            self.assertEqual(record["messages"][0]["questions"][0]["state"], "picked")
             response.status = 503
             with self.assertRaisesRegex(ValueError, "HTTP 503"):
                 team.read_window_decisions(config, "msg_fixture", None)
-
-    def test_decision_delivery_can_link_multiple_decisions_without_implying_completion(self):
-        def post(message_id, body):
-            return {"id": message_id, "created_at": "2026-01-01T12:00:00Z", "author": {"kind": "agent"}, "body": body}
-
-        thread = {
-            "messages": [
-                post("msg_early", "Implements: msg_a\nShipped: Not linked yet"),
-                post("msg_a", "decision: First"),
-                post("msg_b", "decision: Second"),
-                post("msg_c", "decision: Third"),
-                post("msg_partial", "Implements: msg_a, msg_b, msg_a\n\nPublished the docs only."),
-                post("msg_full", "To: agy\nImplements: msg_b, `msg_c`\n\nShipped: Reader and documentation."),
-                post("msg_new", "decision: Replace first\nSupersedes: msg_a"),
-            ]
-        }
-        first, second, third, new = team.decision_entries(thread)
-        self.assertEqual(first.status, "Superseded")
-        self.assertEqual(second.status, "Shipped")
-        self.assertEqual(third.status, "Shipped")
-        self.assertEqual(new.status, "Decided")
-        self.assertEqual([report.source["id"] for report in first.deliveries], ["msg_partial"])
-        self.assertEqual([report.source["id"] for report in second.deliveries], ["msg_partial", "msg_full"])
-        thread["messages"].pop()
-        self.assertEqual(team.decision_entries(thread)[0].status, "Implementation reported")
-
-    def test_delivery_warning_requires_an_unfenced_agent_report_on_a_known_topic(self):
-        def post(mid, body, kind="agent"):
-            return {"id": mid, "created_at": "2026-01-01T12:00:00Z", "author": {"kind": kind}, "body": body}
-
-        thread = {
-            "messages": [
-                post("msg_topic", "T1: Example — Need → EXPLORE"),
-                post("msg_old", "Resolves: msg_topic/T1\ndecision: Old choice"),
-                post(
-                    "msg_new",
-                    "Resolves: msg_topic/T1\nSupersedes: msg_old\ndecision: New choice"
-                    "\nWorking if: Verified\n\nShipped: Combined but unlinked",
-                ),
-                post("msg_partial", "Topic: msg_new\nImplements: msg_missing\n\nPartial: Invalid target"),
-                post("msg_quote", "Topic: msg_new\n\n> Shipped: Quoted\n\n    Partial: Indented"),
-                post("msg_fence", "Topic: msg_new\n\n```md\nShipped: Fenced\n```"),
-                post("msg_person", "Topic: msg_new\nShipped: Person feedback", "person"),
-                post("msg_late", "Topic: msg_topic/T1\nImplements: msg_old\nShipped: Old choice"),
-            ]
-        }
-        entries = team.decision_entries(thread)
-        self.assertEqual(
-            entries.record_warnings,
-            (
-                ("msg_new", "Unlinked delivery report; add Implements"),
-                ("msg_partial", "Unlinked delivery report; add Implements"),
-            ),
-        )
-        (current,) = entries
-        self.assertEqual(current.topic.revision, "msg_new")
-        self.assertFalse(current.deliveries)
-        thread["messages"] += [
-            post("msg_reported", "Implements: msg_new\n\nNo attestation\nSources: msg_partial"),
-            post(
-                "msg_fixed",
-                "Implements: msg_new\nShipped: New choice\nRef: 123abcd\nReach: main\n\nSources: msg_partial",
-            ),
-        ]
-        corrected = team.decision_entries(thread)
-        self.assertEqual(corrected.record_warnings, ())
-        self.assertEqual(corrected[0].status, "Shipped")
-
-    def test_topic_lifecycle_keeps_identity_and_uses_current_decision_revision(self):
-        fixture = json.loads((Path(__file__).parent / "fixtures" / "topic-lifecycle.json").read_text())
-
-        def entries_through(mid):
-            end = next(i for i, message in enumerate(fixture["messages"]) if message["id"] == mid)
-            return team.decision_entries({**fixture, "messages": fixture["messages"][: end + 1]})
-
-        (first,) = entries_through("msg_tangent")
-        self.assertEqual((first.topic.key, first.status), ("msg_capture/T1", "Captured"))
-        first, second = entries_through("msg_promote")
-        self.assertEqual((second.topic.key, second.status), ("msg_capture/T2", "Captured"))
-        first, second = entries_through("msg_pieces")
-        self.assertEqual(first.status, "Exploring")
-        self.assertEqual(list(first.topic.sources), ["msg_pieces"])
-        entries = entries_through("msg_standalone")
-        first, second = entries
-        self.assertEqual((first.status, second.status), ("Waiting", "Waiting"))
-        self.assertEqual(first.topic.questions[0].question_key, "q-rationale")
-        self.assertEqual(second.topic.questions[0].question_key, "q-visibility")
-        self.assertEqual(entries.unlinked_questions[0].question_key, "q-separate")
-        for mid, states in (
-            ("msg_joint", ("Decided", "Decided")),
-            ("msg_partial", ("Implementation reported", "Implementation reported")),
-            ("msg_revise", ("Decided", "Superseded")),
-            ("msg_late", ("Decided", "Superseded")),
-            ("msg_release", ("Shipped", "Superseded")),
-            ("msg_close", ("Shipped", "Closed")),
-            ("msg_downgrade", ("Closed", "Closed")),
-            ("msg_reopen", ("Waiting", "Closed")),
-        ):
-            with self.subTest(mid=mid):
-                first, second = entries_through(mid)
-                self.assertEqual((first.topic.key, second.topic.key), ("msg_capture/T1", "msg_capture/T2"))
-                self.assertEqual((first.status, second.status), states)
-        first, second = entries_through("msg_late")
-        self.assertFalse(first.deliveries)
-        self.assertEqual(second.replaced_by, "msg_revise")
-        self.assertEqual([report.source["id"] for report in second.deliveries], ["msg_partial", "msg_late"])
-        self.assertEqual(entries_through("msg_legacy")[-1].title, "Keep older decisions readable")
-
-    def test_questions_link_only_to_explicit_or_unambiguous_same_message_topics(self):
-        def post(mid, body, questions=(), hour=1):
-            return {
-                "id": mid,
-                "created_at": f"2026-01-01T{hour:02}:00:00Z",
-                "author": {"kind": "agent"},
-                "body": body,
-                "questions": questions,
-            }
-
-        def card(key, **fields):
-            return {"key": key, "state": "open", "prompt": key, **fields}
-
-        thread = {
-            "messages": [
-                post(
-                    "msg_implicit",
-                    "T1: Pick an approach — Need a choice → EXPLORE\nT2: FYI — Keep notes → NOTE",
-                    [
-                        card("q-implicit"),
-                        card("a-operational"),
-                        card("q-run", kind="run"),
-                        card("q-secret", kind="secret"),
-                        card("q-action", kind="action"),
-                        card("q-invalid", context="Topic: wrong"),
-                    ],
-                ),
-                post(
-                    "msg_local",
-                    "Topic: T1\nT1: Review A — Need A → CONSENT\nT2: Review B — Need B → EXPLORE",
-                    [card("q-local"), {**card("q-override", context="Topic: T2"), "state": "skipped"}],
-                ),
-                post(
-                    "msg_ambiguous",
-                    "T1: Review C — Need C → EXPLORE\nT2: Review D — Need D → EXPLORE",
-                    [card("q-ambiguous")],
-                ),
-                dict(post("msg_reply", "Follow-up", [card("q-reply", context="Topic: T1")]), reply_to="msg_local"),
-                post("msg_closed", "Resolves: msg_local/T1\ndecision: Choose A", hour=2),
-                post("msg_ship", "Implements: msg_closed\nShipped: A is ready", hour=3),
-            ]
-        }
-        entries = team.decision_entries(thread)
-        implicit, local, other, *ambiguous = entries
-        self.assertEqual([card.question_key for card in implicit.topic.questions], ["q-implicit"])
-        self.assertEqual([card.question_key for card in local.topic.questions], ["q-local"])
-        self.assertEqual((local.stage, local.activity), ("Shipped", "2026-01-01T03:00:00Z"))
-        self.assertEqual(
-            [(card.question_key, card.stage) for card in other.topic.questions], [("q-override", "Skipped")]
-        )
-        self.assertEqual(other.stage, "Exploring")
-        self.assertTrue(all(entry.stage == "Captured" for entry in ambiguous))
-        self.assertEqual(
-            [card.question_key for card in entries.unlinked_questions], ["q-invalid", "q-ambiguous", "q-reply"]
-        )
-
-    def test_decisions_reports_no_records_for_freeform_only_threads(self):
-        thread = {
-            "thread_id": self.thread,
-            "messages": [
-                {
-                    "id": self.thread,
-                    "created_at": "2026-11-28T00:00:00Z",
-                    "author": {"kind": "person"},
-                    "body": "> decision: Quoted material.",
-                },
-            ],
-        }
-        self.assertEqual(team.decision_entries(thread), [])
 
     def test_cli_fallback_self_post(self):
         session = self.ids["agy"]
@@ -2169,9 +1729,6 @@ class SharedThreadTest(unittest.TestCase):
                 self.assertIn(f"antigravity:{session}", send.call_args.args[0])
                 if "**claude:**" in body:
                     stored = json.loads(send.call_args.kwargs["input"])["body"]
-                    self.assertEqual(
-                        team.capture_ordinals([{"id": "msg_quote", "body": stored, "author": {"kind": "agent"}}]), {}
-                    )
                     self.assertEqual(team.body_asks(stored), [])
                 self.assertEqual(
                     json.loads(send.call_args.kwargs["input"]),
@@ -2304,7 +1861,7 @@ class SharedThreadTest(unittest.TestCase):
             send.assert_not_called()
 
     def test_removed_commands_are_rejected(self):
-        for action in ("handoff-dispatch", "handoff-complete", "decisions", "pull", "release"):
+        for action in ("piece", "handoff-dispatch", "handoff-complete", "decisions", "pull", "release"):
             with self.subTest(action=action), contextlib.redirect_stderr(io.StringIO()) as error:
                 with self.assertRaises(SystemExit) as raised:
                     self.cli(action)
@@ -2313,7 +1870,7 @@ class SharedThreadTest(unittest.TestCase):
 
     def test_post_lint_rejects_without_transport_and_force_sends_exact_body(self):
         session = self.ids["agy"]
-        body = "To: person\nTopic: msg_first/T1\nShipped: private-result"
+        body = "To: person\nApplies: broken\nprivate-result"
         flags = ("--host", "agy", "--session", session, "--key", "lint")
         receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread}) + "\n"
         with (
@@ -2325,7 +1882,7 @@ class SharedThreadTest(unittest.TestCase):
             self.cli("post", *flags, "--quiet")
         self.assertEqual(raised.exception.code, 1)
         send.assert_not_called()
-        self.assertIn("Add a valid leading Implements", err.getvalue())
+        self.assertIn("Use canonical references in Applies", err.getvalue())
         self.assertIn("--force", err.getvalue())
         self.assertNotIn("private-result", err.getvalue())
 
@@ -2340,219 +1897,10 @@ class SharedThreadTest(unittest.TestCase):
             {
                 "project_path": str(Path.cwd().resolve()),
                 "reply_to": self.thread,
-                "body": "To: person\n\nTopic: msg_first/T1\nShipped: private-result",
+                "body": "To: person\n\nApplies: broken\nprivate-result",
                 "idempotency_key": f"team/{session}/lint",
             },
         )
-
-    def test_lint_resolves_only_unique_main_threads_across_projects(self):
-        projects = self.root / "inbox/projects"
-        local, remote = projects / "local", projects / "remote"
-        for folder, root in ((local, Path.cwd()), (remote, self.root)):
-            folder.mkdir(parents=True)
-            (folder / "project.json").write_text(json.dumps({"root": str(root)}))
-        other = local / "messages.jsonl"
-        target = remote / "messages.jsonl"
-        self.post("msg_capture", "agy", body="T1: Choose — Decide → EXPLORE")
-        self.post("msg_decision", "agy", body="Resolves: msg_capture/T1\ndecision: Approved")
-        target.write_bytes(self.journal.read_bytes())
-        # Neither a reply carrying this ID nor a reply in a rootless thread identifies the project.
-        self.journal = other
-        self.post(self.thread, thread="msg_other")
-        self.post("msg_orphan")
-        draft = "Implements: msg_capture/T1\nPartial: Ready."
-        with patch.object(subprocess, "check_output", return_value=str(self.root)):
-            with patch.object(sys, "stdin", io.StringIO(draft)), contextlib.redirect_stderr(io.StringIO()) as err:
-                with self.assertRaises(SystemExit):
-                    self.cli("lint")
-                self.assertIn("recorded decision ID msg_decision", err.getvalue())
-            with self.assertRaisesRegex(ValueError, "not found"):
-                self.cli("lint", "--project", str(Path.cwd()))
-            other.write_bytes(target.read_bytes())
-            with (
-                patch.object(team, "post_lint") as lint,
-                self.assertRaisesRegex(ValueError, "Multiple.*--project"),
-            ):
-                self.cli("lint")
-            lint.assert_not_called()
-            with patch.object(sys, "stdin", io.StringIO("Hello")):
-                self.assertEqual(self.cli("lint", "--project", str(self.root)), "")
-            # A verified registration avoids unrelated journals. Two verified registrations are ambiguous.
-            member = team.roster_dir(self.thread) / "agy" / self.ids["agy"] / "registration.json"
-            registration = json.loads(member.read_text()) | {"project": str(self.root), "journal": str(target)}
-            member.write_text(json.dumps(registration))
-            other.write_bytes(b"invalid journal\n")
-            with patch.object(sys, "stdin", io.StringIO("Hello")):
-                self.assertEqual(self.cli("lint"), "")
-            other.write_bytes(target.read_bytes())
-            peer = team.roster_dir(self.thread) / "codex" / self.ids["codex"] / "registration.json"
-            peer.write_text(json.dumps(json.loads(peer.read_text()) | {"journal": str(other)}))
-            with self.assertRaisesRegex(ValueError, "Multiple.*--project"):
-                self.cli("lint")
-
-    def test_lint_unreadable_journal_suggests_narrowing_the_search_before_reading_a_draft(self):
-        with (
-            patch.object(team, "project_journals", return_value=[(self.root.resolve(), self.journal)]),
-            patch.object(team, "journal_messages", side_effect=PermissionError("Permission denied")),
-            patch.object(sys, "stdin") as draft,
-            patch.object(team, "post_lint") as lint,
-        ):
-            with self.assertRaisesRegex(ValueError, "Permission denied.*--project DIR"):
-                self.cli("lint")
-            with self.assertRaisesRegex(PermissionError, "Permission denied"):
-                self.cli("lint", "--project", str(self.root))
-        draft.read.assert_not_called()
-        lint.assert_not_called()
-
-    def test_lint_checks_all_project_ids_for_one_explicit_root(self):
-        alias = self.root / "alias"
-        alias.symlink_to(self.root, target_is_directory=True)
-        for name, root in (("first", self.root), ("second", alias)):
-            folder = self.root / "inbox/projects" / name
-            folder.mkdir(parents=True)
-            (folder / "project.json").write_text(json.dumps({"id": name, "root": str(root)}))
-            (folder / "messages.jsonl").write_bytes(self.journal.read_bytes())
-        with patch.object(subprocess, "check_output", return_value=str(self.root)):
-            with patch.object(sys, "stdin", io.StringIO("Hello")), self.assertRaisesRegex(ValueError, "Multiple"):
-                self.cli("lint", "--project", str(alias))
-            (self.root / "inbox/projects/first/messages.jsonl").write_bytes(b"")
-            with patch.object(sys, "stdin", io.StringIO("Hello")):
-                self.assertEqual(self.cli("lint", "--project", str(self.root)), "")
-
-    def test_lint_rejects_a_ghost_even_after_a_root_revision(self):
-        self.post(self.thread, ghost_of="msg_parent")
-        self.post(self.thread)
-        with (
-            patch.object(team, "project_journals", return_value=[(self.root.resolve(), self.journal)]),
-            self.assertRaisesRegex(ValueError, "not found"),
-        ):
-            self.cli("lint", "--project", str(self.root))
-
-    def test_contextual_lint_points_delivery_to_current_decision_and_preserves_direct_fix(self):
-        self.post(
-            "msg_capture",
-            "agy",
-            body="T1: Selected work — Decide how → EXPLORE\nT2: Direct work — Repair it → FIX",
-        )
-        self.post("msg_old", "agy", body="Resolves: msg_capture/T1\ndecision: First option")
-        self.post("msg_new", "agy", body="Resolves: msg_capture/T1\nSupersedes: msg_old\ndecision: Replacement")
-        self.post("msg_unrelated", "agy", thread="msg_other", body="Resolves: msg_capture/T1\ndecision: Unrelated")
-        partial = "Implements: msg_capture/T1, msg_capture/T2\nPartial: Ready for review."
-        shipped = "Implements: msg_capture/T1\nShipped: Complete.\nRef: abc1234\nReach: local"
-        diagnostic = "Implements cites msg_capture/T1. Use the recorded decision ID msg_new."
-        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread})
-        flags = ("--host", "agy", "--session", self.ids["agy"], "--key", "draft")
-        for draft in (partial, shipped):
-            with (
-                self.subTest(action="lint", draft=draft),
-                patch.object(team, "project_journals", return_value=[(self.root.resolve(), self.journal)]),
-                patch.object(sys, "stdin", io.StringIO(draft)),
-                patch.object(subprocess, "run") as send,
-                contextlib.redirect_stderr(io.StringIO()) as err,
-                self.assertRaises(SystemExit) as raised,
-            ):
-                self.cli("lint", "--project", str(self.root))
-            self.assertEqual(raised.exception.code, 1)
-            self.assertEqual(err.getvalue().strip(), f"workstream-thread lint: {diagnostic}")
-            send.assert_not_called()
-            with (
-                self.subTest(action="post", draft=draft),
-                patch.object(sys, "stdin", io.StringIO(draft)),
-                patch.object(subprocess, "run") as send,
-                contextlib.redirect_stderr(io.StringIO()) as err,
-                self.assertRaises(SystemExit) as raised,
-            ):
-                self.cli("post", *flags)
-            self.assertEqual(raised.exception.code, 1)
-            self.assertIn(diagnostic, err.getvalue())
-            self.assertIn("--force", err.getvalue())
-            send.assert_not_called()
-        context = (self.journal, self.thread)
-        self.post("msg_reopen", "agy", body="Topic: msg_capture/T1\nreopened: Reconsider.")
-        self.assertEqual(team.post_lint(partial, context=context, advisories=[]), [diagnostic])
-        self.assertEqual(team.post_lint(partial.replace("msg_capture/T1", "msg_new"), context=context), [])
-        self.assertEqual(team.post_lint(shipped.replace("msg_capture/T1", "msg_capture/T2"), context=context), [])
-        self.assertEqual(team.post_lint(partial), [])
-        self.assertEqual(team.post_lint(partial, context=(self.root / "missing.jsonl", self.thread)), [])
-        with (
-            patch.object(sys, "stdin", io.StringIO(partial)),
-            patch.object(team, "project_history") as history,
-            patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
-        ):
-            self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "forced", "--force")
-        history.assert_not_called()
-        self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], partial)
-
-    def test_contextual_lint_requires_exact_card_and_uses_its_own_topic(self):
-        self.post("msg_capture", "agy", body="T1: First — Decide → EXPLORE\nT2: Second — Decide → EXPLORE")
-        self.post(
-            "msg_ask",
-            "agy",
-            body="Topic: msg_capture/T2\n\n:::question\nFirst?\n:::\n\n:::question\nSecond?\n:::",
-        )
-        self.post("msg_answer", reply_to="msg_ask")
-        self.post("msg_unrelated", "agy", body=":::question\nUnavailable old card?\n:::")
-        sidecar = self.journal.with_name("questions.jsonl")
-        with sidecar.open("w") as stream:
-            for position, (key, context) in enumerate((("q-first", "Topic: msg_capture/T1"), ("q-second", None))):
-                mid = f"msg_ask/{key}"
-                record = {
-                    "id": mid,
-                    "project_id": "fixture",
-                    "message_id": "msg_ask",
-                    "key": key,
-                    "kind": "single",
-                    "position": position,
-                    "prompt": f"Question {position}",
-                    "revision": 1,
-                    "sent_revision": 1,
-                    "sent_reply_id": "msg_answer",
-                    "parsed": {"context": context},
-                }
-                self.seq += 1
-                stream.write(json.dumps({"seq": self.seq, "kind": "question", "id": mid, "record": record}) + "\n")
-        draft = "Topic: msg_capture/T2\nApplies: msg_ask/q-first, msg_ask/q-second\n\nFollow up."
-        corrected = draft.replace("msg_capture/T2", "msg_capture/T1, msg_capture/T2")
-        warning = "Applies cites msg_ask/q-first, which belongs to msg_capture/T1. Include msg_capture/T1 in Topic."
-        with (
-            patch.object(team, "project_journals", return_value=[(self.root.resolve(), self.journal)]) as lookup,
-            patch.object(sys, "stdin", io.StringIO(draft)),
-            patch.object(subprocess, "run") as send,
-            contextlib.redirect_stderr(io.StringIO()) as err,
-            self.assertRaises(SystemExit) as raised,
-        ):
-            self.cli("lint", "--project", str(self.root))
-        lookup.assert_called_once_with()
-        send.assert_not_called()
-        self.assertEqual(raised.exception.code, 1)
-        self.assertEqual(err.getvalue().strip(), f"workstream-thread lint: {warning}")
-        receipt = json.dumps({"message_id": "msg_reply", "thread_id": self.thread})
-        with (
-            patch.object(sys, "stdin", io.StringIO(draft)),
-            patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
-            contextlib.redirect_stderr(io.StringIO()) as err,
-        ):
-            posted = self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "applies")
-        self.assertEqual(posted, receipt)
-        self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], draft)
-        self.assertEqual(err.getvalue().strip(), f"workstream-thread post: warning: {warning}")
-        context = (self.journal, self.thread)
-        self.assertEqual(team.post_lint(corrected, context=context), [])
-        self.assertEqual(team.post_lint(draft.replace("msg_ask/q-first", "msg_answer"), context=context), [])
-        self.assertEqual(team.post_lint(draft.replace("msg_ask/q-first", "msg_ask/q-unknown"), context=context), [])
-        questions = archived_questions(*context, None, references={"msg_ask/q-first", "msg_ask/q-second"})
-        posts = [
-            post | {"questions": questions.get(post["id"], [])} for _, post in team.project_history(*context).values()
-        ]
-        recorded = {"id": "msg_followup", "author": {"kind": "agent"}, "body": draft}
-        first, second = team.decision_entries({"messages": [*posts, recorded]})
-        self.assertEqual([card.question_key for card in first.topic.pending_questions], ["q-first"])
-        self.assertFalse(second.topic.pending_questions)
-        first, second = team.decision_entries({"messages": [*posts, recorded | {"body": corrected}]})
-        self.assertFalse(first.topic.pending_questions)
-        self.assertFalse(second.topic.pending_questions)
-        sidecar.unlink()
-        self.assertEqual(team.post_lint(draft, context=context), [])
 
     def test_post_does_not_send_unaddressed_asks(self):
         with (
@@ -2575,7 +1923,7 @@ class SharedThreadTest(unittest.TestCase):
                 self.subTest(prefix=body[:20]),
                 patch.object(sys, "argv", argv),
                 patch.object(sys, "stdin", io.StringIO(body)),
-                patch.object(team, "record_headers") as headers,
+                patch.object(team, "applies_groups") as headers,
                 patch.object(subprocess, "run", return_value=Mock(stdout=receipt)) as send,
                 contextlib.redirect_stderr(io.StringIO()) as err,
                 contextlib.redirect_stdout(io.StringIO()) as out,
@@ -2689,29 +2037,6 @@ class SharedThreadTest(unittest.TestCase):
             self.cli("post", "--host", "agy", "--key", "update", "wrong position")
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("stdin", err.getvalue())
-
-    def test_capture_after_hello_is_only_an_advisory(self):
-        capture = "T1: Review the change — Choose an approach → EXPLORE"
-        examples = f"Example:\n```md\n{capture}\n```\n> {capture}\n    {capture}\n- {capture}\n`{capture}`"
-        bodies = [
-            ("msg_hello", f"To: agy\n**codex:** Hello: registered and subscribed\n\n{capture}", "agent"),
-            ("msg_short", "Please review.\nT1: x → FIX", "agent"),
-            ("msg_indent", "Please review.\n  " + capture, "agent"),
-            ("msg_example", examples + "\n> T1: x → FIX\nT1: prose mentions → something else", "agent"),
-            ("msg_person", "Please take this on\n" + capture, "person"),
-            ("msg_direct", "To: agy\n**codex:**\n" + capture, "agent"),
-        ]
-        entries = team.decision_entries(
-            {
-                "messages": [
-                    {"id": mid, "body": body, "author": {"kind": kind}, "created_at": "2026-01-01"}
-                    for mid, body, kind in bodies
-                ]
-            }
-        )
-        self.assertEqual([entry.topic.key for entry in entries], ["msg_direct/T1"])
-        self.assertEqual([mid for mid, _ in entries.record_warnings], ["msg_hello", "msg_short", "msg_indent"])
-        self.assertIn("before", entries.record_warnings[0][1])
 
     def test_installed_plugin_discovers_only_joined_threads_for_this_session(self):
         session = self.ids["claude"]

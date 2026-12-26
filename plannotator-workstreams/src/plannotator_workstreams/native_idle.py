@@ -368,7 +368,6 @@ def codex_idle(
     limit: int,
     *,
     deadline: float | None = None,
-    root_only: bool = False,
 ) -> dict[str, str] | None:
     home = session_root("codex", session, log)
     unverified_children = root_end.late_children.copy()
@@ -389,8 +388,7 @@ def codex_idle(
         if state.execute("SELECT 1 FROM thread_spawn_edges WHERE child_thread_id=? LIMIT 1", (session,)).fetchone():
             return None
         logs = {}
-        tree = ((session, None),) if root_only else session_tree(session, children, deadline=deadline)
-        for sid, parent in tree:
+        for sid, parent in session_tree(session, children, deadline=deadline):
             row = state.execute("SELECT rollout_path FROM threads WHERE id=?", (sid,)).fetchone()
             if not row or not isinstance(row[0], str):
                 return None
@@ -408,9 +406,7 @@ def codex_idle(
                 progress = max(progress, child.terminal.at)
                 if parent == session:
                     progress = max(progress, unverified_children.pop(sid, progress))
-        if not root_only and (
-            unverified_children or any(file_version(path) != initial for path, initial in logs.items())
-        ):
+        if unverified_children or any(file_version(path) != initial for path, initial in logs.items()):
             return None
     evidence = {"kind": root_end.kind, "at": root_end.at.isoformat()}
     if progress > root_end.at:

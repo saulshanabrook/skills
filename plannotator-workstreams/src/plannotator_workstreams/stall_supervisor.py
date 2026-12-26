@@ -16,9 +16,9 @@ from typing import Any
 from uuid import uuid4
 
 from . import team
-from .handoffs import Handoff, Owner, enabled_owners, project_handoffs, registrations
-from .native_idle import CodexTerminal, agy_idle, codex_idle, file_version, stamp
-from .workstream_health import STATUS_LOG_BYTES, STATUS_NATIVE_SECONDS, stall_evidence, topic_refs
+from .native_idle import agy_idle, file_version, stamp
+from .owners import Owner, enabled_owners, registrations
+from .workstream_health import STATUS_NATIVE_SECONDS, stall_evidence
 from .workstream_quota import refresh_quota
 
 SAMPLE_INTERVAL = 30
@@ -53,21 +53,6 @@ def thread_fingerprint(thread: team.InboxThread) -> str:
     return hashlib.sha256(json.dumps(scoped, sort_keys=True).encode()).hexdigest()
 
 
-def scoped_handoffs(
-    posts: dict[str, team.InboxMessage], source: str, basis: object, handoffs: dict[str, Handoff]
-) -> list[Handoff]:
-    scope = {source, *topic_refs(posts[source], include_implements=True)}
-    if isinstance(basis, str) and team.MESSAGE_OR_TOPIC.fullmatch(basis):
-        scope.add(basis)
-    return [
-        handoff
-        for handoff in handoffs.values()
-        if handoff.state == "open"
-        and (obligation := handoff.obligation_source) is not None
-        and (obligation == source or scope & topic_refs(posts[obligation], include_implements=True))
-    ]
-
-
 def candidate_for(
     thread: team.InboxThread, observation: dict[str, Any], registered: dict[str, Owner]
 ) -> Candidate | None:
@@ -96,20 +81,10 @@ def candidate_for(
     ):
         return None
     last_progress = max(value for value in progress if value is not None)
-    basis = observation["basis"]
-    handoffs = project_handoffs(
-        thread["messages"], registered_sessions=observation.get("historical_owners", registered)
-    )
-    assigned = {handoff.owner for handoff in scoped_handoffs(posts, source, basis, handoffs)}
-    if not assigned:
-        if not isinstance(basis, str) or basis.startswith("handoff "):
-            return None
-        assigned = {owner for owner in participants if owner.host == "agy"}
-    if len(assigned) != 1 or not assigned.issubset(participants):
+    facilitators = [owner for owner in participants if owner.host == "agy"]
+    if len(facilitators) != 1:
         return None
-    (owner,) = assigned
-    if owner.host not in team.STALL_WATCH_HOSTS:
-        return None
+    (owner,) = facilitators
     return Candidate(source, owner, tuple(participants), last_progress)
 
 
@@ -444,18 +419,7 @@ class Supervisor:
             log = Path(registration["log"])
             if not log.is_absolute() or file_version(log) != version:
                 return False
-            if owner.host == "agy":
-                boundary = agy_idle(log, owner.session, latest, now, deadline=deadline, root_only=True)
-            else:
-                boundary = codex_idle(
-                    log,
-                    owner.session,
-                    CodexTerminal(prior["kind"], ended, {}),
-                    now,
-                    STATUS_LOG_BYTES,
-                    deadline=deadline,
-                    root_only=True,
-                )
+            boundary = agy_idle(log, owner.session, latest, now, deadline=deadline, root_only=True)
             return (
                 boundary is not None
                 and boundary["kind"] == prior["kind"]

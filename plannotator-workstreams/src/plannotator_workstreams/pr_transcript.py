@@ -4,7 +4,6 @@ import os
 import re
 import shutil
 import subprocess
-from collections import defaultdict, deque
 from contextlib import closing
 from dataclasses import dataclass
 from html import unescape
@@ -24,9 +23,7 @@ from .chat_markdown import (
     literal_turn,
     walk_tokens,
 )
-from .question_archive import archived_questions
-from .workstream_audit import inbox_interval, topic_sources
-from .workstream_model import question_reply_id
+from .workstream_audit import inbox_interval
 
 PR_ATTRIBUTION = (
     "Produced with [plannotator-workstreams]"
@@ -58,7 +55,6 @@ class TranscriptError(ValueError):
 @dataclass(frozen=True)
 class TranscriptDraft:
     markdown: str
-    omitted: dict[str, list[str]]
     admitted_turns: int
     pr_attribution: str = PR_ATTRIBUTION
 
@@ -72,148 +68,6 @@ def check_secrets(text: str, source: str) -> None:
                     f"Possible credential in {source}, line {number}. No transcript draft was emitted."
                 )
             decoded = unquote(unescape(decoded))
-
-
-def topic_admission(
-    messages: list[team.InboxMessage], topic: str, *, unlinked_replies: set[str] | None = None
-) -> set[str]:
-    """Admit witnessed sources and veto messages associated with other topics."""
-    membership: dict[str, set[str]] = defaultdict(set)
-    witnesses: set[str] = set()
-    dependents: dict[str, set[str]] = defaultdict(set)
-    entries = team.decision_entries({"messages": messages})
-    if not any(entry.topic is not None and entry.topic.key == topic for entry in entries):
-        raise TranscriptError("Topic is outside this thread")
-    posts = {post["id"]: post for post in messages}
-    for entry in entries:
-        if entry.topic is not None:
-            for mid in topic_sources(entry):
-                membership[mid].add(entry.topic.key)
-    linked: dict[str, dict[str, str | list[str]]] = {}
-
-    def resolve_ref(mid: str, ref: str) -> set[str]:
-        if team.LOCAL_TOPIC.fullmatch(ref):
-            return {f"{mid}/{ref.upper()}"}
-        return membership.get(ref) or {ref}
-
-    for mid, post in posts.items():
-        if post["author"]["kind"] != "agent":
-            continue
-        diagnostics: list[str] = []
-        headers, _, _, _, body = team.record_headers(post.get("body") or "", link_diagnostics=diagnostics)
-        linked[mid] = headers
-        topics_in_header = {
-            scope
-            for ref in headers.get("topic", ())
-            for scope in (
-                resolve_ref(mid, ref) if ref in entries.revisions or team.LOCAL_TOPIC.fullmatch(ref) else {ref}
-            )
-        }
-        explicit = topics_in_header | set(headers.get("resolves", ()))
-        for ref in headers.get("topic", ()):
-            if ref in entries.revisions:
-                dependents[ref].add(mid)
-        for line in team.unfenced_lines(body, skip_cards=True):
-            if line and (capture := team.CAPTURE_LINE.fullmatch(line)):
-                slot = capture[1].upper()
-                # One explicitly scoped Tn line can reclassify that existing topic.
-                if len(topics_in_header) != 1 or not next(iter(topics_in_header)).endswith(f"/{slot}"):
-                    explicit.add(f"{mid}/{slot}")
-        if topic in explicit:
-            witnesses.add(mid)
-        membership[mid].update(explicit)
-        # A card can carry its own Topic header inside a message for another topic.
-        # Check these source lines even when the saved question journal is incomplete.
-        in_card = False
-        for line in team.unfenced_lines(body):
-            if line is None:
-                continue
-            if QUESTION.fullmatch(line):
-                in_card = True
-            elif line.strip() == ":::":
-                in_card = False
-            elif in_card and re.match(r"^ {0,3}Topic[ \t]*:", line, re.IGNORECASE):
-                context = team.record_headers(line.lstrip(), link_diagnostics=diagnostics)[0]
-                refs = context.get("topic", ()) or ("",)
-                membership[mid].update(
-                    f"{mid}/{ref.upper()}" if team.LOCAL_TOPIC.fullmatch(ref) else ref for ref in refs
-                )
-        if diagnostics or any(not headers[field] for field in ("supersedes", "topic", "resolves") if field in headers):
-            membership[mid].add("")
-
-    # Resolve decision pointers before collecting native card ownership and replies.
-    for mid, headers in linked.items():
-        for ref in headers.get("implements", ()):
-            if ref in posts:
-                dependents[ref].add(mid)
-            scopes = resolve_ref(mid, ref)
-            if topic in scopes and (ref == topic or ref in entries.revisions):
-                witnesses.add(mid)
-            membership[mid].update(scopes)
-        for ref in headers.get("supersedes", ()):
-            if ref in posts:
-                dependents[ref].add(mid)
-            membership[mid].update(resolve_ref(mid, ref))
-
-    card_scopes = {}
-    card_replies = []
-    for mid in linked:
-        for card in posts[mid].get("questions") or ():
-            diagnostics = []
-            context = team.record_headers(card.get("context") or "", link_diagnostics=diagnostics)[0]
-            explicit = {
-                f"{mid}/{ref.upper()}" if team.LOCAL_TOPIC.fullmatch(ref) else ref for ref in context.get("topic", ())
-            }
-            if diagnostics or ("topic" in context and not explicit):
-                explicit.add("")
-            # Ambiguous cards still veto their answers, even if the board leaves them unlinked.
-            membership[mid].update(explicit)
-            card_scopes[f"{mid}/{card['key']}"] = (mid, explicit)
-            if reply := question_reply_id(card):
-                card_replies.append((mid, explicit, reply))
-
-    # Applies is a veto only. It never admits the referenced message to the transcript.
-    for mid, headers in linked.items():
-        for ref in headers.get("applies", ()):
-            if "/" not in ref:
-                if ref in posts:
-                    dependents[ref].add(mid)
-                else:
-                    membership[mid].add(ref)
-            elif card := card_scopes.get(ref):
-                card_mid, explicit = card
-                dependents[card_mid].add(mid)
-                membership[mid].update(explicit | membership[card_mid] or {""})
-            else:
-                membership[mid].add("")
-    for mid, explicit, reply in card_replies:
-        dependents[mid].add(reply)
-        scopes = explicit | membership[mid]
-        membership[reply].update(scopes or {""})
-        if topic in scopes and reply in posts and posts[reply]["author"]["kind"] == "person":
-            witnesses.add(reply)
-    # Propagate competing scope through typed links without admitting any new post.
-    # This also covers a decision that cites a native answer established later in replay.
-    pending = deque(membership)
-    while pending:
-        source = pending.popleft()
-        for mid in dependents.get(source, ()):
-            if extra := membership[source] - membership[mid]:
-                membership[mid].update(extra)
-                pending.append(mid)
-    admitted = {mid for mid in witnesses if membership[mid] == {topic}}
-    # Links to admissible posts explain some omissions without admitting the replies.
-    if unlinked_replies is not None:
-        target_scope = {topic}
-        for mid, post in posts.items():
-            if mid in admitted or membership[mid] - target_scope:
-                continue
-            parent = post.get("reply_to")
-            reply_to_admitted = isinstance(parent, str) and parent in admitted
-            applies = linked.get(mid, {}).get("applies", ())
-            if reply_to_admitted or (applies and all(ref in admitted for ref in applies)):
-                unlinked_replies.add(mid)
-    return admitted
 
 
 def message_body(post: team.InboxMessage) -> str | None:
@@ -285,35 +139,22 @@ def prepare_draft(
     journal: Path,
     thread: str,
     *,
-    after: str | None,
-    until: str | None,
-    topic: str | None,
+    after: str,
+    until: str,
 ) -> TranscriptDraft:
     renderer = ChatMarkdown()
-    if topic is None and (not after or not until):
+    if not after or not until:
         raise TranscriptError("A range transcript requires both parent message bounds")
-    scope = thread if topic is not None else None
-    with closing(team.journal_messages(journal, scope, strict=True, allow_incomplete_tail=True)) as appends:
-        if topic is None:
-            rows, boundary = team.ghost_history(appends, thread, until=until)
-            if any(rows[mid][1]["thread_id"] != thread for mid in (after, until) if mid and mid in rows):
-                raise TranscriptError("Both transcript bounds must be parent messages")
-        else:
-            rows, boundary = team.replay_history(appends, until=until)
+    with closing(team.journal_messages(journal, strict=True, allow_incomplete_tail=True)) as appends:
+        rows, boundary = team.ghost_history(appends, thread, until=until)
+        if any(rows[mid][1]["thread_id"] != thread for mid in (after, until) if mid in rows):
+            raise TranscriptError("Both transcript bounds must be parent messages")
     if thread not in rows or boundary is None:
         raise TranscriptError("Thread was not found in the selected journal")
     messages = [post for _, post in rows.values()]
     for index, post in enumerate(messages, 1):
         team.validate_message(post, index)
     _, selected, _, _ = inbox_interval({"messages": messages}, after, until)
-    admitted = None
-    unlinked_replies: set[str] = set()
-    if topic:
-        cards = archived_questions(journal, thread, boundary[0] if until else None, expected_posts=messages)
-        scoped = [post | {"questions": (cards or {}).get(post["id"], [])} for post in messages]
-        admitted = topic_admission(scoped, topic, unlinked_replies=unlinked_replies)
-
-    omitted: dict[str, list[str]] = defaultdict(list)
     later_cards: set[str] = set()
     turns = []
     for post in reversed(selected):
@@ -327,15 +168,6 @@ def prepare_draft(
                 turns.append(turn)
             continue
         launch = team.launcher_task(post, thread)
-        if admitted is not None and mid not in admitted:
-            if launch is not None:
-                reason = "launcher_task"
-            elif mid in unlinked_replies:
-                reason = "unlinked_reply"
-            else:
-                reason = "outside_or_ambiguous_scope"
-            omitted[reason].append(mid)
-            continue
         if launch is not None:
             check_secrets(post["body"], f"message {mid}")
             if (turn := safe_turn(post, launch, renderer, workstream_task=True)) is not None:
@@ -350,10 +182,8 @@ def prepare_draft(
             turns.append(turn)
         if body == raw and any(QUESTION.fullmatch(line) for line in team.unfenced_lines(raw) if line is not None):
             later_cards.add(raw.rstrip("\n"))
-    for mids in omitted.values():
-        mids.reverse()
     sections = ["# Workstream transcript", *reversed(turns)]
-    return TranscriptDraft("\n\n".join(sections) + "\n", dict(omitted), len(turns))
+    return TranscriptDraft("\n\n".join(sections) + "\n", len(turns))
 
 
 def create_gist(markdown: bytes) -> str:

@@ -165,10 +165,7 @@ class ChatMarkdown:
     @staticmethod
     def title(root: InboxMessage) -> str:
         title = heading_label(root.get("thread_name") or root.get("subject") or "") or "Workstream chat"
-        return (
-            f"# {title}\n\n"
-            "*Private chat. Review before sharing. Use `workstream-thread export --metadata` for a redacted packet.*\n"
-        )
+        return f"# {title}\n\n*Private chat. Review before sharing.*\n"
 
     def prepare_turn(self, message: InboxMessage, *, task: str | None = None, ghost: bool = False) -> Turn | None:
         author = message["author"]

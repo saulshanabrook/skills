@@ -29,15 +29,16 @@ from rich.text import Text
 from . import feedback, onboarding, stall_supervisor, team
 from . import workstream_model as model
 from .claude_status import setup as setup_claude_status
-from .handoffs import Owner, message_owner, native_owner, project_handoffs, registered_by_session
 from .native_idle import stamp
 from .native_session import launch_directory, session_id
+from .owners import Owner, message_owner, native_owner, registered_by_session
+from .question_archive import question_records
 from .session_live import is_session_live
 from .startup_health import HELLO
 from .team import send_launcher_message
 from .updates import update_tool
 from .workstream_audit import observe
-from .workstream_health import age, health_question_records, historical_handoff_owners, launch_members
+from .workstream_health import health_question_records, unapplied_answers
 from .workstream_monitor import monitor
 from .workstream_quota import cached_quota, show_quota
 
@@ -886,8 +887,8 @@ def status_diagnostics(observation: Mapping[str, Any]) -> list[str]:
 
 def status_appends(
     record: team.InboxThread, data_dir: Path
-) -> tuple[list[team.InboxMessage], int | None, int | None, dict[str, int]]:
-    """Recover capture history only when the journal matches the Inbox window."""
+) -> tuple[list[team.InboxMessage], int | None, int | None, dict[str, int], dict[str, set[str]]]:
+    """Recover append order and historical answer links only for a matching Inbox window."""
     messages = record["messages"]
     cursor = record.get("_inbox_cursor")
     if cursor is not None:
@@ -911,6 +912,24 @@ def status_appends(
                 for mid, post in visible.items()
             ):
                 last_append = {post["id"]: index for index, post in enumerate(appends)}
+                reply_cards: dict[str, set[str]] = {}
+                # The window retains only the latest submission. A later revision must never
+                # turn a previously shared answer into a valid single-card receipt.
+                if any(post.get("questions") for post in messages):
+                    try:
+                        for seq, card in question_records(journal, cursor):
+                            mid = card["message_id"]
+                            if (
+                                mid not in latest
+                                or card["kind"] in model.OPERATIONAL_CARDS
+                                or card["key"].startswith("a-")
+                            ):
+                                continue
+                            if seq <= first_cursors[mid] or card["project_id"] != latest[mid]["project_id"]:
+                                raise ValueError("Question does not match the message journal")
+                            model.record_reply_cards(reply_cards, card["id"], card)
+                    except OSError, ValueError, KeyError, TypeError, AttributeError:
+                        reply_cards.clear()
                 return (
                     [
                         visible[post["id"]] if index == last_append[post["id"]] else post
@@ -919,8 +938,9 @@ def status_appends(
                     cursor,
                     len(ghost) if ghost is not None else None,
                     first_cursors,
+                    reply_cards,
                 )
-    return messages, None, None, {}
+    return messages, None, None, {}, {}
 
 
 def status_evidence(
@@ -928,63 +948,52 @@ def status_evidence(
     *,
     cards_available: bool,
     owners: Mapping[str, Owner],
-    handoff_owners: Mapping[str, Owner] | None = None,
-) -> tuple[team.DecisionEntries, dict[str, Any]]:
+    reply_cards: Mapping[str, set[str]] | None = None,
+) -> dict[str, Any]:
     """Derive retained diagnostic facts at one append boundary."""
     for index, message in enumerate(messages, start=1):
         team.validate_message(message, index)
     latest = {post["id"]: post for post in messages}
     prefix = [post if cards_available else post | {"questions": None} for post in latest.values()]
     cleaned, malformed = health_question_records({"messages": prefix})
-    ordinals = team.capture_ordinals(messages) if len(latest) < len(messages) else None
-    entries = team.decision_entries(cleaned, ordinals=ordinals)
+    history = {reply: set(ids) for reply, ids in (reply_cards or {}).items()}
+    if cards_available and len(latest) < len(messages):
+        previous, _ = health_question_records(
+            {"messages": [post for post in messages if post is not latest[post["id"]]]}
+        )
+        for post in previous["messages"]:
+            for card in post.get("questions") or ():
+                model.record_reply_cards(history, f"{post['id']}/{card['key']}", card)
     owed = []
-    questions = [(card, None) for card in entries.unlinked_questions]
-    for entry in entries:
-        if (topic := entry.topic) is None:
-            continue
-        questions.extend((card, topic.key) for card in topic.questions)
-        batches = {}
-        for card in topic.pending_questions:
-            if reply := model.question_reply_id(card.question):  # ty: ignore[invalid-argument-type]
-                card_id = f"{card.message_id}/{card.question_key}"
-                owner = message_owner(latest[card.message_id], owners)
-                batches.setdefault(reply, {})[card_id] = {
-                    "id": card_id,
-                    "title": card.title,
-                    "owner": asdict(owner) if owner else None,
-                }
-        for reply, batch in batches.items():
-            cards = list(batch.values())
-            common_owner = cards[0]["owner"]
-            owed.append(
-                {
-                    "id": f"{topic.key}/{reply}",
-                    "topic": topic.key,
-                    "reply": reply,
-                    "cards": cards,
-                    "source_ids": [*dict.fromkeys(card_id.partition("/")[0] for card_id in batch), reply],
-                    "owner": common_owner if all(card["owner"] == common_owner for card in cards) else None,
-                }
-            )
-    position = {mid: index for index, mid in enumerate(latest)}
+    for reply, batch in unapplied_answers(cleaned["messages"], history).items():
+        cards = []
+        for card_id, title in batch.items():
+            owner = message_owner(latest[card_id.partition("/")[0]], owners)
+            cards.append({"id": card_id, "title": title, "owner": asdict(owner) if owner else None})
+        common_owner = cards[0]["owner"]
+        owed.append(
+            {
+                "id": reply,
+                "reply": reply,
+                "cards": cards,
+                "source_ids": [*dict.fromkeys(card_id.partition("/")[0] for card_id in batch), reply],
+                "owner": common_owner if all(card["owner"] == common_owner for card in cards) else None,
+            }
+        )
     open_questions = {}
-    for card, topic_key in sorted(questions, key=lambda pair: position[pair[0].message_id]):
-        state = card.question["state"]  # ty: ignore[not-subscriptable]
-        if state in {"open", "picked"}:
-            card_id = f"{card.message_id}/{card.question_key}"
-            open_questions.setdefault(card_id, {"id": card_id, "title": card.title, "state": state, "topic": topic_key})
-    return entries, {
+    for post in cleaned["messages"]:
+        for card in post.get("questions") or ():
+            if card["state"] in model.WAITING_STATES:
+                card_id = f"{post['id']}/{card['key']}"
+                open_questions[card_id] = {
+                    "id": card_id,
+                    "title": " ".join(card["prompt"].split()),
+                    "state": card["state"],
+                }
+    return {
         "card_coverage": "verified" if cards_available and not malformed else "unknown",
         "owed": owed,
         "open_questions": list(open_questions.values()),
-        "handoffs": [
-            {"id": handoff_id, **asdict(handoff)}
-            for handoff_id, handoff in project_handoffs(
-                prefix, registered_sessions=owners if handoff_owners is None else handoff_owners
-            ).items()
-            if handoff.state == "open"
-        ],
     }
 
 
@@ -994,8 +1003,6 @@ def print_status(record: team.InboxThread, observation: dict[str, Any], evidence
     print(f"{index_summary(title)} · {thread}")
     if summary := team.ghost_summary(evidence):
         print(summary)
-    if evidence["aim"]:
-        print(f"Aim · {index_summary(evidence['aim'])}")
     if recent := evidence["recent_person_posts"]:
         print("Recent person posts", *recent, sep="\n")
     if sessions := observation["sessions"]:
@@ -1011,30 +1018,21 @@ def print_status(record: team.InboxThread, observation: dict[str, Any], evidence
     diagnostics = status_diagnostics(observation)
     if observation["idle"] == "all_idle":
         diagnostics.append("All expected hosts idle")
-    for pending in observation.get("pending_pieces", ()):
-        missing = ", ".join(pending["missing"])
-        diagnostics.append(f"Blind pieces pending · {missing} · {age(pending['age_seconds'])} · {pending['topic']}")
     if diagnostics:
         print(*diagnostics, sep="\n")
     coverage = evidence["card_coverage"]
-    questions, owed, handoffs = evidence["open_questions"], evidence["owed"], evidence["handoffs"]
+    questions, owed = evidence["open_questions"], evidence["owed"]
     print(
         f"Open questions {len(questions) if coverage == 'verified' else '?'} · "
-        f"Owed {len(owed) if coverage == 'verified' else '?'} · Open handoffs {len(handoffs)}"
+        f"Owed {len(owed) if coverage == 'verified' else '?'}"
     )
     if coverage == "unknown":
         print("Question coverage unknown · counts may be incomplete")
-    for handoff in handoffs:
-        elapsed = handoff["age_seconds"]
-        duration = age(elapsed) if elapsed is not None else "age unknown"
-        print(f"Open handoff · {handoff['id']} · {handoff['owner']['host']} · {duration} · {handoff['observed_state']}")
     if owed:
         print("Unapplied replies · " + ", ".join(dict.fromkeys(row["reply"] for row in owed)))
     for finding in observation.get("findings", ())[:3]:
         if finding["type"] != "apply_answer":
             print(" · ".join(filter(None, (finding["type"].replace("_", " "), finding["host"], finding["source"]))))
-    for topic in evidence["topics"][:4]:
-        print(f"{topic['stage']} · {topic['id']} · {index_summary(topic['title'])}")
 
 
 app = App(
@@ -1278,11 +1276,8 @@ def status_command(
     *,
     project: ProjectOption = None,
     as_json: JsonOption = False,
-    show_aim: Annotated[bool, Parameter(name="--aim", help="Print only the current workstream aim")] = False,
 ) -> None:
     """Show an Inbox workstream's health and outstanding work."""
-    if show_aim and as_json:
-        usage_error("--aim cannot be used with --json")
     thread, project = resolve_status_target(thread, project)
     data_dir = Path(subprocess.check_output(["plannotator", "data-dir"], text=True, timeout=2).strip())
     try:
@@ -1309,52 +1304,16 @@ def status_command(
                 print(*status_diagnostics(observation), sep="\n", file=sys.stderr)
         raise
 
-    messages, cursor, ghost_count, first_cursors = status_appends(record, data_dir)
-    if show_aim:
-        entries, _ = status_evidence(messages, cards_available=True, owners={})
-        if entries.aim is None:
-            raise ValueError(f"No current aim recorded for {thread}.")
-        print(entries.aim.text)
-        return
-
+    messages, cursor, ghost_count, first_cursors, reply_cards = status_appends(record, data_dir)
+    record = record | {"_reply_cards": reply_cards}
     observation = observe(record, inspect_native=as_json, bounded_native=not as_json, data_dir=data_dir)
     owners = registered_by_session(native_owner(row["host"], row["session"]) for row in observation["sessions"])
     now = stamp(observation["as_of"])
-    roster = team.roster_dir(thread)
-    witnessed = launch_members(roster, now).historical if now is not None else ()
-    handoff_owners = historical_handoff_owners(roster, owners.values(), witnessed)
-    entries, evidence = status_evidence(messages, cards_available=True, owners=owners, handoff_owners=handoff_owners)
+    evidence = status_evidence(messages, cards_available=True, owners=owners, reply_cards=reply_cards)
     if degraded := stall_supervisor.degraded_status(thread, project):
         observation["stall_supervisor"] = degraded
     observation["quota"] = cached_quota(now) if now is not None else {}
     posts = {post["id"]: post for post in messages}
-    sessions = {(row["host"], row["session"]): row for row in observation["sessions"]}
-    for handoff in evidence["handoffs"]:
-        accepted = stamp(posts[handoff["acceptance_source"]].get("created_at"))
-        session = sessions.get((handoff["owner"]["host"], handoff["owner"]["session"]))
-        handoff["age_seconds"] = (now - accepted).total_seconds() if now and accepted and accepted <= now else None
-        if session is None:
-            handoff["observed_state"] = "unknown"
-        elif not session["delivery_enabled"]:
-            handoff["observed_state"] = "paused"
-        elif session["presence"] == "offline":
-            handoff["observed_state"] = "offline"
-        else:
-            handoff["observed_state"] = session["idle"]
-    topics = []
-    for entry in sorted(
-        reversed(entries), key=lambda entry: datetime.fromisoformat(entry.activity or entry.date), reverse=True
-    ):
-        topic = entry.topic
-        topics.append(
-            {
-                "id": topic.key if topic else entry.message_id,
-                "title": index_summary(entry.title),
-                "stage": entry.stage,
-                "revision": (topic.revision or None) if topic else None,
-                "updated_at": entry.activity or entry.date,
-            }
-        )
     person_posts = [
         post
         for post in posts.values()
@@ -1367,14 +1326,10 @@ def status_command(
         "as_of": observation["as_of"],
         "journal_cursor": cursor,
         "through": {"count": len(messages), "source": messages[-1]["id"] if messages else None},
-        "aim": entries.aim.text if entries.aim else None,
         "recent_person_posts": [
             team.compact_history_row(first_cursors.get(post["id"], "?"), post) for post in person_posts[-3:]
         ],
         "observation": observation,
-        "topics": topics,
-        "warnings": [{"source": source, "warning": warning} for source, warning in entries.record_warnings],
-        "unparsed_captures": list(entries.unparsed_captures),
         **evidence,
     }
     if ghost_count is not None:

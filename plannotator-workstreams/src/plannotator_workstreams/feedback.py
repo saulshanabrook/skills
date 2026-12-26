@@ -13,8 +13,8 @@ from textwrap import indent
 from urllib.parse import urlencode, urlparse
 
 from . import team
-from .handoffs import native_owner, registrations
 from .native_session import require_dsh_root
+from .owners import native_owner, registrations
 from .question_archive import CARD_KEY
 
 REPO = "saulshanabrook/skills"

@@ -128,17 +128,14 @@ def test_ghost_consent_is_informational_only(inbox, monkeypatch, capsys):
     parent = [json.loads(line)["record"] for line in events[:2]]
     thread = parent[0]["id"]
     audit = ["audit", thread, "--journal", journal]
-    metadata = ["export", thread, "--journal", journal, "--metadata", "--json"]
     journal.write_text("".join(events[:2]))
     before = json.loads(run(*audit, "--json"))
-    packet = run(*metadata)
     assert "ghost_messages" not in before
     journal.write_text("".join(events))
     after = json.loads(run(*audit, "--json"))
     assert after["ghost_messages"] == 1
     assert after["evidence_digest"] == before["evidence_digest"]
     assert after["timeline"] == before["timeline"]
-    assert packet == run(*metadata)
     assert "ghost: 1 message, informational" in run(*audit)
     assert "ghost_messages" not in json.loads(run(*audit, "--until", parent[1]["id"], "--json"))
     boundary = parent[1] | {"id": "msg_end", "body": "Main thread cutoff"}
@@ -159,7 +156,7 @@ def test_ghost_consent_is_informational_only(inbox, monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["ghost_messages"] == 1
     assert result["through"] == {"count": 2, "source": parent[1]["id"]}
-    assert not result["owed"] and not result["topics"] and not result["handoffs"]
+    assert not result["owed"] and not result["open_questions"]
     assert "consent" not in json.dumps(result)
     workspace.status_command(thread)
     assert "ghost: 1 message, informational" in capsys.readouterr().out

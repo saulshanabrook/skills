@@ -26,16 +26,15 @@ def compact_for(message: team.InboxMessage, host: str, session: str) -> bool:
     if aliases & addressed or "all" in addressed:
         return False
     own = sender == session and author.get("host") in (None, host, team.INBOX_HOSTS[host])
-    if not own and (not addressed or "person" in addressed):
+    if (not addressed and (not own or team.ADDRESS_CANDIDATE.match(body))) or ("person" in addressed and not own):
         return False
     content = team.message_content(body)
-    headers, decision, closure, _, _ = team.record_headers(content)
-    if decision or closure or "aim" in headers or "supersedes" in headers:
-        return False
     ask_line = None
     for index, line in enumerate(team.unfenced_lines(content, skip_cards=True)):
         if not line or not line.strip():
             continue
+        if team.OLD_DECISION.match(team.HOST_LABEL.sub("", line, count=1)):
+            return False
         if team.ADDRESS_CANDIDATE.match(line):
             return False  # Conflicting address.
         if ask_line is not None and (index == ask_line + 1 or not line[0].isalnum() or "(" in line):

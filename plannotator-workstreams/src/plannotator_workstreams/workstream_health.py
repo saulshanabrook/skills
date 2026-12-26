@@ -3,7 +3,7 @@
 import json
 import re
 import sqlite3
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -13,17 +13,6 @@ from time import monotonic
 from typing import Any
 
 from . import team
-from .handoffs import (
-    HANDOFF_ID,
-    Handoff,
-    Owner,
-    enabled_owners,
-    journal_owner,
-    message_owner,
-    native_owner,
-    project_handoffs,
-    registered_by_session,
-)
 from .native_idle import (
     agy_idle,
     agy_transcript,
@@ -35,16 +24,17 @@ from .native_idle import (
     log_records,
     stamp,
 )
-from .pieces import PendingPieceRound, pending_piece_rounds
+from .owners import (
+    Owner,
+    enabled_owners,
+    journal_owner,
+    message_owner,
+    native_owner,
+    registered_by_session,
+)
 from .session_live import dsh_mount_pid, is_session_live
 from .startup_health import startup_findings
-from .workstream_model import (
-    COMPLETED_STAGES,
-    OPERATIONAL_CARDS,
-    QUESTION_STATES,
-    UNKNOWN_QUESTION_STATE,
-    question_reply_id,
-)
+from .workstream_model import OPERATIONAL_CARDS, QUESTION_STATES, WAITING_STATES, question_reply_id, record_reply_cards
 
 # A refresh reads a bounded tail rather than replaying arbitrary-size native logs.
 NATIVE_LOG_BYTES = 2 * 1024 * 1024
@@ -64,54 +54,46 @@ TOKEN_FIELDS = {
 }
 
 
-def interval(start: datetime | None, end: datetime | None) -> int | None:
-    if start is not None and end is not None and end >= start:
-        return int((end - start).total_seconds())
-    return None
-
-
-def flow_and_follow_through(
-    thread: dict[str, Any], entries: team.DecisionEntries, now: datetime
-) -> tuple[dict[str, Any], list[Mapping[str, str | None]]]:
-    dates = {message["id"]: stamp(message.get("created_at")) for message in thread["messages"]}
-    topics = []
-    follow_through: list[Mapping[str, str | None]] = []
-    for entry in entries:
-        if entry.question is not None or (topic := entry.topic) is None:
+def unapplied_answers(
+    messages: Sequence[team.InboxMessage], reply_cards: Mapping[str, set[str]] | None = None
+) -> dict[str, dict[str, str]]:
+    """Group native cards by their current person reply. A shared reply also needs an exact card link."""
+    people = {post["id"]: index for index, post in enumerate(messages) if post["author"]["kind"] == "person"}
+    shared = set()
+    membership = {reply: set(ids) for reply, ids in (reply_cards or {}).items()}
+    batches: dict[str, dict[str, str]] = {}
+    for post in messages:
+        if post["author"]["kind"] != "agent":
             continue
-        revision = entry.agreement.revision if entry.agreement else None
-        capture = dates.get(entry.message_id)
-        is_open = entry.stage not in COMPLETED_STAGES
-        topics.append(
-            {
-                "id": topic.key,
-                "state": entry.stage,
-                "class": topic.process,
-                "current_decision": revision,
-                "revisions": len(topic.revisions),
-                "open_age_seconds": interval(capture, now) if is_open else None,
-                "direct_fix": topic.process == "FIX" and revision is None,
-            }
-        )
-        # Pending entries are question cards, each with its native question record.
-        follow_through.extend(
-            {
-                "type": "apply_answer",
-                "source": question_reply_id(card.question),  # ty: ignore[invalid-argument-type]
-                "topic": topic.key,
-            }
-            for card in topic.pending_questions
-        )
-    follow_through.extend(
-        {"type": "unlinked_delivery", "source": message_id}
-        for message_id, warning in entries.record_warnings
-        if warning.startswith("Unlinked delivery")
-    )
-    flow = {
-        "topics": topics,
-        "counts": dict(Counter(topic["state"] for topic in topics)),
-    }
-    return flow, follow_through
+        siblings = defaultdict(set)
+        for card in post.get("questions") or ():
+            card_id = f"{post['id']}/{card['key']}"
+            record_reply_cards(membership, card_id, card)
+            if (reply := question_reply_id(card)) and reply in people:
+                siblings[card["state"]].add(reply)
+                batches.setdefault(reply, {})[card_id] = " ".join(card["prompt"].split())
+
+        for replies in siblings.values():
+            # Without the sidecar, a newer sibling may have replaced a shared submission.
+            latest = max(replies, key=people.__getitem__)
+            shared.update(reply for reply in replies - {latest} if not reply_cards or reply not in reply_cards)
+
+    # Decide whether a reply was shared before removing any applied cards.
+    shared.update(reply for reply, ids in membership.items() if len(ids) > 1)
+    seen = set()
+    for post in messages:
+        if post["author"]["kind"] == "agent":
+            for group in team.applies_groups(post.get("body") or ""):
+                explicit = {ref for ref in group if "/" in ref}
+                for reply in batches.keys() & group & seen:
+                    cards = batches[reply]
+                    for card_id in list(cards):
+                        if card_id.partition("/")[0] in seen and (
+                            card_id in explicit or (reply not in shared and not explicit)
+                        ):
+                            del cards[card_id]
+        seen.add(post["id"])
+    return {reply: cards for reply, cards in batches.items() if cards}
 
 
 def asks_without_reply(
@@ -127,8 +109,7 @@ def asks_without_reply(
             continue
         body = message.get("body") or ""
         if owner := message_owner(message, owners):
-            headers, _, _, _, _ = team.record_headers(body)
-            references = set(headers.get("applies", ()))
+            references = {ref for group in team.applies_groups(body) for ref in group}
             reply = message.get("reply_to")
             # Ordinary thread posts default to replying to the root.
             if isinstance(reply, str) and reply != thread_id:
@@ -217,7 +198,7 @@ def native_observations(
                         last_claude_boundary = when
                     # Claude emits this boundary even while its background agents are pending.
                     # An absent count is the native no-pending form. Only a known idle
-                    # boundary can establish a completion for the handoff comparison.
+                    # boundary can establish a completion for the idle comparison.
                     pending_counts_clear = all(
                         type(value) is int and value == 0
                         for key, value in row.items()
@@ -486,7 +467,7 @@ def runtime_and_usage(
         for receipt in (path.parent / "handoffs").glob("*.json"):
             try:
                 child = json.loads(receipt.read_text())["child_id"]
-                if not isinstance(child, str) or not HANDOFF_ID.fullmatch(child):
+                if not isinstance(child, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", child):
                     raise ValueError("Invalid delegated child ID")
                 if not receipt.with_name(f"{receipt.stem}.{child}.done").is_file():
                     pending_children.append(receipt.stem)
@@ -516,131 +497,25 @@ def runtime_and_usage(
     return sessions
 
 
-def topic_refs(
-    message: team.InboxMessage, question: dict[str, Any] | None = None, *, include_implements: bool = False
-) -> set[str]:
-    headers = team.record_headers(message.get("body") or "")[0]
-    if question:
-        context = team.record_headers(question.get("context") or "")[0]
-        if "topic" in context:
-            headers = context
-    refs = {
-        f"{message['id']}/{ref.upper()}" if team.LOCAL_TOPIC.fullmatch(ref) else ref for ref in headers.get("topic", ())
-    }
-    if include_implements:
-        refs.update(headers.get("implements", ()))
-    return refs
-
-
-def handoff_findings(
-    messages: Sequence[team.InboxMessage],
-    registered: Mapping[Owner | None, dict[str, Any]],
-    owners: Mapping[str, Owner],
-    handoffs: Mapping[str, Handoff],
-    now: datetime,
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Compare open Inbox acceptances with witnessed completions from their current owners."""
-    by_id = {message["id"]: message for message in messages}
-    positions = {mid: index for index, mid in enumerate(by_id)}
-    questions = defaultdict(list)
-    for message in messages:
-        for question in message.get("questions") or ():
-            if (
-                question.get("kind") in OPERATIONAL_CARDS
-                or question["key"].startswith("a-")
-                or not QUESTION_STATES.get(question["state"], UNKNOWN_QUESTION_STATE)[2]
-            ):
-                continue
-            owner = message_owner(message, owners)
-            if owner in registered:
-                questions[owner].append((message["id"], message.get("reply_to"), topic_refs(message, question)))
-    findings = []
-    open_count = comparable = stopped_count = 0
-    for key, handoff in handoffs.items():
-        if handoff.state != "open":
-            continue
-        open_count += 1
-        row = registered.get(handoff.owner)
-        if not row:
-            continue
-        if row["delivery_enabled"] is False:
-            findings.append(
-                {
-                    "type": "paused_owner",
-                    "handoff": key,
-                    "host": handoff.owner.host,
-                    "session": handoff.owner.session,
-                    "source": handoff.obligation_source,
-                }
-            )
-            continue
-        if row["presence"] != "live":
-            continue
-        native = row["native"] or {}
-        completion = native.get("idle_completion") or native.get("completion")
-        source = by_id[handoff.obligation_source]
-        start = stamp(source.get("created_at"))
-        end = stamp(completion["at"]) if completion else None
-        if not start or not end or end > now:
-            continue
-        comparable += 1
-        if start < end:
-            scope = topic_refs(source) or topic_refs(by_id[handoff.acceptance_source])
-            origins = (handoff.obligation_source, handoff.acceptance_source)
-            if any(
-                not scope.isdisjoint(topics)
-                if scope and topics
-                else mid in origins or reply in origins or positions[mid] >= positions[source["id"]]
-                for mid, reply, topics in questions[handoff.owner]
-            ):
-                continue
-            stopped_count += 1
-            findings.append(
-                {
-                    "type": "stopped_owing",
-                    "handoff": key,
-                    "host": handoff.owner.host,
-                    "session": handoff.owner.session,
-                    "source": handoff.obligation_source,
-                    "obligation_at": start.isoformat(),
-                    "completion": completion,
-                }
-            )
-    return findings, {
-        "recorded_acceptances": len(handoffs),
-        "open_recorded_acceptances": open_count,
-        "comparable_open_acceptances": comparable,
-        "observed_stopped_owing": stopped_count,
-    }
-
-
 NONBLOCKING_STOP = re.compile(r"(?:no|none|optional)(?:[.!?:;,]|\s*$)", re.IGNORECASE)
 
 
 def workstream_activity(
     messages: Sequence[team.InboxMessage],
-    entries: team.DecisionEntries,
-    handoffs: Mapping[str, Handoff],
     owners: Mapping[str, Owner],
     asks: Sequence[dict[str, str]],
     thread_id: str,
     *,
     for_stall: bool = False,
-    pending: Sequence[PendingPieceRound] = (),
 ) -> dict[str, Any]:
-    """Find a current work source without treating general agent conversation as steering."""
+    """Track person steering, native waits and explicit thread stops in append order."""
     positions = {post["id"]: index for index, post in enumerate(messages)}
     done = stopped = open_stop = latest_real = -1
     has_facilitator = any(owner.host == "agy" for owner in owners.values())
-    scoped_closeouts = {}
     people = set()
-    handled: dict[str, set[str]] = {}
-    settled = []
-    active = {}
+    handled = {}
     blockers = []
-    waiting_topics = {}
-    waiting_inputs = set()
-    unapplied_answers = set()
+    first_agent = None
     for index, post in enumerate(messages):
         mid = post["id"]
         key = post.get("idempotency_key") or ""
@@ -670,33 +545,33 @@ def workstream_activity(
             continue
         if post["author"]["kind"] != "agent":
             continue
-        headers, _, _, _, body = team.record_headers(post.get("body") or "")
+        if first_agent is None:
+            first_agent = mid
+        body = post.get("body") or ""
         owner = journal_owner(post, owners)
         can_stop = owner is not None and (not for_stall or not has_facilitator or owner.host == "agy")
         if owner and not key.startswith("workstream-piece/"):
-            replies = set(headers.get("applies", ()))
+            replies = {ref for group in team.applies_groups(body) for ref in group}
             if (reply := post.get("reply_to")) and reply != thread_id:
                 replies.add(reply)
             # Only earlier person posts qualify. Edits preserve the first append order.
             for ref in replies & people:
-                handled.setdefault(ref, set()).add(mid)
+                handled[ref] = index
         if owner:
-            for line in team.unfenced_lines(body, skip_cards=for_stall):
+            for line in team.unfenced_lines(team.message_content(body), skip_cards=True):
                 if line:
                     line = line.rstrip()
                     if line.startswith("**") and line.endswith("**"):
                         line = line[2:-2]
                     if close := CLOSEOUT.fullmatch(line):
-                        if close[1] in ("", ".", "!"):
-                            if can_stop:
-                                done = index
-                        else:
-                            scoped_closeouts[mid] = set(headers.get("topic", ())) | set(headers.get("implements", ()))
+                        if close[1] in ("", ".", "!") and can_stop:
+                            done = index
+                            first_agent = None
                         break
         for card in post.get("questions") or ():
             if card.get("kind") in OPERATIONAL_CARDS or card["key"].startswith("a-"):
                 continue
-            waiting = QUESTION_STATES.get(card["state"], UNKNOWN_QUESTION_STATE)[2]
+            waiting = card["state"] in WAITING_STATES
             if waiting:
                 blockers.append({"reason": "waiting for person", "source": mid, "question": card["key"]})
             if (
@@ -711,132 +586,7 @@ def workstream_activity(
                 if waiting:
                     open_stop = index
 
-    partial_topics = defaultdict(list)
-    for mid, warning in entries.record_warnings:
-        if warning.startswith("Unlinked delivery"):
-            post = messages[positions[mid]]
-            headers, _, _, _, body = team.record_headers(post.get("body") or "")
-            if any(line and team.PARTIAL_SUMMARY.match(line) for line in team.unfenced_lines(body)):
-                for ref in headers.get("topic", ()):
-                    partial_topics[ref].append(mid)
-
-    for entry in entries:
-        if not entry.topic:
-            if (
-                for_stall
-                and entry.agreement
-                and not entry.agreement.no_delivery
-                and entry.stage not in COMPLETED_STAGES
-            ):
-                active[entry.message_id] = "decision awaiting delivery"
-            continue
-        topic = entry.topic
-        sources = {entry.message_id, *topic.sources, *topic.revisions}
-        sources.update(report.source["id"] for report in entry.deliveries if not report.late)
-        activation = topic.revision or entry.message_id
-        partials = [report.source["id"] for report in entry.deliveries if report.partial and not report.late]
-        partials.extend(partial_topics[topic.key])
-        partials.extend(partial_topics[topic.revision])
-        shipped = [report.source["id"] for report in entry.deliveries if report.attested and not report.late]
-        if entry.stage == "Shipped" and partials:
-            # The lifecycle board retains the earlier shipment even after a new Partial.
-            latest = max([*partials, *shipped], key=positions.__getitem__)
-            if latest in partials:
-                active[latest] = topic.key
-                continue
-        if entry.stage in COMPLETED_STAGES or (
-            entry.agreement and entry.agreement.no_delivery and entry.stage != "Reopened"
-        ):
-            if entry.stage == "Shipped":
-                witnesses = shipped
-            elif topic.closure:
-                witnesses = [
-                    mid
-                    for mid in topic.sources
-                    if team.record_headers(messages[positions[mid]].get("body") or "")[2] == topic.closure
-                ]
-            else:
-                witnesses = [topic.revision or entry.message_id]
-            finish = max(witnesses, key=positions.__getitem__, default=entry.message_id)
-            scoped = [
-                mid
-                for mid, refs in scoped_closeouts.items()
-                if positions[mid] >= positions[finish] and (topic.key in refs or topic.revision in refs)
-            ]
-            settled.extend([finish, *scoped])
-            genuine_finish = journal_owner(messages[positions[finish]], owners)
-            if genuine_finish and scoped and topic.revision:
-                # A scoped closeout can cover a person reply explicitly cited by the shipped
-                # decision and addressed to this topic's earlier post. A citation alone is background.
-                decision = messages[positions[topic.revision]]
-                cited = {
-                    ref.strip()
-                    for line in team.unfenced_lines(decision.get("body") or "")
-                    if line and line.startswith("Sources: ")
-                    for ref in line.removeprefix("Sources: ").split(",")
-                }
-                for mid in people & cited:
-                    parent = topic.sources.get(messages[positions[mid]].get("reply_to"))
-                    if positions[mid] < positions[topic.revision] and parent and topic_refs(parent) == {topic.key}:
-                        people.discard(mid)
-            for mid in sources:
-                if positions[mid] > positions[finish]:
-                    continue
-                if genuine_finish:
-                    if positions[mid] < positions[finish]:
-                        people.discard(mid)
-                    people.difference_update({ref for ref in people if mid in handled.get(ref, ())})
-            continue
-        if partials:
-            activation = max([activation, *partials], key=positions.__getitem__)
-        if topic.reopening:
-            reopened = [
-                mid for mid in topic.sources if team.record_headers(messages[positions[mid]].get("body") or "")[3]
-            ]
-            activation = max([activation, *reopened], key=positions.__getitem__)
-        if for_stall:
-            for answer in topic.pending_questions:
-                if answer.question is not None and (reply_id := question_reply_id(answer.question)) in positions:
-                    unapplied_answers.add(reply_id)
-            if entry.stage == "Waiting":
-                blocking_cards = set()
-                for card in topic.questions:
-                    if (
-                        card.question is None
-                        or not QUESTION_STATES.get(card.question["state"], UNKNOWN_QUESTION_STATE)[2]
-                        or journal_owner(messages[positions[card.message_id]], owners) is None
-                    ):
-                        continue
-                    stopped_value = card.question.get("stopped")
-                    if stopped_value is not None and not isinstance(stopped_value, str):
-                        continue
-                    reason = (stopped_value or "").strip()
-                    if NONBLOCKING_STOP.match(reason) or (not reason and card.question.get("holds_up")):
-                        continue
-                    blocking_cards.add(card.message_id)
-                latest_card = max((positions[mid] for mid in blocking_cards), default=-1)
-                if latest_card >= positions[activation]:
-                    waiting_topics[topic.key] = latest_card
-                    witnesses = blocking_cards | {entry.message_id}
-                    waiting_inputs.update(ref for ref, replies in handled.items() if witnesses & replies)
-                    if topic.process in ("EXPLORE", "CONSENT"):
-                        # Re-add the still-unapplied answers below, including answers shared by more than one topic.
-                        waiting_inputs.update(
-                            ref
-                            for card in topic.questions
-                            if card.question is not None and (ref := question_reply_id(card.question)) is not None
-                        )
-                    continue
-        active[activation] = topic.key
-
-    for mid in (people - waiting_inputs) | unapplied_answers:
-        response = max((positions[ref] for ref in handled.get(mid, ())), default=None)
-        if mid in unapplied_answers or response is None or response > done:
-            active[mid] = "person steering"
-    obligations = {}
-    for key, handoff in handoffs.items():
-        if handoff.state == "open":
-            obligations[handoff.obligation_source] = f"handoff {key}"
+    active = {mid for mid in people if mid not in handled or handled[mid] > done}
     if for_stall:
         if latest_real < 0:
             return {"state": "unknown"}
@@ -845,57 +595,32 @@ def workstream_activity(
         stop = max(done, stopped)
         if stop == latest_real:
             stop = -1  # An answered card can lift a stop before the next append is visible.
-        active = {mid: reason for mid, reason in active.items() if positions[mid] > stop} or {
-            mid: reason for mid, reason in obligations.items() if positions[mid] > stop
-        }
-        latest_wait = max(waiting_topics.values(), default=-1)
-        if (
-            not active
-            and latest_wait > stop
-            and not any(positions[mid] > latest_wait for mid in settled)
-            and not any(positions[round_["source"]] > stop for round_ in pending)
-        ):
-            return {"state": "settled"}
-        if not active:
-            # A later scoped delivery can witness new work without a whole-thread closeout.
-            active = {mid: "tracked work" for mid in settled if positions[mid] > stop}
-        if not active and stop < 0:
-            active = {row["source"]: row["reason"] for row in blockers}
-        source = max(active, key=positions.__getitem__, default=messages[latest_real]["id"])
-        basis = active.get(source, "thread activity")
-        # Prefer a pending Driver within the same work, without replacing newer unrelated obligations.
-        for round_ in reversed(pending):
-            driver = round_["source"]
-            if positions[driver] > stop and (
-                not active
-                or positions[driver] >= positions[source]
-                or basis == round_["topic"]
-                or (basis == "person steering" and messages[positions[source]].get("reply_to") == driver)
-            ):
-                source, basis = driver, round_["topic"]
-                break
+        active = {mid for mid in active if positions[mid] > stop}
+        if active:
+            source, basis = max(active, key=positions.__getitem__), "person steering"
+        elif blockers and stop < 0:
+            source, basis = blockers[-1]["source"], blockers[-1]["reason"]
+        else:
+            source, basis = messages[latest_real]["id"], "thread activity"
         return {"state": "active", "source": source, "basis": basis, "blockers": []}
 
-    active = {mid: reason for mid, reason in active.items() if reason == "person steering" or positions[mid] > done}
-    if not active:
-        active = {mid: reason for mid, reason in obligations.items() if positions[mid] > done}
     blockers = [item for item in blockers if positions[item["source"]] >= done]
-    if done >= 0:
-        settled.append(messages[done]["id"])
-    if not active:
+    # Keep the input boundary stable for peers while a host posts an unaddressed update.
+    source = max(active, key=positions.__getitem__, default=first_agent)
+    if not source:
         if blockers:
             return {"state": "waiting", "source": blockers[-1]["source"], "blockers": blockers}
-        source = max(settled, key=positions.__getitem__, default=None)
+        source = messages[done]["id"] if done >= 0 else None
         return {"state": "settled" if source else "unknown", "source": source, "blockers": blockers}
-    source = max(active, key=positions.__getitem__)
     state = "waiting" if blockers else "active"
     blockers.extend(
         {"reason": "person steering without a linked response", "source": mid}
-        for mid in sorted(people, key=positions.__getitem__)
-        if mid in active and mid not in handled
+        for mid in sorted(active, key=positions.__getitem__)
+        if mid not in handled
     )
     blockers.extend(ask for ask in asks if positions[ask["source"]] >= positions[source])
-    return {"state": state, "source": source, "basis": active[source], "blockers": blockers}
+    basis = "person steering" if active else "thread activity"
+    return {"state": state, "source": source, "basis": basis, "blockers": blockers}
 
 
 @dataclass
@@ -968,7 +693,7 @@ class CoverageRoster:
     historical_owners: dict[str, Owner]
 
 
-def historical_handoff_owners(
+def historical_owners(
     roster: Path,
     registered: Iterable[Owner | None],
     witnessed: Iterable[Owner],
@@ -1020,7 +745,7 @@ def coverage_roster(thread: str, sessions: Sequence[dict[str, Any]], now: dateti
             )
             members[host].difference_update(session for name, session in retired if name == host)
             groups[host] = [row for row in groups[host] if (host, row["session"]) not in retired]
-    historical = historical_handoff_owners(
+    historical = historical_owners(
         roster, (native_owner(row["host"], row["session"]) for row in sessions), launches.historical
     )
     return CoverageRoster(expected, known, members, groups, retired, unreadable_hosts, historical)
@@ -1030,7 +755,6 @@ def idle_coverage(
     thread: dict[str, Any],
     activity: dict[str, Any],
     roster: CoverageRoster,
-    handoffs: Mapping[str, Handoff],
     now: datetime,
 ) -> dict[str, Any]:
     owners = roster.historical_owners
@@ -1043,7 +767,7 @@ def idle_coverage(
         )
     ]
 
-    # A quiet piece can complete after its peers stop. Only new work/routed input
+    # A quiet post can arrive after its peers stop. Only new work/routed input
     # changes the boundary against which their own native stops must be checked.
     history = {post["id"]: (index, post) for index, post in enumerate(messages)}
     quiet_replies = {post["id"]: team.quiet_ask_recipient(post, history, owners)[0] for post in messages}
@@ -1063,7 +787,6 @@ def idle_coverage(
         group = roster.groups.get(host, ())
         members = memberships.get(host, set())
         inputs = [messages[start]]
-        assigned = {h.obligation_source for h in handoffs.values() if h.state == "open" and h.owner.host == host}
         for post in messages[start + 1 :]:
             address = team.ADDRESS_LINE.match(post.get("body") or "")
             routed = address and (team.ADDRESS_ALIASES[host] | {"all"}).intersection(
@@ -1072,7 +795,6 @@ def idle_coverage(
             if (
                 routed
                 or ((recipient := quiet_replies[post["id"]]) is not None and recipient.host == host)
-                or post["id"] in assigned
                 or post["author"]["kind"] == "person"
                 or post["author"].get("session") in members
             ):
@@ -1189,9 +911,10 @@ def health_question_records(thread: dict[str, Any]) -> tuple[dict[str, Any], lis
                         raise ValueError("Incomplete question")
                     if state not in QUESTION_STATES:
                         unknown.append(post["id"])
-                    # Validate the same optional answer fields the decision projection consumes.
-                    team.question_entry(post, "", card)
-                    reply = (card.get("answered_in_reply") or {}).get("reply_id")
+                    prose = card.get("answered_in_reply")
+                    if prose is not None and not isinstance(prose, dict):
+                        raise ValueError("Invalid prose answer")
+                    reply = (prose or {}).get("reply_id")
                     if any(
                         value is not None and not isinstance(value, str)
                         for value in (card.get("context"), card.get("sent_reply_id"), reply)
@@ -1211,25 +934,11 @@ def stall_evidence(thread: dict[str, Any], now: datetime) -> dict[str, Any]:
     sessions = runtime_and_usage(thread, now, capture_root=True)
     owners = registered_by_session(native_owner(row["host"], row["session"]) for row in sessions)
     roster = coverage_roster(thread["thread_id"], sessions, now)
-    handoffs = project_handoffs(thread["messages"], registered_sessions=roster.historical_owners)
-    entries = team.decision_entries(thread)
-    activity = workstream_activity(
-        thread["messages"],
-        entries,
-        handoffs,
-        owners,
-        (),
-        thread["thread_id"],
-        for_stall=True,
-        pending=pending_piece_rounds(thread["messages"], entries, owners, now),
-    )
+    activity = workstream_activity(thread["messages"], owners, (), thread["thread_id"], for_stall=True)
     if activity["state"] == "active":
-        activity.update(idle_coverage(thread, activity, roster, handoffs, now))
-        activity["historical_owners"] = roster.historical_owners
+        activity.update(idle_coverage(thread, activity, roster, now))
         activity["person_wait"] = bool(unknown_questions) or any(
-            QUESTION_STATES.get(card["state"], UNKNOWN_QUESTION_STATE)[2]
-            for post in thread["messages"]
-            for card in post.get("questions") or ()
+            card["state"] in WAITING_STATES for post in thread["messages"] for card in post.get("questions") or ()
         )
     return activity
 
@@ -1239,47 +948,40 @@ def health_snapshot(
     now: datetime | None = None,
     *,
     sessions: Sequence[dict[str, Any]] | None = None,
-    entries: team.DecisionEntries | None = None,
 ) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     thread, unknown_questions = health_question_records(thread)
-    if entries is None:
-        entries = team.decision_entries(thread)
-    flow, governance = flow_and_follow_through(thread, entries, now)
     if sessions is None:
         sessions = runtime_and_usage(thread, now)
-    registered = {native_owner(row["host"], row["session"]): row for row in sessions}
-    owners = registered_by_session(registered)
+    owners = registered_by_session(native_owner(row["host"], row["session"]) for row in sessions)
     asks = asks_without_reply(thread["messages"], owners, thread["thread_id"])
-    governance.extend(asks)
     roster = coverage_roster(thread["thread_id"], sessions, now)
-    handoffs = project_handoffs(thread["messages"], registered_sessions=roster.historical_owners)
-    stopped, coverage = handoff_findings(thread["messages"], registered, owners, handoffs, now)
-    activity = workstream_activity(thread["messages"], entries, handoffs, owners, asks, thread["thread_id"])
+    activity = workstream_activity(thread["messages"], owners, asks, thread["thread_id"])
     activity["blockers"].extend({"reason": "malformed native question", "source": mid} for mid in unknown_questions)
     startup = startup_findings(thread, now)
-    findings = startup + stopped
+    findings = list(startup)
     if activity["state"] == "active":
         activity["blockers"].extend(
             {"reason": row["type"], "host": row["host"], "attempt": row["attempt_id"]} for row in startup
         )
-        activity.update(idle_coverage(thread, activity, roster, handoffs, now))
+        activity.update(idle_coverage(thread, activity, roster, now))
         if activity["idle"] == "all_idle":
             findings.append({"type": "all_idle", "source": activity["source"]})
     return {
         "version": 1,
         "thread_id": thread["thread_id"],
         "as_of": now.isoformat(),
-        "flow": flow,
-        "follow_through": governance,
+        "follow_through": [
+            *(
+                {"type": "apply_answer", "source": reply}
+                for reply in unapplied_answers(thread["messages"], thread.get("_reply_cards"))
+            ),
+            *asks,
+        ],
         "sessions": sessions,
         "coordination": findings,
-        "pending_pieces": []
-        if thread.get("resolved_at")
-        else pending_piece_rounds(thread["messages"], entries, owners, now),
         "activity": activity,
         "ambiguous_registrations": sorted(host for host, ids in roster.members.items() if len(ids) > 1),
-        "handoff_coverage": coverage,
     }
 
 

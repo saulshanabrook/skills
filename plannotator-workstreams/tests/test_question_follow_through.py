@@ -1,9 +1,8 @@
 import unittest
 from datetime import UTC, datetime
 
-from plannotator_workstreams import team
 from plannotator_workstreams.workspace import status_evidence
-from plannotator_workstreams.workstream_health import flow_and_follow_through
+from plannotator_workstreams.workstream_health import health_snapshot
 
 
 class QuestionFollowThroughTest(unittest.TestCase):
@@ -59,18 +58,7 @@ class QuestionFollowThroughTest(unittest.TestCase):
             post("msg_closure", 4, "Recorded the two prose answers."),
         ]
         thread = {"thread_id": "msg_capture", "messages": messages}
-        entries = team.decision_entries(thread)
-        (entry,) = entries
-        self.assertEqual(entry.stage, "Waiting")
-        self.assertEqual(entry.activity, "2026-12-01T18:03:00Z")
-        self.assertEqual(
-            [card.status for card in entry.topic.questions],
-            ["Open", "Pending (unsent pick)", "Answered", "Answered (in reply)", "Answered (in reply)"],
-        )
-        self.assertIn("msg_person", entry.topic.sources)
-        self.assertNotIn("msg_closure", entry.topic.sources)
-
-        _, evidence = status_evidence(messages, cards_available=True, owners={})
+        evidence = status_evidence(messages, cards_available=True, owners={})
         self.assertEqual(
             [(row["reply"], [card["id"] for card in row["cards"]]) for row in evidence["owed"]],
             [("msg_sent", ["msg_card/q-sent"]), ("msg_person", ["msg_card/q-policy", "msg_card/q-limit"])],
@@ -83,22 +71,22 @@ class QuestionFollowThroughTest(unittest.TestCase):
         self.assertNotIn("More context here", str(evidence))
 
         messages.extend(
-            (
-                post("msg_wrong", 5, "Applies: msg_closure\ndecision: Record the closure"),
-                post("msg_single", 6, "Applies: msg_card/q-policy, msg_sent\ndecision: Record two answers"),
-            )
+            [
+                post("msg_wrong", 5, "Applies: msg_closure\nRecorded the closure."),
+                post("msg_single", 6, "Applies: msg_sent\nRecorded the sent choice."),
+                post("msg_applied", 7, "Applies: msg_person, msg_card/q-policy\nRecorded policy."),
+                post("msg_bare", 8, "Applies: msg_person\nAlready handled."),
+            ]
         )
-        entries = team.decision_entries(thread)
-        self.assertEqual([card.question_key for card in entries[0].topic.pending_questions], ["q-limit"])
+        evidence = status_evidence(messages, cards_available=True, owners={})
+        self.assertEqual([card["id"] for card in evidence["owed"][0]["cards"]], ["msg_card/q-limit"])
         now = datetime(2026, 12, 1, 18, 15, tzinfo=UTC)
-        _, findings = flow_and_follow_through(thread, entries, now)
-        self.assertEqual(findings, [{"type": "apply_answer", "source": "msg_person", "topic": "msg_capture/T1"}])
-
-        messages.append(post("msg_applied", 7, "Applies: msg_person\nT1: Verify the limit — Check compliance → FIX"))
-        entries = team.decision_entries(thread)
-        self.assertEqual(entries[0].stage, "Waiting")
-        self.assertFalse(entries[0].topic.pending_questions)
-        self.assertFalse(flow_and_follow_through(thread, entries, now)[1])
+        self.assertEqual(
+            health_snapshot(thread, now, sessions=[])["follow_through"],
+            [{"type": "apply_answer", "source": "msg_person"}],
+        )
+        messages.append(post("msg_final", 9, "Applies: msg_person, msg_card/q-limit\nRecorded limit."))
+        self.assertFalse(health_snapshot(thread, now, sessions=[])["follow_through"])
 
     def test_closed_cards_keep_native_answer_sources_without_pending_advisories(self):
         capture = {
@@ -130,10 +118,7 @@ class QuestionFollowThroughTest(unittest.TestCase):
                 "body": "Keep it local.",
             },
         ]
-        (entry,) = team.decision_entries({"messages": [capture, *replies]})
-        self.assertTrue(all(reply["id"] in entry.topic.sources for reply in replies))
-        self.assertEqual(entry.activity, capture["created_at"])
-        self.assertFalse(entry.topic.pending_questions)
+        self.assertFalse(status_evidence([capture, *replies], cards_available=True, owners={})["owed"])
 
     def test_prose_without_a_native_person_source_has_no_follow_through(self):
         def post(mid, body, kind="agent", **fields):
@@ -155,15 +140,9 @@ class QuestionFollowThroughTest(unittest.TestCase):
             },
             {"key": "q-noanswer", "prompt": "Keep this?", "state": "answered_in_reply", "answered_in_reply": None},
         ]
-        (entry,) = team.decision_entries(
-            {
-                "messages": [
-                    post("msg_card", "T1: Review choices — Check decisions → CONSENT", questions=cards),
-                    post("msg_agent", "Go ahead."),
-                    post("msg_person", "A separate discussion.", "person"),
-                ]
-            }
-        )
-        self.assertEqual(entry.stage, "Exploring")
-        self.assertNotIn("msg_person", entry.topic.sources)
-        self.assertFalse(entry.topic.pending_questions)
+        messages = [
+            post("msg_card", "Review choices", questions=cards),
+            post("msg_agent", "Go ahead."),
+            post("msg_person", "A separate discussion.", "person"),
+        ]
+        self.assertFalse(status_evidence(messages, cards_available=True, owners={})["owed"])

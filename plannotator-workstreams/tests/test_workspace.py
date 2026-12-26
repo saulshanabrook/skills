@@ -1352,64 +1352,6 @@ class WorkspaceTest(unittest.TestCase):
             workspace.main()
         read.assert_called_with(self.root / "inbox/inbox.json", "msg_unregistered", None)
 
-    def test_status_aim_prints_exact_current_projected_aim_without_native_observation(self):
-        current = "Keep **decisions**  and [outcomes](https://example.com) visible " + "長い目的 " * 20 + "here."
-        bodies = (
-            "Aim: Old aim.",
-            f"Aim: {current}\nSupersedes: msg_0\nReview date: 2026-12-06",
-            "Aim: Stale competing update.\nSupersedes: msg_0\nReview date: 2026-12-07",
-        )
-        record = {
-            "thread_id": self.thread,
-            "messages": [
-                {"id": f"msg_{i}", "body": body, "author": {"kind": "agent"}, "created_at": "2026-11-28T01:00:00Z"}
-                for i, body in enumerate(bodies)
-            ],
-        }
-        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
-        self.patch(workspace.team, "read_window_decisions", return_value=record)
-        observe = self.patch(workspace, "observe", wraps=workspace.observe)
-        with (
-            patch.object(sys, "argv", ["workstream", "status", self.thread, "--aim"]),
-            patch.object(sys.stdin, "isatty", return_value=True),
-            contextlib.redirect_stdout(io.StringIO()) as output,
-            patch.object(output, "isatty", return_value=True),
-        ):
-            workspace.main()
-        observe.assert_not_called()
-        self.assertEqual(output.getvalue(), current + "\n")
-        with (
-            patch.object(sys, "argv", ["workstream", "status", self.thread, "--json"]),
-            contextlib.redirect_stdout(io.StringIO()) as output,
-        ):
-            workspace.main()
-        self.assertEqual(json.loads(output.getvalue())["aim"], current)
-
-    def test_status_aim_reports_absence_and_rejects_conflicting_modes(self):
-        record = {"thread_id": self.thread, "messages": []}
-        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
-        read = self.patch(workspace.team, "read_window_decisions", return_value=record)
-        args = ["workstream", "status", self.thread]
-        for flags, exit_code, message in (
-            ([*args, "--aim"], 1, f"No current aim recorded for {self.thread}."),
-            ([*args, "--aim", "--json"], 2, "--aim cannot be used with --json"),
-            ([*args, "--aim", "--view", "you"], 2, "Unknown option: --view"),
-            (["workstream", "list", "--aim"], 2, "Unknown option: --aim"),
-            (["workstream", "list", "--no-tui"], 2, "Unknown option: --no-tui"),
-        ):
-            with (
-                self.subTest(argv=flags),
-                patch.object(sys, "argv", flags),
-                contextlib.redirect_stdout(io.StringIO()) as output,
-                contextlib.redirect_stderr(io.StringIO()) as error,
-                self.assertRaises(SystemExit) as exc,
-            ):
-                workspace.main()
-            self.assertEqual(exc.exception.code, exit_code)
-            self.assertEqual(output.getvalue(), "")
-            self.assertIn(message, error.getvalue())
-        read.assert_called_once()
-
     def test_status_json_keeps_native_observation_in_v3_diagnostic(self):
         record = {
             "thread_id": self.thread,
@@ -1451,50 +1393,9 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(payload["card_coverage"], "verified")
         self.assertEqual(payload["owed"], [])
         self.assertNotIn("projection", payload)
-        self.assertEqual([(row["id"], row["stage"]) for row in payload["topics"]], [("msg_fix/T1", "Captured")])
+        self.assertTrue({"topics", "aim", "handoffs", "warnings", "unparsed_captures"}.isdisjoint(payload))
         self.assertEqual(payload["observation"]["findings"][0]["source"], "msg_fix")
         self.assertEqual(payload["observation"]["quota"]["codex"]["reason"], "cache file missing")
-
-    def test_status_renders_the_same_open_handoff_as_v3_json(self):
-        session = str(uuid4())
-        record = {
-            "thread_id": self.thread,
-            "messages": [
-                {
-                    "id": "msg_accept",
-                    "created_at": "2026-11-28T01:00:00Z",
-                    "author": {"kind": "agent", "host": "claude", "session": session},
-                    "body": "Handoff: review accept Read the candidate",
-                }
-            ],
-        }
-        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
-        self.patch(workspace.team, "read_window_decisions", return_value=record)
-        self.patch(
-            workspace,
-            "observe",
-            return_value={
-                "as_of": "2026-11-28T02:30:00Z",
-                "idle": "all_idle",
-                "sessions": [
-                    {"host": "claude", "session": session, "presence": "live", "delivery_enabled": True, "idle": "idle"}
-                ],
-            },
-        )
-        args = ["workspace", "status", self.thread]
-        with patch.object(sys, "argv", [*args, "--json"]), contextlib.redirect_stdout(io.StringIO()) as output:
-            workspace.main()
-        payload = json.loads(output.getvalue())
-        self.assertEqual(payload["version"], 3)
-        (row,) = payload["handoffs"]
-        self.assertEqual(row["id"], "review")
-        self.assertEqual(row["owner"], {"host": "claude", "session": session})
-        self.assertEqual(row["acceptance_source"], "msg_accept")
-        self.assertEqual(row["age_seconds"], 5400)
-        self.assertEqual(row["observed_state"], "idle")
-        with patch.object(sys, "argv", args), contextlib.redirect_stdout(io.StringIO()) as output:
-            workspace.main()
-        self.assertIn("Open handoff · review · claude · 1.5h · idle", output.getvalue())
 
     def test_status_reports_local_stall_and_native_authentication_diagnostics(self):
         at = "2026-11-28T01:00:00+00:00"
@@ -1661,13 +1562,12 @@ class WorkspaceTest(unittest.TestCase):
                 payload = json.loads(out.getvalue())
                 self.assertEqual(payload["journal_cursor"], 4)
                 self.assertEqual(payload["through"], {"count": 3, "source": "msg_first"})
-                self.assertEqual([row["id"] for row in payload["topics"]], ["msg_kept/T1"])
                 self.assertEqual(
-                    [(row["id"], row["topic"]) for row in payload["open_questions"]],
-                    [("msg_kept/q-test", "msg_kept/T1")],
+                    payload["open_questions"],
+                    [{"id": "msg_kept/q-test", "title": "Does this work?", "state": "picked"}],
                 )
             else:
-                self.assertIn("Kept capture", out.getvalue())
+                self.assertIn("Open questions 1", out.getvalue())
                 self.assertNotIn("Future edit", out.getvalue())
 
     def test_status_json_lists_person_cards_and_preserves_native_wait_evidence(self):
@@ -1716,7 +1616,7 @@ class WorkspaceTest(unittest.TestCase):
             self.assertTrue(observation["native_checked"])
             self.assertEqual(observation["state"], "waiting")
             self.assertEqual(observation["source"], "msg_fix")
-            self.assertEqual(observation["basis"], "msg_fix/T1")
+            self.assertEqual(observation["basis"], "thread activity")
             self.assertEqual(
                 observation["blockers"],
                 [
