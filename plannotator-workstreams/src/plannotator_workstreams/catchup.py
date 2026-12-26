@@ -122,6 +122,15 @@ def page(rows: list[Row], host: str, session: str, budget: int, part: int = 1) -
     return Page("\n\n".join(chunks), cursors)
 
 
+def person_count(rows: list[Row]) -> int:
+    """Supervisor notices have a native person author but are automated."""
+    return sum(
+        message["author"]["kind"] == "person"
+        and not (message.get("idempotency_key") or "").startswith(team.STALL_KEY_PREFIX)
+        for _, message in rows
+    )
+
+
 def catch_up(
     history: team.JournalRows,
     project: Path,
@@ -163,7 +172,7 @@ def catch_up(
         gap = bookmark.gap
         # Retrying a saved page, including a jump or backfill, must not jump again.
         saved = end <= bookmark.cursor and not (gap and gap[0] < end <= gap[1])
-        if saved and after is not None and (after >= end or (gap and gap[0] <= after < gap[1])):
+        if saved and after is not None and (after >= end or (gap and after < gap[1] < end)):
             team.usage_error("Invalid --after for this END. Use history --after for other ranges.")
         window = [row for row in rows if row[0] == end] if saved else bookmark.window(rows, after)
         shown = page(window, host, session, budget, acknowledged)
@@ -186,8 +195,7 @@ def catch_up(
     window = bookmark.window(rows, after)
     shown = page(window, host, session, budget, part)
     rest = window if part < shown.parts else window[len(shown.cursors) :]
-    count = sum(m["author"]["kind"] == "person" for _, m in rest)
-    footer = f"{len(rest)} unread left ({count} person)"
+    footer = f"{len(rest)} unread left ({person_count(rest)} person)"
     if shown.cursors:
         first, last = shown.cursors[0], shown.cursors[-1]
         label = f"[{first}-{last}]"
@@ -202,9 +210,8 @@ def catch_up(
         )
     if bookmark.gap:
         start, stop = bookmark.gap
-        skipped = [m for seq, m in rows if start < seq <= stop]
-        people = sum(m["author"]["kind"] == "person" for m in skipped)
-        footer += f" | Gap: {len(skipped)} unread ({people} person). {command} --after {start}"
+        skipped = [row for row in rows if start < row[0] <= stop]
+        footer += f" | Gap: {len(skipped)} unread ({person_count(skipped)} person). {command} --after {start}"
     output = f"{shown.text}\n\n{footer}\n" if shown.cursors else footer + "\n"
     if len(output.encode()) > PAGE_BYTES:
         team.usage_error("Catch-up footer exceeds reserved space")

@@ -31,8 +31,8 @@ def inbox(tmp_path, monkeypatch, capsys):
         str(project),
     ]
 
-    def append(cursor, body, author=None):
-        record = dict(id=f"msg_{cursor}", thread_id="msg_1", author=author or {"kind": "person"}, body=body)
+    def append(cursor, body, author=None, **metadata):
+        record = dict(id=f"msg_{cursor}", thread_id="msg_1", author=author or {"kind": "person"}, body=body, **metadata)
         with journal.open("a") as stream:
             print(json.dumps(dict(kind="message", seq=cursor, record=record)), file=stream)
         return record
@@ -164,7 +164,8 @@ def test_legacy_jump_backfill_and_new_arrival(inbox):
         assert "history --after" in run(*args, error=True)
     run("--mark-read", "15", error=True)
     run("--mark-read", "25.7", error=True)
-    run("--after", "12", "--mark-read", "25", error=True)
+    for start in ("5", "10", "12"):
+        assert "history --after" in run("--after", start, "--mark-read", "25", error=True)
     run("--after", "10", "--mark-read", "15", error=True)
     backfill = run(command=commands(empty)[0])
     assert "X" * 5100 in backfill and "recent" not in backfill
@@ -179,6 +180,21 @@ def test_legacy_jump_backfill_and_new_arrival(inbox):
     assert "new arrival" in closed and "Gap:" not in closed
     assert json.loads(bookmark.read_text()) == {"cursor": 25, "gap": None}
     assert closed == run(command=commands(partial)[0])
+
+
+def test_supervisor_notice_is_visible_but_not_counted_as_a_person(inbox):
+    append, run, _, _ = inbox
+    append(1, "X" * 5100, {"kind": "agent"})
+    notice = "Supervisor notice " + "Y" * 3100
+    append(2, notice, idempotency_key="workstream-stall/fixture")
+    append(3, "Actual person reply")
+    append(4, "Recent", {"kind": "agent"})
+    assert "3 unread left (1 person)" in run()
+    empty = run("--after", "3", "--mark-read", "4")
+    assert "Gap: 3 unread (1 person)" in empty
+    first = run(command=commands(empty)[0])
+    assert "2 unread left (1 person)" in first
+    assert notice in run(command=commands(first)[0])
 
 
 def test_second_jump_widens_one_gap_from_existing_start(inbox):
