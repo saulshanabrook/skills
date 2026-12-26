@@ -530,8 +530,9 @@ class WorkspaceTest(unittest.TestCase):
     def test_new_agents_receive_join_prompt_and_bypass_permissions(self):
         alias = self.root / "project alias"
         alias.symlink_to(self.root)
-        plan = self.plan("start", host=["codex", "claude", "agy"], project=alias)
-        for host, (name, cmd) in zip(workspace.team.HOSTS, plan, strict=True):
+        hosts = ["codex", "claude", "agy"]
+        plan = self.plan("start", host=hosts, project=alias)
+        for host, (name, cmd) in zip(hosts, plan, strict=True):
             self.assertEqual(name, f"{self.title} ({host})")
             args = shlex.split(cmd)[4:]
             self.assertEqual(args[0], f"/bin/{host}")
@@ -691,12 +692,13 @@ class WorkspaceTest(unittest.TestCase):
                 CODEX_THREAD_ID="outer-codex",
                 CLAUDE_CODE_SESSION_ID="outer-claude",
                 ANTIGRAVITY_CONVERSATION_ID="outer-agy",
+                DSH_SESSION_ID="outer-dsh",
                 PLANNOTATOR_DATA_DIR=str(self.root),
             ),
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             panes = self.plan("start", thread=title)
-        self.assertEqual(len(panes), 3)
+        self.assertEqual(len(panes), 4)
         self.assertTrue(
             all(
                 f"join Inbox thread msg_new in {shlex.quote(str(canonical))}" in shlex.split(cmd)[-1]
@@ -751,7 +753,9 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn(f"Sent task to codex in {self.thread}", output.getvalue())
 
     def test_start_retry_keeps_the_task_with_the_first_host_after_a_partial_launch(self):
-        self.patch(workspace.shutil, "which", side_effect=lambda host: None if host == "agy" else f"/bin/{host}")
+        self.patch(
+            workspace.shutil, "which", side_effect=lambda host: None if host in ("agy", "dsh") else f"/bin/{host}"
+        )
 
         def post(payload):
             self.add_thread(
@@ -815,6 +819,7 @@ class WorkspaceTest(unittest.TestCase):
     def test_start_only_targets_enabled_live_hosts_when_no_new_panes_open(self):
         self.register("codex")
         self.register("claude")
+        self.register("dsh")
         agy = self.register("agy")
         (workspace.team.roster_dir(self.thread) / "agy" / agy / "enabled").unlink()
         self.patch(workspace, "is_session_live", side_effect=lambda reg: reg["host"] != "codex")
@@ -924,7 +929,7 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_default_start_skips_registered_and_uninstalled_hosts(self):
         self.register("codex")
-        workspace.shutil.which.side_effect = lambda host: f"/bin/{host}" if host != "agy" else None
+        workspace.shutil.which.side_effect = lambda host: f"/bin/{host}" if host not in ("agy", "dsh") else None
         with contextlib.redirect_stderr(io.StringIO()) as output:
             panes = self.plan("start", thread="TEAM'S   MIGRATION")
         self.assertEqual([name for name, _ in panes], [f"{self.title} (claude)"])
@@ -935,6 +940,51 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Install at least one"):
             self.plan("start", thread="New plan")
         create.assert_not_called()
+
+    def test_dsh_overlay_is_launch_local_and_resume_does_not_reenable_paused_delivery(self):
+        roster = workspace.team.roster_dir(self.thread)
+        overlay = roster / "dsh.patch.yml"
+        panes = self.plan("start", dry_run=True)
+        self.assertFalse(overlay.exists())
+        self.assertEqual(
+            [name for name, _ in panes], [f"{self.title} ({h})" for h in ("codex", "claude", "agy", "dsh")]
+        )
+        args = shlex.split(panes[-1][1])
+        self.assertEqual(args[-6:-1], ["/bin/dsh", "--profile", "dsh-tui", "--patch", str(overlay)])
+        self.assertIn(f"WORKSTREAM_DSH_THREAD={self.thread}", args)
+        self.assertIn("DSH_PERMISSION_MODE=danger-full-access", args)
+        self.assertIn("WORKSTREAM_DSH_CLI=/bin/workstream-thread", args)
+        self.assertIn("--host dsh", args[-1])
+        self.assertIn("'Hello: registered and subscribed'", args[-1])
+
+        self.patch(workspace, "open_start_inbox")
+        launch = self.patch(workspace, "launch_panes")
+        with patch.object(
+            sys, "argv", ["workstream", "start", self.thread, "--project", str(self.root), "--host", "dsh"]
+        ):
+            workspace.main()
+        self.assertEqual(launch.call_args.args[3], [panes[-1]])
+        self.assertIn(json.dumps(str(Path(workspace.__file__).with_name("dsh.cjs").resolve())), overlay.read_text())
+        self.assertNotIn("__DSH_ADAPTER__", overlay.read_text())
+
+        sid = self.register("dsh", self.root)
+        enabled = roster / "dsh" / sid / "enabled"
+        enabled.unlink()
+        ((_, command),) = self.plan("resume")
+        self.assertEqual(shlex.split(command)[-2:], ["--resume", sid])
+        self.assertIn(f"WORKSTREAM_DSH_SESSION={sid}", command)
+        self.assertFalse(enabled.exists())
+
+    def test_dsh_absent_is_silent_and_resume_uses_only_the_registered_roster(self):
+        workspace.shutil.which.side_effect = lambda host: None if host == "dsh" else f"/bin/{host}"
+        hosts = ["codex", "claude", "agy"]
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(self.plan("start"), self.plan("start", host=hosts))
+        self.assertEqual(output.getvalue(), "")
+        for host in hosts:
+            self.register(host, self.root)
+        workspace.shutil.which.side_effect = lambda host: f"/bin/{host}"
+        self.assertEqual(self.plan("resume"), self.plan("resume", host=hosts))
 
     def test_live_session_is_skipped_on_launch_and_visible_in_dry_run(self):
         codex_id = self.register("codex", self.root)
@@ -1124,13 +1174,13 @@ class WorkspaceTest(unittest.TestCase):
                     self.assertEqual(enabled.exists(), state != "paused")
                     text = stderr.getvalue()
                     self.assertIn(f"{sid} is already active", text)
-                    if state == "running" or (host == "claude" and state != "paused"):
+                    if state == "running" or (host in ("claude", "dsh") and state != "paused"):
                         self.assertNotIn("workstream-thread", text)
                         continue
                     self.assertIn(f"{workspace.team.HOSTS[host]} equals {sid}", text)
                     commands = shlex.split(text.splitlines()[-1])
                     self.assertEqual("join" in commands, state == "paused")
-                    self.assertEqual("start" in commands, host != "claude")
+                    self.assertEqual("start" in commands, host in ("codex", "agy"))
                     self.assertEqual(
                         commands[-6:], ["catch-up", self.thread, "--host", host, "--project", str(self.root)]
                     )

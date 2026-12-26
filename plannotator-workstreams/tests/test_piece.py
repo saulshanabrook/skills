@@ -21,6 +21,7 @@ TOPIC = f"{CAPTURE}/T1"
 CODEX = Owner("codex", "00000000-0000-0000-0000-000000000001")
 CLAUDE = Owner("claude", "00000000-0000-0000-0000-000000000002")
 AGY = Owner("agy", "00000000-0000-0000-0000-000000000003")
+DSH = Owner("dsh", "session-00000000-0000-0000-0000-000000000005")
 OTHER_CLAUDE = Owner("claude", "00000000-0000-0000-0000-000000000004")
 
 CLI = [sys.executable, "-B", str(Path(__file__).resolve())]
@@ -35,7 +36,7 @@ if mode == 'early-exit':
     sys.exit(29)
 payload = json.load(sys.stdin)
 host, session = sys.argv[sys.argv.index('--session') + 1].split(':', 1)
-assert host in ('codex', 'claude-code', 'antigravity')
+assert host in ('codex', 'claude-code', 'antigravity', 'dsh')
 key = payload['idempotency_key']
 kind = 'wake' if key.endswith('/wake') else 'piece'
 with open(os.environ['TEST_JOURNAL'], 'a+') as journal:
@@ -154,7 +155,7 @@ def stream(tmp_path, monkeypatch):
     calls = tmp_path / "calls.jsonl"
     calls.touch()
     stream = Stream(tmp_path, journal, calls)
-    for owner in (CODEX, CLAUDE, AGY, OTHER_CLAUDE):
+    for owner in (CODEX, CLAUDE, AGY, OTHER_CLAUDE, DSH):
         member = stream.member(owner)
         member.mkdir(parents=True)
         (member / "registration.json").write_text(
@@ -174,6 +175,16 @@ def stream(tmp_path, monkeypatch):
     stream.append(THREAD, "Root")
     stream.append(CAPTURE, "T1: Choose — Consider alternatives → EXPLORE")
     return stream
+
+
+def test_dsh_round_requires_the_bound_root_even_with_explicit_session(stream, monkeypatch):
+    stream.append(DRIVER, driver_body(contributors=(CODEX, DSH), synthesis=DSH))
+    assert result(stream.launch(CODEX))["missing"] == ["dsh"]
+    monkeypatch.setenv("DSH_WORKSTREAM_ROOT", "another-root")
+    assert "root DSH" in result(stream.launch(DSH), expected=1)
+    assert not (stream.member(DSH) / "pieces").exists()
+    monkeypatch.setenv("DSH_WORKSTREAM_ROOT", DSH.session)
+    assert result(stream.launch(DSH)) == {"status": "ready", "piece": "msg_seq5", "missing": [], "synthesis": "dsh"}
 
 
 def test_raw_return_is_persisted_before_any_journal_decode(stream, monkeypatch):

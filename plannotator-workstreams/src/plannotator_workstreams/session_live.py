@@ -6,7 +6,8 @@ import os
 import subprocess
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+
+from .native_session import session_id
 
 
 def session_root(host: str, session: str, log: Path) -> Path:
@@ -74,7 +75,31 @@ def claude_session_live(directory: Path, session: str) -> bool:
 
 def is_session_live(registration: dict[str, Any]) -> bool:
     host = registration["host"]
-    session = str(UUID(registration["session"]))
+    session = session_id(host, registration["session"])
+    if host == "dsh":
+        # Match the TUI's own mount ledger, including parked sessions.
+        try:
+            mounts = json.loads((Path.home() / ".dsh-tui/session-mounts.json").read_text())
+        except FileNotFoundError:
+            return False
+        if not isinstance(mounts, dict) or mounts.get("version") != 1 or not isinstance(mounts.get("owners"), list):
+            raise ValueError("Invalid DSH session mount ledger")
+        for owner in mounts["owners"]:
+            if not isinstance(owner, dict) or not isinstance(owner.get("sessionIds"), list):
+                raise ValueError("Invalid DSH session mount")
+            pid = owner.get("pid")
+            if type(pid) is not int or not 0 < pid <= 2**31 - 1 or type(owner.get("startedAt")) not in (int, float):
+                raise ValueError("Invalid DSH session owner")
+            if session not in owner["sessionIds"]:
+                continue
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                pass  # The process exists but belongs to a different user.
+            return True
+        return False
     log = Path(registration.get("log", "")).expanduser()
     root = session_root(host, session, log)
     if host == "claude":

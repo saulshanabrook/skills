@@ -17,8 +17,9 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, overload
-from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from cyclopts import App, Parameter
 from rich.console import Console
@@ -30,7 +31,7 @@ from . import workstream_model as model
 from .claude_status import setup as setup_claude_status
 from .handoffs import Owner, message_owner, native_owner, project_handoffs, registered_by_session
 from .native_idle import stamp
-from .native_session import launch_directory
+from .native_session import launch_directory, session_id
 from .session_live import is_session_live
 from .startup_health import HELLO
 from .team import send_launcher_message
@@ -265,7 +266,7 @@ def create_thread(title: str, project: Path) -> tuple[str, Path]:
 def selected_members(
     args: argparse.Namespace, project_path: Path
 ) -> tuple[str | None, str, dict[str, tuple[str | None, LaunchRegistration | None]], Path]:
-    sessions = {host: str(UUID(value)) for host, value in host_options(args.session).items()}
+    sessions = {host: session_id(host, value) for host, value in host_options(args.session).items()}
     name = args.thread.strip() if args.thread is not None and args.action == "start" else args.thread
     if name == "":
         raise ValueError("Supply a non-empty Inbox thread name or ID")
@@ -288,7 +289,7 @@ def selected_members(
         if not hosts:
             installed = [host for host in team.HOSTS if shutil.which(host)]
             if not installed:
-                raise ValueError("Install at least one of codex, claude, or agy and add it to PATH")
+                raise ValueError("Install at least one of codex, claude, agy, or dsh and add it to PATH")
             hosts = [host for host in installed if not registered[host]]
             for host in installed:
                 if registered[host]:
@@ -309,7 +310,7 @@ def selected_members(
             if sid is None and len(candidates) == 1:
                 sid = next(iter(candidates))
             if sid not in candidates:
-                raise ValueError(f"Choose a registered {host} --session {host}=UUID from {list(candidates)}")
+                raise ValueError(f"Choose a registered {host} --session {host}=ID from {list(candidates)}")
         members[host] = (sid, candidates.get(sid))
     return thread, title, members, project_path
 
@@ -388,7 +389,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             except ValueError as exc:
                 raise ValueError(
                     f"Cannot find a unique native {host} session {sid}. "
-                    "Check the UUID or open the session and join from its pane."
+                    "Check the session ID or open the session and join from its pane."
                 ) from exc
             native_session = {"host": host, "session": sid, "log": str(log)}
         if native_session and not args.dry_run and is_session_live(native_session):
@@ -427,6 +428,8 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             directory = next((Path(path) for path in saved_directories if path and Path(path).is_dir()), None)
         else:
             directory = launch_directory(native_session) if native_session else local_directory
+            if host == "dsh" and native_session:
+                directory = Path(native_session.get("cwd") or local_directory)
         if directory is None or not directory.is_dir():
             raise ValueError(f"No existing launch directory for {host}. Supply --cwd {host}=DIR.")
         exe = shutil.which(host)
@@ -438,6 +441,8 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             if sid:
                 command.append("resume")
             command.extend(["--sandbox", "danger-full-access", "--ask-for-approval", "never"])
+        elif host == "dsh":
+            command.extend(["--profile", "dsh-tui"])
         elif host == "claude":
             command.extend(["--dangerously-skip-permissions", "--name", title])
             if not sid:
@@ -451,7 +456,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                 command.extend(["--model", args.agy_model])
         if sid:
             if host != "codex":
-                command.append("--resume" if host == "claude" else "--conversation")
+                command.append("--conversation" if host == "agy" else "--resume")
             command.append(sid)
         if any(
             ord(ch) < 32 or ord(ch) == 127 for arg in [name, str(directory), str(project_path), *command] for ch in arg
@@ -536,7 +541,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
         elif thread is not None and sid is not None:
             member = team.roster_dir(thread) / host / sid
             project_arg = shlex.quote(str(project_path))
-            if not (member / "enabled").exists():
+            if host != "dsh" and not (member / "enabled").exists():
                 prompt = (
                     f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
                     "Restore this session's subscription and catch up from its saved cursor."
@@ -549,6 +554,34 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                     f"Only if this pane's {team.HOSTS[host]} equals {sid}, "
                     f"run workstream-thread start {thread} --host {host} from here, "
                     "then catch up from the saved cursor. Leave paused subscriptions alone."
+                )
+        if host == "dsh":
+            assert thread is not None
+            overlay = (team.roster_dir(thread) / "dsh.patch.yml").absolute()
+            if launch and not args.dry_run:
+                template = Path(__file__).with_name("dsh.patch.yml").read_text()
+                adapter = Path(__file__).with_name("dsh.cjs").resolve(strict=True)
+                overlay.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with NamedTemporaryFile("w", dir=overlay.parent, delete_on_close=False) as temp:
+                    temp.write(template.replace('"__DSH_ADAPTER__"', json.dumps(str(adapter))))
+                    temp.close()
+                    os.replace(temp.name, overlay)
+            command[3:3] = ["--patch", str(overlay)]
+            cli = shutil.which("workstream-thread") or Path(sys.executable).with_name("workstream-thread")
+            env = [
+                "env",
+                "DSH_PERMISSION_MODE=danger-full-access",
+                f"WORKSTREAM_DSH_THREAD={thread}",
+                f"WORKSTREAM_DSH_SESSION={sid or ''}",
+                f"WORKSTREAM_DSH_CLI={Path(cli).absolute()}",
+            ]
+            if home := os.getenv("DSH_HOME"):
+                env.append(f"DSH_HOME={Path(home).expanduser().absolute()}")
+            command[:0] = env
+            if prompt:
+                prompt = (
+                    f"You are the DSH root. Read {team.skill_root() / 'SKILL.md'}. "
+                    f"Use --host dsh. The TUI manages delivery. Do not run start or wait. {prompt}"
                 )
         if host == task_host and task_message:
             task_prompt = f"Read and triage the person's Inbox task {task_message} addressed to {host}."
@@ -995,7 +1028,7 @@ type ThreadArgument = Annotated[
     Parameter(help="Inbox thread ID or name. Omit if the project has one workstream.", validator=validate_thread),
 ]
 type ProjectOption = Annotated[Path | None, Parameter(help="Inbox project directory")]
-type HostOptions = Annotated[tuple[Literal["codex", "claude", "agy"], ...], Parameter(help="Repeat to select hosts")]
+type HostOptions = Annotated[tuple[team.Host, ...], Parameter(help="Repeat to select hosts")]
 type JsonOption = Annotated[bool, Parameter(name="--json", help="Print structured JSON")]
 
 
@@ -1003,7 +1036,7 @@ type JsonOption = Annotated[bool, Parameter(name="--json", help="Print structure
 class PaneOptions:
     project: ProjectOption = None
     host: HostOptions = ()
-    session: Annotated[tuple[str, ...], Parameter(metavar="HOST=UUID", help="Select a native session")] = ()
+    session: Annotated[tuple[str, ...], Parameter(metavar="HOST=ID", help="Select a native session")] = ()
     dry_run: Annotated[bool, Parameter(help="Preview the commands without running them")] = False
 
 
@@ -1088,7 +1121,7 @@ def list_command(
 @app.command(name="quota")
 def quota_command(
     *,
-    host: HostOptions = (),
+    host: Annotated[tuple[Literal["codex", "claude", "agy"], ...], Parameter(help="Repeat to select hosts")] = (),
     claude_cache: Annotated[
         Path | None, Parameter(metavar="FILE", help="Override the default Claude quota cache")
     ] = None,

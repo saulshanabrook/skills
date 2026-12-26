@@ -1,0 +1,14 @@
+# Process-local overlay. Keep the provider fixed even if the profile lists Fast too.
+- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      luminal:
+        apiKeyEnv: LUMINAL_API_KEY
+        baseURL: https://flash.luminal.cloud/v1
+        api: openai-completions
+        models:
+          - id: deepseek-slow
+- insert:
+    - id: workstreams
+      name: "__DSH_ADAPTER__"

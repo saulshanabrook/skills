@@ -27,7 +27,7 @@ workstream resume 'My task thread' --project "$PROJECT"
 - Running `workstream start` without `--host` or `--session` flags launches installed hosts missing from the thread. It creates a missing named thread in the resolved project (the main checkout by default when launched from a linked worktree). An agent launching teammates selects only the other hosts.
 - `workstream list` sorts active streams by latest Inbox post. Add `--all` for archived streams. A host is `live` if any enabled session is present, `offline` if all enabled sessions are closed, `unknown` if presence is uncertain, or `paused` if none is enabled.
 - `workstream status`, `pause`, and `resume` resolve names or IDs across projects.
-- `workstream pause` stops wakes and disables stall supervision (even when pausing one host) while preserving read cursors. A participating host records the [pause handoff](../src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) and closes its pane separately.
+- `workstream pause` stops Workstreams wakes and disables stall supervision (even when pausing one host) while preserving read cursors. A participating host records the [pause handoff](../src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) and closes its pane separately. Direct Plannotator replies can still wake an open pane.
 - Run `workstream pause` before closing a Codex pane to stop Workstreams wakes. The shared server can keep the session active for a few minutes after the pane closes. While delivery remains active, a thread post can trigger a new turn with no pane open. If `workstream resume` reports the session as active just after closing it, wait a few minutes and retry.
 - `workstream resume` reopens closed sessions in their native launch directory, falling back to the saved join directory or project. Pass `--cwd HOST=DIR` to override. Codex and Antigravity get a prompt to start delivery and catch up from their saved cursor. Claude uses its plugin. Already active sessions stay open, with reconnect commands printed for paused or broken delivery.
 
@@ -89,9 +89,17 @@ By default, direct messages to **Antigravity (`agy`)** in Plannotator Inbox and 
 | Default intake & steering | **Antigravity (`agy`)** | Captures, triages, and wakes only the needed peers |
 | Specific bug fix or CLI edit | **Codex** | Routes straight to the builder |
 | Architecture framing or critique | **Claude** | Directs high-leverage review or proposal shaping |
-| Diverse parallel takes | **All three** | Say *"independent takes first"* for unbiased views |
+| Diverse parallel takes | **All active hosts** | Say *"independent takes first"* for unbiased views |
 
 ---
+
+### DeepSeek Harness
+
+On a Mac with `dsh` on PATH, prepare the `dsh-tui` profile with `@plannotator/dsh`, enable Plannotator's `inboxTool.dsh`, configure the Luminal credential `LUMINAL_API_KEY` in DSH and select `luminal/deepseek-slow`. Workstreams launches DSH with full access. Project context can go to [Luminal](https://www.luminal.com/pricing) at API rates. Test an explicit subset with `workstream start 'Example' --host codex --host dsh --dry-run`. Existing rosters keep their members on resume.
+
+Workstreams supplies a launch-only Cordis patch. It binds the root shell to the thread, checks the model before dispatch and handles peer notifications through `wait` and `ack`. The installed profile stays unchanged. A different saved route can prevent a turn. Check the selected model and the session being resumed before retrying. An existing non-Slow session may need a fresh start. Plannotator handles direct replies independently.
+
+Tested with DSH 0.3.0-rc.5 and dsh-tui 0.21.4. DSH maintains its own installation. Workstreams does not update DSH or infer quota, token usage or idle time from its compressed transcripts.
 
 ## Compact status and JSON output
 

@@ -10,14 +10,15 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from markdown_it import MarkdownIt
 
-from plannotator_workstreams import chat_markdown, team, workstream_audit
-from plannotator_workstreams.handoffs import Owner, registrations
+from plannotator_workstreams import chat_markdown, native_usage, team, workstream_audit
+from plannotator_workstreams.handoffs import Owner, enabled_owners, native_owner, registrations
 from plannotator_workstreams.question_archive import archived_questions
 from plannotator_workstreams.routing_compliance import TABLE_PIN
 from plannotator_workstreams.workstream_health import runtime_and_usage
@@ -580,10 +581,16 @@ class SharedThreadTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.ids = {h: str(uuid4()) for h in team.HOSTS}
+        env = patch.dict(os.environ, DSH_SESSION_ID=self.ids["dsh"], DSH_WORKSTREAM_ROOT=self.ids["dsh"])
+        env.start()
+        self.addCleanup(env.stop)
         self.logs = {}
         self.post(self.thread)
         for h, sid in self.ids.items():
             log = self.root / f"{sid}.jsonl"
+            if h == "dsh":
+                log = self.root / sid / "session.v4.jsonl.zstd"
+                log.parent.mkdir()
             log.write_text(json.dumps({"test_host": h}))
             self.logs[h] = log
             self.join(h)
@@ -676,6 +683,87 @@ class SharedThreadTest(unittest.TestCase):
             state = json.loads((member / "cursor.json").read_text())
             self.assertNotIn("pending", state)
             self.assertEqual(team.scan(self.journal, state, self.thread), [])
+
+    def test_dsh_root_identity_and_opaque_log(self):
+        sid = "session-" + self.ids["dsh"]
+        home = self.root / "dsh"
+        log = home / "sessions" / "--project--" / sid / "session.v4.jsonl.zstd"
+        log.parent.mkdir(parents=True)
+        log.write_bytes(b"\xff\x00")
+        with patch.dict(os.environ, DSH_HOME=str(home), DSH_SESSION_ID=sid, DSH_WORKSTREAM_ROOT=sid):
+            self.assertEqual(team.transcript("dsh", sid, None), log.resolve())
+            self.assertEqual(native_owner("dsh", sid), Owner("dsh", sid))
+            self.assertIsNone(native_owner("codex", sid))
+            for invalid in ("../other", ".", "a/b", "a*", "a?", "--unsafe", "name\n", "a" * 129):
+                self.assertIsNone(native_owner("dsh", invalid))
+                with self.assertRaises(ValueError):
+                    self.cli("stop", "--host", "dsh", f"--session={invalid}")
+            with self.assertRaisesRegex(ValueError, "root DSH"):
+                self.join("dsh")
+            with self.assertRaisesRegex(ValueError, "root DSH"):
+                self.cli("post", "--host", "dsh", "--session", self.ids["dsh"])
+            with patch.dict(os.environ, DSH_WORKSTREAM_ROOT=""), self.assertRaisesRegex(ValueError, "root DSH"):
+                self.cli("join", "--host", "dsh", "--session", sid)
+            with patch.object(team, "journal_for", return_value=self.journal):
+                self.cli("join", "--host", "dsh")
+            self.assertEqual(self.cli("peer-log", "--peer", "dsh", "--session", sid), str(log.resolve()))
+        thread = {"thread_id": self.thread}
+        rows = runtime_and_usage(thread)
+        row = next(item for item in rows if item["session"] == sid)
+        self.assertEqual(row["watcher"], "session-managed")
+        self.assertIsNone(row["native"])
+        usage = native_usage.usage_snapshot(thread, as_of=datetime.now(UTC))
+        node = next(node for node in usage["nodes"] if node["session"] == sid)
+        self.assertEqual(node["coverage"], "unknown")
+        self.assertIsNone(usage["totals"]["tokens"]["dsh"])
+
+    def test_dsh_wait_exits_when_tui_exits_without_disabling_delivery(self):
+        member = team.roster_dir(self.thread) / "dsh" / self.ids["dsh"]
+        cursor = (member / "cursor.json").read_bytes()
+        with (
+            subprocess.Popen(["/bin/sleep", "0.2"]) as tui,
+            patch.dict(os.environ, WORKSTREAM_DSH_PID=str(tui.pid)),
+        ):
+            # A later append bounds the test if the exit event is missed.
+            writer = threading.Timer(2, self.post, args=("unexpected",))
+            writer.start()
+            try:
+                self.assertFalse(self.cli("wait", "--host", "dsh"))
+            finally:
+                writer.cancel()
+                writer.join()
+        self.assertTrue((member / "enabled").is_file())
+        self.assertEqual((member / "cursor.json").read_bytes(), cursor)
+
+    def test_dsh_reserved_replies_pause_and_rejoin(self):
+        sid = self.ids["dsh"]
+        flags = ["--host", "dsh", "--session", sid]
+        roster = team.roster_dir(self.thread)
+        self.assertIn(Owner("dsh", sid), enabled_owners(roster))
+        self.post("msg_prior", "dsh")
+        self.post("msg_person", reply_to="msg_prior")
+        ask = "To: dsh\nAsks: dsh (Check)"
+        self.assertEqual(team.post_lint(ask), [])
+        self.assertEqual(list(team.body_asks(ask)), [("dsh", "Check")])
+        self.post("msg_ask", "codex", body=ask)
+        self.post("msg_all", "claude", body="To: all\nHello")
+        batch = json.loads(self.cli("wait", *flags))
+        self.assertIn("msg_ask", batch["text"])
+        self.assertNotIn("msg_person", batch["text"])
+        self.assertEqual(batch["token"], "msg_all")
+        self.cli("stop", *flags)
+        self.assertNotIn(Owner("dsh", sid), enabled_owners(roster))
+        self.assertFalse(self.cli("wait", *flags))
+        self.join("dsh")
+        self.assertEqual(json.loads(self.cli("wait", *flags)), batch)
+        self.cli("ack", *flags, "--token", batch["token"])
+        self.assertNotIn("pending", json.loads((roster / "dsh" / sid / "cursor.json").read_text()))
+        with self.assertRaisesRegex(ValueError, "adapter"):
+            self.cli("start", *flags)
+        post = Mock(stdout=json.dumps({"thread_id": self.thread, "message_id": "msg_sent"}))
+        with patch.object(subprocess, "run", return_value=post) as run, patch.object(sys, "stdin", io.StringIO("Hi")):
+            self.cli("post", *flags, "--key", "fixture")
+        self.assertIn(f"dsh:{sid}", run.call_args.args[0])
 
     def test_idle_append_and_reconnect(self):
         member = team.roster_dir(self.thread) / "codex" / self.ids["codex"]
@@ -866,7 +954,7 @@ class SharedThreadTest(unittest.TestCase):
         for host in team.HOSTS:
             member = team.roster_dir(self.thread) / host / self.ids[host]
             notice = team.wait_batch(member)["text"]
-            if host == "codex":
+            if host not in ("claude", "agy"):
                 self.assertNotIn("multi from", notice)
             else:
                 self.assertIn("multi from person (person) to Claude Code, agy", notice)

@@ -438,7 +438,7 @@ def runtime_and_usage(
         ):
             try:
                 log = Path(registration["log"]).expanduser()
-                if log.is_absolute():
+                if host != "dsh" and log.is_absolute():
                     observations = native_observations(
                         log,
                         host,
@@ -468,7 +468,7 @@ def runtime_and_usage(
                 pending_children = None
                 break
         watcher = None
-        if host == "claude":
+        if host not in team.STALL_WATCH_HOSTS:
             watcher = "session-managed"
         else:
             with suppress(OSError):

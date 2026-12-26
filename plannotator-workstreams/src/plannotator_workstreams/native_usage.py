@@ -60,7 +60,12 @@ def new_node(host: str, session: str, root: str, parent: str | None) -> dict[str
         "session": session,
         "root_id": root,
         "parent_id": parent,
-        "source": {"agy": "planner_response", "claude": "assistant_message", "codex": "thread_token_usage"}[host],
+        "source": {
+            "agy": "planner_response",
+            "claude": "assistant_message",
+            "codex": "thread_token_usage",
+            "dsh": None,
+        }[host],
         "tokens": None,
         "token_scope": "node",
         "cost_usd": None,
@@ -705,6 +710,11 @@ def project_root(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
     rid = f"{host}:{sid}"
     root = new_node(host, sid, rid, None)
+    if host == "dsh":
+        if historical and not inbox_witness:
+            return [], [], set()
+        root["reasons"].append("unsupported_native_usage")
+        return [root], [], set(root["reasons"])
     nodes = {rid: root}
     required = {rid}
     reasons = set()
@@ -984,7 +994,7 @@ def usage_snapshot(
         registered_owners = registered_by_session(
             native_owner(entry.parent.parent.name, entry.parent.name)
             for entry in registrations
-            if entry.parent.parent.name in TOKEN_FIELDS
+            if entry.parent.parent.name in team.HOSTS
         )
         for post in thread.get("messages", []):
             when = stamp(post.get("created_at"))
@@ -993,7 +1003,7 @@ def usage_snapshot(
     for entry in registrations:
         host, sid = entry.parent.parent.name, entry.parent.name
         try:
-            if not native_owner(host, sid) or host not in TOKEN_FIELDS:
+            if not native_owner(host, sid) or host not in team.HOSTS:
                 if historical:
                     continue
                 reasons.add("invalid_registration")
@@ -1020,7 +1030,9 @@ def usage_snapshot(
     # cumulative counters, and interval differences cover their actual endpoints.
     for row in nodes:
         row["meter_scope"] = (
-            "observed_request_sum"
+            None
+            if row["host"] == "dsh"
+            else "observed_request_sum"
             if row["host"] != "codex"
             else "observed_counter_delta"
             if after is not None
@@ -1037,7 +1049,7 @@ def usage_snapshot(
         incomplete_hosts.update(row["host"] for row in inventory if duplicates[row["id"]] > 1)
     totals, output_delegation = {}, {}
     for host, rows in groups.items():
-        common = set(TOKEN_FIELDS[host])
+        common = set(TOKEN_FIELDS.get(host, ()))
         for row in rows:
             common.intersection_update(row["tokens"] or {})
         totals[host] = (

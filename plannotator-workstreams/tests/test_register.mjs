@@ -109,3 +109,5 @@ test('leaves a non-interactive session alone', async () => {
   assert.deepEqual(calls, [])
   assert.deepEqual(logs, [])
 })
+
+import './dsh-adapter.mjs'

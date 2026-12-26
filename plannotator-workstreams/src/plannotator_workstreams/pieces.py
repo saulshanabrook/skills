@@ -17,6 +17,7 @@ from typing import TypedDict
 from . import team
 from .handoffs import Owner, journal_owner, native_owner, registrations
 from .native_idle import stamp
+from .native_session import require_dsh_root
 from .routing_compliance import POLICIES
 from .workstream_model import COMPLETED_STAGES, TRACKED_CLASSES
 
@@ -269,6 +270,8 @@ def validate_piece_input(args: argparse.Namespace, owner: Owner) -> None:
         or args.frozen is None
     ):
         raise ValueError(PIECE_USAGE)
+    if owner.host == "dsh":
+        require_dsh_root(owner.session)
     if native_owner(owner.host, os.environ.get(team.HOSTS[owner.host])) != owner:
         raise ValueError("Use the native session for the selected host")
 

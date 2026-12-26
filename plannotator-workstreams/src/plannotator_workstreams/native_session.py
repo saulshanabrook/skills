@@ -1,11 +1,30 @@
 """Read the launch directory for an exact registered native session."""
 
 import json
+import os
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
+from uuid import UUID
+
+DSH_SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def session_id(host: str, value: str) -> str:
+    """Canonicalize UUID hosts and keep opaque DSH identifiers safe in paths and globs."""
+    if host != "dsh":
+        return str(UUID(value))
+    if not DSH_SESSION.fullmatch(value):
+        raise ValueError("Expected a native DSH session ID")
+    return value
+
+
+def require_dsh_root(session: str) -> None:
+    if not session or session != os.getenv("DSH_SESSION_ID") or session != os.getenv("DSH_WORKSTREAM_ROOT"):
+        raise ValueError("Use the matching root DSH session launched by Workstreams")
 
 
 def _transcript_directory(log: Path, host: str, session: str) -> object:

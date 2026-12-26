@@ -13,6 +13,7 @@ from textwrap import indent
 from urllib.parse import urlencode, urlparse
 
 from . import team
+from .native_session import require_dsh_root, session_id
 from .question_archive import CARD_KEY
 
 REPO = "saulshanabrook/skills"
@@ -130,6 +131,8 @@ def post(thread: str, project: Path, body: str, key: str, *, sessionless: bool =
         if host is None:
             raise ValueError("Run workstream feedback from the coordinator's native agent session.")
         session = os.environ[team.HOSTS[host]]
+        if host == "dsh":
+            require_dsh_root(session_id(host, session))
         result = subprocess.run(
             ["plannotator", "inbox", "call", "--session", f"{team.INBOX_HOSTS[host]}:{session}", "send_message", "-"],
             input=json.dumps(payload),

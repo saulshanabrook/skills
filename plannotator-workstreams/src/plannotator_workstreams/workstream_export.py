@@ -140,7 +140,7 @@ def export_evidence(
                 "id": source,
                 "at": created.isoformat(),
                 "author": "agent" if kind == "agent" else "person" if kind == "person" else "other",
-                "host": owner.host if owner and owner.host in ("codex", "claude", "agy") else None,
+                "host": owner.host if owner and owner.host in team.HOSTS else None,
                 "reply_to": reply if isinstance(reply, str) and reply in known_ids else None,
                 "events": sorted(events[source]),
             }

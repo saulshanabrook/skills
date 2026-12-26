@@ -48,14 +48,21 @@ from .legacy_compat import (
     legacy_capture_fields,
 )
 from .native_idle import stamp
+from .native_session import DSH_SESSION, require_dsh_root, session_id
 from .routing_compliance import CLAUDE_ALIASES, EFFORTS, HOST_REDACTED_CHILD, LEAVES, TABLE_PIN, parse_delegation
 from .session_live import is_session_live
 
 if TYPE_CHECKING:
     from .handoffs import Owner
 
-HOSTS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID"}
-INBOX_HOSTS = {"codex": "codex", "claude": "claude-code", "agy": "antigravity"}
+Host = Literal["codex", "claude", "agy", "dsh"]
+HOSTS = {
+    "codex": "CODEX_THREAD_ID",
+    "claude": "CLAUDE_CODE_SESSION_ID",
+    "agy": "ANTIGRAVITY_CONVERSATION_ID",
+    "dsh": "DSH_SESSION_ID",
+}
+INBOX_HOSTS = {"codex": "codex", "claude": "claude-code", "agy": "antigravity", "dsh": "dsh"}
 THREAD_ID = re.compile(r"msg_[A-Za-z0-9]+")
 STALL_KEY_PREFIX = "workstream-stall/"
 STALL_ADVISORY_SEGMENT = "/advisory/"
@@ -536,7 +543,7 @@ def history_command(args: argparse.Namespace) -> None:
     if args.action == "catch-up":
         if not args.host:
             raise ValueError("Supply --host for a personal reading bookmark")
-        sid = str(UUID(args.session or os.environ.get(HOSTS[args.host]) or ""))
+        sid = session_id(args.host, args.session or os.environ.get(HOSTS[args.host]) or "")
         if args.host == "agy" and args.thread:
             recover_agy_watcher(args.thread, sid, journal)
         scope = json.dumps([str(args.project.resolve()), args.thread, args.host, sid])
@@ -613,6 +620,14 @@ def compact_history_row(cursor: int, message: InboxMessage) -> str:
 
 
 def transcript(host: str, session: str, override: str | Path | None) -> Path:
+    if host == "dsh":
+        session = session_id(host, session)
+        root = Path(os.environ.get("DSH_HOME") or "~/.dsh").expanduser() / "sessions"
+        suffix = (session, "session.v4.jsonl.zstd")
+        matches = [Path(override).expanduser()] if override else list(root.glob("*/" + "/".join(suffix)))
+        if len(matches) != 1 or not matches[0].is_file() or matches[0].resolve().parts[-2:] != suffix:
+            raise ValueError("Pass --log with the current DSH session.v4.jsonl.zstd")
+        return matches[0].resolve(strict=True)
     if override:
         path = Path(override).expanduser().resolve(strict=True)
     elif host == "codex":
@@ -676,9 +691,14 @@ def scan(
 
 
 ADDRESS_LINE = re.compile(r"To:([^\r\n]*)", re.IGNORECASE)
-ADDRESS_ALIASES = {"codex": {"codex"}, "claude": {"claude", "claude code"}, "agy": {"agy", "antigravity"}}
+ADDRESS_ALIASES = {
+    "codex": {"codex"},
+    "claude": {"claude", "claude code"},
+    "agy": {"agy", "antigravity"},
+    "dsh": {"dsh"},
+}
 POST_LINT_RECIPIENTS = {"all", "person"}.union(*ADDRESS_ALIASES.values())
-ASK = re.compile(r"(claude|codex|agy|antigravity)\s*\(([^()]+)\)", re.IGNORECASE)
+ASK = re.compile(r"(claude|codex|agy|antigravity|dsh)\s*\(([^()]+)\)", re.IGNORECASE)
 ADDRESS_CANDIDATE = re.compile(r" {0,3}(?:\*\*)?To(?:\*\*)?[ \t]*:", re.IGNORECASE)
 DECISION_LINE = re.compile(
     rf"^(?:{model.DECISION}:|`{model.DECISION}:`|`{model.DECISION}`:)[ \t]+(.+)$",
@@ -723,7 +743,7 @@ DELEGATION_DIAGNOSTICS = {
 LINK_HEADER_START = re.compile(rf"({'|'.join(model.LINK_MARKERS)}):", re.IGNORECASE)
 RECORD_HEADER = re.compile(LINK_HEADER_START.pattern + r"[ \t]+(.+)", re.IGNORECASE)
 HISTORICAL_HEADER = re.compile(rf"({'|'.join(HISTORICAL_LINK_MARKERS)}):[ \t]+(.+)", re.IGNORECASE)
-ROUND_OWNER = rf"(?:{'|'.join(HOSTS)})/[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}"
+ROUND_OWNER = rf"(?:(?:codex|claude|agy)/[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}|dsh/{DSH_SESSION.pattern})"
 ROUND_HEADER = re.compile(rf"(Piece round|Synthesis):[ \t]+({ROUND_OWNER}(?:,[ \t]*{ROUND_OWNER})*)", re.IGNORECASE)
 SHIPPED_SUMMARY = re.compile(rf"{model.SHIPPED}:[ \t]+\S", re.IGNORECASE)
 REVIEW_CLAIM = re.compile(r"\b(?:independent(?:ly)?|same-family|fresh child) review(?:ed)?\b", re.IGNORECASE)
@@ -763,7 +783,7 @@ CLOSE_LINE = re.compile(r"closed:[ \t]+(.+)", re.IGNORECASE)
 REOPEN_LINE = re.compile(r"reopened:[ \t]+(\S.*)", re.IGNORECASE)
 AIM_LINE = re.compile(r"Aim:[ \t]+(\S.*)", re.IGNORECASE)
 CRITERION_BULLET = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
-HOST_LABEL = re.compile(r"^\*\*(codex|claude|agy):\*\*(?:[ \t]+|\r?\n|$)")
+HOST_LABEL = re.compile(rf"^\*\*({'|'.join(HOSTS)}):\*\*(?:[ \t]+|\r?\n|$)")
 
 
 @dataclass
@@ -2213,7 +2233,7 @@ def notices(
             if recipients and session not in recipients:
                 continue
             # Plannotator owns native replies and explicitly waking tags for their recipients.
-            native_reply = host in ("codex", "claude") and target_session == session
+            native_reply = host in ("codex", "claude", "dsh") and target_session == session
             if (
                 native_reply
                 or (delivery.get("state") == "delivered" and delivery.get("session") == session)
@@ -2266,7 +2286,19 @@ def wait_batch(
                 fflags=select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME,
             )
         )
-        kq.control(events, 0, 0)
+        if reg["host"] == "dsh":
+            # The TUI can exit without disposing its adapter. A launcher (uv)
+            # may sit between the TUI and this wait process.
+            pid = int(os.environ.get("WORKSTREAM_DSH_PID", os.getppid()))
+            if pid <= 1:
+                return None
+            events.append(
+                select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)
+            )
+        try:
+            kq.control(events, 0, 0)
+        except ProcessLookupError:
+            return None
         while (member / "enabled").exists():
             if should_reload is not None:
                 should_reload()
@@ -2329,8 +2361,10 @@ def wait_batch(
                     return state["pending"]
                 if posts:
                     continue
-            observed = kq.control(None, 2, RELOAD_POLL_SECONDS if should_reload is not None else None)
-            if any(ev.fflags & (select.KQ_NOTE_RENAME | select.KQ_NOTE_DELETE) for ev in observed):
+            observed = kq.control(None, len(events), RELOAD_POLL_SECONDS if should_reload is not None else None)
+            if any(
+                ev.fflags & (select.KQ_NOTE_RENAME | select.KQ_NOTE_DELETE | select.KQ_NOTE_EXIT) for ev in observed
+            ):
                 break
     return None
 
@@ -2653,11 +2687,11 @@ class ThreadOptions:
     body_file: Annotated[Path | None, Parameter(metavar="FILE", help="Read a body from FILE instead of stdin")] = None
     quiet: Annotated[bool, Parameter(help="Suppress a confirmed post receipt on stdout")] = False
     force: Annotated[bool, Parameter(help="Send without the pre-send lint check")] = False
-    host: Literal["codex", "claude", "agy"] | None = None
-    session: Annotated[str | None, Parameter(metavar="UUID", help="Defaults to the current native session")] = None
+    host: Host | None = None
+    session: Annotated[str | None, Parameter(metavar="ID", help="Defaults to the current native session")] = None
     project: Annotated[Path | None, Parameter(help="Inbox project directory")] = None
     log: Annotated[str | None, Parameter(metavar="PATH", help="Override the native transcript path")] = None
-    peer: Literal["codex", "claude", "agy"] | None = None
+    peer: Host | None = None
     token: Annotated[str | None, Parameter(help="Token from the delivered batch")] = None
     child: Annotated[str | None, Parameter(metavar="ID", help="Native child UUID or Claude agent ID")] = None
     await_join: Annotated[bool, Parameter(help="Wait for the session to register before reading delivery")] = False
@@ -2993,7 +3027,7 @@ def main() -> None:
     if a.action == "subscriptions":
         if not a.host:
             usage_error("Supply --host")
-        session = str(UUID(a.session or os.environ.get(HOSTS[a.host]) or ""))
+        session = session_id(a.host, a.session or os.environ.get(HOSTS[a.host]) or "")
         enabled = workstreams_state_dir().glob(f"msg_*/{a.host}/{session}/enabled")
         print(json.dumps(sorted(path.parents[2].name for path in enabled)))
         return
@@ -3008,7 +3042,7 @@ def main() -> None:
                 continue
             enabled = (file.parent / "enabled").exists()
             watcher = "session-managed" if enabled else "stopped"
-            if reg["host"] != "claude":
+            if reg["host"] in STALL_WATCH_HOSTS:
                 watcher = watcher_status(file.parent)
             rows.append(reg | {"registered_for_delivery": enabled, "watcher": watcher})
         if a.action == "peer-log":
@@ -3023,13 +3057,15 @@ def main() -> None:
         return
     host = a.host
     if not host:
-        raise ValueError("Set --host to codex, claude, or agy")
+        raise ValueError("Set --host to codex, claude, agy, or dsh")
     try:
-        session = str(UUID(a.session or os.environ.get(HOSTS[host]) or ""))
+        session = session_id(host, a.session or os.environ.get(HOSTS[host]) or "")
     except ValueError:
         if a.action == "piece":
             usage_error("Use the native session for the selected host")
         raise
+    if host == "dsh" and a.action in ("join", "post", "wait", "ack"):
+        require_dsh_root(session)
     member = task / host / session
     if a.action == "piece":
         from .handoffs import Owner
@@ -3080,7 +3116,10 @@ def main() -> None:
                 ),
             )
             (member / "enabled").touch()
-        print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
+        if host == "dsh":
+            print("Registered dsh. The TUI manages delivery. Read existing messages with catch-up.")
+        else:
+            print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
     elif a.action == "post":
         reg = json.loads((member / "registration.json").read_text())
         if (reg.get("thread"), reg.get("host"), reg.get("session")) != (a.thread, host, session):
@@ -3151,7 +3190,7 @@ def main() -> None:
             raise ValueError("Specify --token from the delivered batch")
         acknowledge(member, a.token)
     elif a.action == "wait":
-        if a.await_join:
+        if a.await_join and host != "dsh":
             while not (member / "registration.json").exists():
                 time.sleep(1)
         enabled = member / "enabled"
@@ -3161,7 +3200,11 @@ def main() -> None:
             if batch:
                 print(json.dumps({"token": batch.get("token"), "text": batch["text"]}))
                 return
+            if host == "dsh":
+                return  # The TUI exited or will re-arm wait on a registration change.
     elif a.action in ("start", "serve"):
+        if host == "dsh":
+            raise ValueError("DSH delivery is managed by the Workstreams TUI adapter")
         if host == "claude":
             raise ValueError("Use the Claude session background wait or the Claude plugin")
         if not (member / "enabled").is_file():

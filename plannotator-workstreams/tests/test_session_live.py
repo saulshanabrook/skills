@@ -57,6 +57,19 @@ class SessionLiveTest(unittest.TestCase):
             registration = self.registration("agy", self.root / "custom.jsonl")
             self.assertTrue(is_session_live(registration))
 
+    def test_dsh_uses_current_mounted_sessions_and_ignores_exited_owners(self):
+        with patch.dict(os.environ, HOME=str(self.root)):
+            registration = self.registration("dsh", self.root / "session.v4.jsonl.zstd")
+            self.assertFalse(is_session_live(registration))
+            ledger = self.root / ".dsh-tui/session-mounts.json"
+            ledger.parent.mkdir()
+            owner = {"pid": os.getpid(), "startedAt": 1234, "sessionIds": ["other", self.session]}
+            ledger.write_text(json.dumps({"version": 1, "owners": [owner]}))
+            self.assertTrue(is_session_live(registration))
+            self.assertFalse(is_session_live(registration | {"session": "stale"}))
+            with patch.object(os, "kill", side_effect=ProcessLookupError):
+                self.assertFalse(is_session_live(registration))
+
     def test_claude_needs_matching_native_session_and_process_start(self):
         root = self.root / "custom-claude"
         registration = self.registration("claude", root / "projects" / "checkout" / f"{self.session}.jsonl")

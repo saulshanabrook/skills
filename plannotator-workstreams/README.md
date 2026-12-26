@@ -1,6 +1,6 @@
 # Plannotator Workstreams
 
-**Run Codex, Claude Code, and Antigravity together on one task.** Workstreams builds on iTerm2, [Plannotator](https://plannotator.ai), and each agent's native CLI to add three lightweight pieces:
+**Run Codex, Claude Code, Antigravity and optional DeepSeek Harness together on one task.** Workstreams builds on iTerm2, [Plannotator](https://plannotator.ai), and each agent's native CLI to add three lightweight pieces:
 
 - **Quiet, targeted peer wakes** across resumable local sessions (`To:`)
 - **Lightweight decision and delivery headers** read directly from Plannotator Inbox—no separate ledger files
@@ -29,6 +29,8 @@ brew install saulshanabrook/skills/plannotator-workstreams
 
 Check `workstream --version` once installed. *(Developing from a local checkout instead of Homebrew? Run `uv tool install -e ./plannotator-workstreams --managed-python --python 3.15.2`.)*
 
+**Optional DeepSeek Harness (DSH).** Default launches include `dsh` when found on PATH. Set up `dsh --profile dsh-tui` with Luminal Slow and the Plannotator plugin before using it. This sends task context to Luminal and incurs API charges. Use explicit `--host` selections to leave it out. See [DSH setup and permissions](docs/reference.md#deepseek-harness).
+
 ### 2. Link skills and turn on Plannotator Inbox
 
 ```sh
@@ -37,7 +39,7 @@ plannotator inbox --open
 ```
 
 - Setup checks Plannotator Inbox status and allows a stopped Inbox. Run `plannotator inbox --open` before `workstream doctor` or a live `workstream start`. Workstreams does not require Ghost support.
-- `workstream setup` symlinks `plannotator-workstreams` into `~/.agents/skills/` for Codex and Antigravity and installs the Claude Code plugin (`plannotator-workstreams@workstreams-local`).
+- `workstream setup` symlinks `plannotator-workstreams` into `~/.agents/skills/` for Codex, Antigravity and DeepSeek Harness and installs the Claude Code plugin (`plannotator-workstreams@workstreams-local`).
 - `plannotator inbox --open` starts the local Inbox server and connects MCP for Codex and Antigravity. If you use Claude Code, install Plannotator's Claude plugin once: `claude plugin install plannotator --marketplace backnotprop/plannotator --scope user`.
 
 ### 3. Verify your setup
@@ -165,7 +167,7 @@ flowchart TD
 | Layer | Reused unchanged | Added by Workstreams |
 | --- | --- | --- |
 | **Workspace** | iTerm2 split panes and tabs | `workstream start` / `pause` / `resume` launches and reopens each host in its saved directory |
-| **Agent harnesses** | Codex, Claude Code, and Antigravity's native subagents and tools | Disjoint write sets, single publisher, and quiet `To:` peer wakes |
+| **Agent harnesses** | Native subagents and tools on each host | Disjoint write sets, single publisher, and quiet `To:` peer wakes |
 | **Shared record** | Plannotator Inbox threads, `:::question` cards, attachments, and `steps` | Topic → decision → implementation conventions and compact `workstream status` diagnostics |
 
 Intake matches ceremony to uncertainty: clear fixes (`FIX`) go straight to their owner, formed shared proposals (`CONSENT`) go straight to consent, and open design choices (`EXPLORE`) run a time-boxed **Proposal Forming** round (`Driver → Dimensions → Pieces → Proposal → Consent`) before coding:

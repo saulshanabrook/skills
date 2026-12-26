@@ -521,7 +521,7 @@ def quota_detail(result: ProviderQuota, now: datetime, *, host: str, include_bad
 
 
 def cached_quota(now: datetime) -> dict[str, dict[str, object]]:
-    return {host: quota_detail(read_cached_quota(host, now), now, host=host, include_badge=True) for host in team.HOSTS}
+    return {host: quota_detail(read_cached_quota(host, now), now, host=host, include_badge=True) for host in SOURCES}
 
 
 def collect_quota(host: str, *, cache_unknown: bool) -> ProviderQuota:

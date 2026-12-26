@@ -57,6 +57,10 @@ Documentation checked 2026-12-23. Different-model children do not inherit parent
 ### Antigravity
 Checked 2026-12-21 on Antigravity CLI 1.6.1. Use abstract tiers by default and request named child models such as Gemini Helium only when the person explicitly asks. Mechanical falls back to `flash` and Bounded to `pro`. Deep uses `pro`. Frontier uses `inherit` only with a verified `gemini-4-neon-high` coordinator.
 
+### DeepSeek Harness (`dsh`)
+
+Use `luminal/deepseek-slow` for the root and at most two concurrent fresh `subagent` children. Delegate only Mechanical or Bounded work. Use checks, counterexamples and disjoint edits. Escalate harder work to the relevant host. DSH participates in consent and blind rounds. Its reviews supplement required independent clearance. Never use a fork for independent work. Do not use agent teams, nested delegation or an alternate backend. Report unobserved usage as unknown.
+
 ### Never request
 - Full-history fork (Codex or Claude) with model/effort overrides.
 - Full Claude model ID instead of alias in `Agent`.

@@ -1,6 +1,7 @@
 """Prepare and inspect a first Workstreams installation."""
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -9,7 +10,6 @@ from . import team
 
 SKILL = "plannotator-workstreams"
 CLAUDE_PLUGIN = f"{SKILL}@workstreams-local"
-HOST_TOOLS = {"codex": "codex", "claude": "claude", "agy": "agy"}
 
 
 def require_inbox(*, allow_stopped: bool = False) -> None:
@@ -30,16 +30,16 @@ def setup(hosts: tuple[str, ...], source: Path | None) -> None:
     source = source.expanduser().absolute() if source is not None else team.skill_root()
     if not (source / "SKILL.md").is_file():
         raise ValueError("Workstreams skill files are missing. Install with Homebrew or pass --skill-dir to setup.")
-    hosts = hosts or tuple(host for host, executable in HOST_TOOLS.items() if shutil.which(executable))
+    hosts = hosts or tuple(host for host in team.HOSTS if shutil.which(host))
     if not hosts:
         raise ValueError("Install at least one agent CLI, then rerun workstream setup.")
     for host in hosts:
-        if not shutil.which(HOST_TOOLS[host]):
-            raise ValueError(f"Install the {HOST_TOOLS[host]} CLI or omit --host {host}.")
+        if not shutil.which(host):
+            raise ValueError(f"Install the {host} CLI or omit --host {host}.")
     if "claude" in hosts and not (source / ".claude-plugin" / "marketplace.json").is_file():
         raise ValueError("The Workstreams Claude plugin is missing from the selected skill directory.")
     require_inbox(allow_stopped=True)
-    if set(hosts) & {"codex", "agy"}:
+    if set(hosts) & {"codex", "agy", "dsh"}:
         target = Path.home() / ".agents" / "skills" / SKILL
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -70,16 +70,16 @@ def doctor(hosts: tuple[str, ...]) -> bool:
         if not found:
             failed.append(executable)
         print(f"{'OK' if found else 'Missing'}  {executable} on PATH")
-    hosts = hosts or tuple(host for host, executable in HOST_TOOLS.items() if shutil.which(executable))
+    hosts = hosts or tuple(host for host in team.HOSTS if shutil.which(host))
     if not hosts:
         failed.append("agent CLI")
-        print("Missing  an agent CLI. Install codex, claude or agy.")
+        print("Missing  an agent CLI. Install codex, claude, agy or dsh.")
     for host in hosts:
-        found = shutil.which(HOST_TOOLS[host])
+        found = shutil.which(host)
         if not found:
             failed.append(host)
-        print(f"{'OK' if found else 'Missing'}  {HOST_TOOLS[host]} on PATH")
-    if set(hosts) & {"codex", "agy"}:
+        print(f"{'OK' if found else 'Missing'}  {host} on PATH")
+    if set(hosts) & {"codex", "agy", "dsh"}:
         linked = (Path.home() / ".agents" / "skills" / SKILL / "SKILL.md").is_file()
         if not linked:
             failed.append("agent skill")
@@ -107,6 +107,13 @@ def doctor(hosts: tuple[str, ...]) -> bool:
         else:
             failed.append(f"{host} Inbox MCP")
             print(f"Unverified  {host} Inbox MCP. Run plannotator inbox --open to connect it.")
+    if "dsh" in hosts and shutil.which("dsh"):
+        profile = Path(os.getenv("DSH_HOME") or "~/.dsh").expanduser() / "profiles/dsh-tui"
+        if (profile / "cordis.yml").is_file():
+            print("OK  DSH dsh-tui profile")
+        else:
+            failed.append("dsh-tui")
+            print(f"Missing  DSH profile at {profile}. Set up dsh-tui before launching dsh.")
     if "claude" in hosts and shutil.which("claude"):
         try:
             plugins = json.loads(subprocess.check_output(["claude", "plugin", "list", "--json"], timeout=5))

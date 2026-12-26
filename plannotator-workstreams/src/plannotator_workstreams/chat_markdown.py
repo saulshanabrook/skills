@@ -19,6 +19,7 @@ HOST_NAMES = {
     "claude": "Claude Code",
     "claude-code": "Claude Code",
     "codex": "Codex",
+    "dsh": "DSH",
 }
 TRANSPORT = re.compile(
     r"^(?:\*\*)?(?:Topic|Applies|Ref|Reach|Review|Implements|Piece round|Synthesis|Asks|Handoff|Delegation|"

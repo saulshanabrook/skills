@@ -6,10 +6,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from stat import S_ISREG
-from uuid import UUID
 
 from . import team
 from .legacy_compat import LEGACY_NATIVE_HOSTS
+from .native_session import session_id
 
 HANDOFF_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 ACTIONS = ("accept", "deliver")
@@ -39,7 +39,8 @@ def native_owner(host: object, session: object) -> Owner | None:
     if not isinstance(host, str) or host not in HOST_ALIASES or not isinstance(session, str):
         return None
     try:
-        return Owner(HOST_ALIASES[host], str(UUID(session)))
+        host = HOST_ALIASES[host]
+        return Owner(host, session_id(host, session))
     except ValueError:
         return None
 

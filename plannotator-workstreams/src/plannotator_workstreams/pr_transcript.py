@@ -46,7 +46,7 @@ CREDENTIAL = re.compile(
 )
 BRACKET_LABEL = re.compile(r"\[((?:\\.|[^\[\]\\]){1,999})\]")
 PIECE_RECEIPT = re.compile(
-    rf"\A\*\*(?:codex|claude|agy):\*\* Topic: [^\n]+\nPiece: {team.THREAD_ID.pattern}\n"
+    rf"\A\*\*(?:{'|'.join(team.HOSTS)}):\*\* Topic: [^\n]+\nPiece: {team.THREAD_ID.pattern}\n"
     r"Frozen return: `[^\n`]+` \(SHA-256 [0-9a-f]{64}\)\n\n"
 )
 
