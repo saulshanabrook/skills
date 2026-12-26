@@ -6,11 +6,13 @@ from plannotator_workstreams import onboarding
 
 
 @pytest.fixture
-def inbox(monkeypatch):
+def inbox(monkeypatch, tmp_path):
     status = {"state": "running", "running": True, "port": 12345}
     server = {}
 
     def run(command, **kwargs):
+        if command == ["plannotator", "data-dir"]:
+            return str(tmp_path)
         if command == ["codex", "mcp", "get", "plannotator-inbox", "--json"]:
             return json.dumps(server)
         assert command == ["plannotator", "inbox", "status", "--json"]
@@ -105,7 +107,9 @@ def test_dsh_doctor_requires_installed_profile_bundles_and_saved_slow_route(tmp_
         output = capsys.readouterr().out
         assert "select luminal/deepseek-slow" in output and "private data" not in output
     route.write_text(json.dumps({"provider": "luminal", "model": "deepseek-slow"}))
-    monkeypatch.setenv("PLANNOTATOR_DATA_DIR", str(tmp_path))
+    legacy = tmp_path / ".plannotator"
+    legacy.mkdir(exist_ok=True)
+    (legacy / "config.json").write_text('{"inboxTool":true}')
     monkeypatch.delenv("PLANNOTATOR_INBOX_TOOL", raising=False)
     config = tmp_path / "config.json"
     for switch in (False, {"dsh": False}, {"codex": True}, "on", None):

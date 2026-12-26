@@ -41,13 +41,15 @@ def dsh_issues() -> list[str]:
     switch = os.getenv("PLANNOTATOR_INBOX_TOOL", "").strip().lower()
     enabled = switch in {"1", "true", "on"}
     if not enabled and switch not in {"0", "false", "off", "disabled"}:
-        config = Path(os.getenv("PLANNOTATOR_DATA_DIR") or "~/.plannotator").expanduser() / "config.json"
         try:
-            value = json.loads(config.read_text())["inboxTool"]
+            root = Path(subprocess.check_output(["plannotator", "data-dir"], text=True, timeout=2).strip())
+            if not root.is_absolute():
+                raise ValueError("Missing absolute Plannotator data directory")
+            value = json.loads((root / "config.json").read_text())["inboxTool"]
             if isinstance(value, dict):
                 value = value.get("dsh")
             enabled = value is True or isinstance(value, str) and value.strip().lower() in {"1", "true"}
-        except OSError, ValueError, TypeError, KeyError:
+        except OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError:
             enabled = False
     if not enabled:
         issues.append("enable inboxTool.dsh in Plannotator")
