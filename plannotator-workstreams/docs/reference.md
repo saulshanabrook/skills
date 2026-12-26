@@ -99,7 +99,7 @@ On a Mac with `dsh` on PATH, prepare the `dsh-tui` profile with `@plannotator/ds
 
 Workstreams supplies a launch-only Cordis patch. It binds the root shell to the thread, checks the model before dispatch and handles peer notifications through `wait` and `ack`. The installed profile stays unchanged. A different saved route can prevent a turn. Check the selected model and the session being resumed before retrying. An existing non-Slow session may need a fresh start. In-pane `/new` or `/rewind` leaves the bound session. Resume the registered session for peer delivery. Plannotator handles direct replies independently. The model guard covers DSH model streams. Tools such as `web_search` may make separate provider requests if other credentials are configured.
 
-Tested with DSH 0.3.0-rc.5 and dsh-tui 0.21.4. The adapter records activity from root and subagent status events for stall detection. Missing, stale or offline evidence leaves activity unknown. DSH maintains its own installation. Workstreams does not update DSH or infer quota, token usage or idle time from its compressed transcripts.
+Tested with DSH 0.3.0-rc.5 and dsh-tui 0.21.4. This TUI version omits peer relays from scrollback and resume previews. The adapter records activity from root and subagent status events for stall detection. Missing, stale or offline evidence leaves activity unknown. DSH maintains its own installation. Workstreams does not update DSH or infer quota, token usage or idle time from its compressed transcripts.
 
 ## Compact status and JSON output
 

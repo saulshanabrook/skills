@@ -104,6 +104,8 @@ fi
   assert.equal(JSON.parse(readFileSync(activity)).status, 'idle')
   writeFileSync(enabled, '')
   await until(() => messages.length)
+  assert.equal(messages[0].role, 'user')
+  assert.deepEqual(messages[0].source, {kind:'plannotator-workstreams', form:'relay'})
   const claim = hooks['agent/inbox/claimed']
   hooks['agent/inbox/discarded']({agent,message:messages[0]})
   assert.match(warnings.pop(), /discarded/)

@@ -66,7 +66,7 @@ function subscribe(agent, thread, busyChildren, warn) {
     pending.sent = true;
     try {
       agent.followup({
-        id: pending.id, role: "user", source: { kind: "user" },
+        id: pending.id, role: "user", source: { kind: "plannotator-workstreams", form: "relay" },
         content: [{ type: "text", text: pending.text }],
       });
     } catch {
