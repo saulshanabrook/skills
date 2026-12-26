@@ -36,7 +36,7 @@ from .native_idle import (
     stamp,
 )
 from .pieces import PendingPieceRound, pending_piece_rounds
-from .session_live import is_session_live
+from .session_live import dsh_mount_pid, is_session_live
 from .startup_health import startup_findings
 from .workstream_model import (
     COMPLETED_STAGES,
@@ -390,6 +390,7 @@ def runtime_and_usage(
     capture_root: bool = False,
     data_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
+    now = now or datetime.now(UTC)
     sessions = []
     root = (thread.get("project") or {}).get("root")
     project = Path(root).resolve() if isinstance(root, str) and root else None
@@ -415,7 +416,12 @@ def runtime_and_usage(
         except OSError, ValueError, TypeError, KeyError:
             continue
         try:
-            presence = "live" if is_session_live(registration) else "offline"
+            mount = None
+            if host == "dsh":
+                mount = dsh_mount_pid(session)
+                presence = "live" if mount else "offline"
+            else:
+                presence = "live" if is_session_live(registration) else "offline"
         except OSError, ValueError, TypeError, KeyError:
             presence = "unknown"
         cursor_bytes = None
@@ -438,7 +444,27 @@ def runtime_and_usage(
         ):
             try:
                 log = Path(registration["log"]).expanduser()
-                if host != "dsh" and log.is_absolute():
+                if host == "dsh":
+                    if presence == "live":
+                        state = json.loads((path.parent / "activity.json").read_text())
+                        at, seen = stamp(state["at"]), stamp(state["seen"])
+                        if (
+                            state["pid"] == mount
+                            and at
+                            and seen
+                            and at <= seen <= now
+                            and (now - seen).total_seconds() <= 60
+                        ):
+                            if state["status"] == "idle":
+                                idle = {"kind": "dsh_idle", "at": at.isoformat()}
+                                observations = {
+                                    "idle_completion": idle,
+                                    "completion": idle,
+                                    "progress_at": at.isoformat(),
+                                }
+                            elif state["status"] == "working":
+                                observations = {"working": True, "progress_at": at.isoformat()}
+                elif log.is_absolute():
                     observations = native_observations(
                         log,
                         host,

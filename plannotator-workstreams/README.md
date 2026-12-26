@@ -29,7 +29,7 @@ brew install saulshanabrook/skills/plannotator-workstreams
 
 Check `workstream --version` once installed. *(Developing from a local checkout instead of Homebrew? Run `uv tool install -e ./plannotator-workstreams --managed-python --python 3.15.2`.)*
 
-**Optional DeepSeek Harness (DSH).** Default launches include `dsh` when found on PATH. Set up `dsh --profile dsh-tui` with Luminal Slow and the Plannotator plugin before using it. This sends task context to Luminal and incurs API charges. Use explicit `--host` selections to leave it out. See [DSH setup and permissions](docs/reference.md#deepseek-harness).
+**Optional DeepSeek Harness (DSH).** Default launches include a configured `dsh` on PATH. An incomplete setup prints a skip reason. Set up `dsh --profile dsh-tui` with Luminal Slow and the Plannotator plugin before using it. This sends task context to Luminal and incurs API charges. Use explicit `--host` selections to leave it out. See [DSH setup and permissions](docs/reference.md#deepseek-harness).
 
 ### 2. Link skills and turn on Plannotator Inbox
 

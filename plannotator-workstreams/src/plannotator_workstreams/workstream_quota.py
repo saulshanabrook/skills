@@ -20,7 +20,7 @@ from typing import Literal
 from . import team
 from .native_idle import stamp
 
-SOURCES = {"codex": "Codex app-server", "agy": "agy usage", "claude": "Claude status line cache"}
+SOURCES = {"codex": "Codex app-server", "claude": "Claude status line cache", "agy": "agy usage"}
 PROVIDER_TIMEOUT = 3.0
 REFRESH_INTERVAL = timedelta(minutes=5)
 MAX_BYTES = 256 * 1024

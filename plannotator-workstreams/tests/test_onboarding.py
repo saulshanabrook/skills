@@ -75,3 +75,40 @@ def test_setup_rejects_unverified_status(monkeypatch, output):
     monkeypatch.setattr(onboarding.subprocess, "check_output", lambda *a, **kw: output)
     with pytest.raises(ValueError, match="plannotator inbox --open"):
         onboarding.require_inbox(allow_stopped=True)
+
+
+def test_dsh_doctor_requires_installed_profile_bundles_and_saved_slow_route(tmp_path, monkeypatch, capsys, inbox):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "custom"))
+    monkeypatch.setattr(onboarding.shutil, "which", lambda name: name)
+    linked = tmp_path / ".agents" / "skills" / onboarding.SKILL
+    linked.mkdir(parents=True)
+    (linked / "SKILL.md").touch()
+    assert not onboarding.doctor(("dsh",))
+    text = capsys.readouterr().out
+    assert all(name in text for name in ("dsh-tui", "luminal/deepseek-slow", "@plannotator/dsh"))
+    profile = tmp_path / "custom/profiles/dsh-tui"
+    profile.mkdir(parents=True)
+    (profile / "cordis.yml").touch()
+    bundles = ["@deepseek-ai/dsh-base", "@deepseek-harness-tui/dsh-tui", "@plannotator/dsh"]
+    manifest = profile / "package.json"
+    manifest.write_text(json.dumps({"dsh": {"profile": {"bundles": bundles}}}))
+    for package in bundles:
+        directory = profile / "node_modules" / package
+        directory.mkdir(parents=True)
+        (directory / "cordis.patch.yml").touch()
+    route = tmp_path / ".dsh-tui/model.json"
+    route.parent.mkdir()
+    for wrong in ('{"provider": "luminal", "model": "deepseek-fast"}', '{"provider":"private data"', "[]"):
+        route.write_text(wrong)
+        assert not onboarding.doctor(("dsh",))
+        output = capsys.readouterr().out
+        assert "select luminal/deepseek-slow" in output and "private data" not in output
+    route.write_text(json.dumps({"provider": "luminal", "model": "deepseek-slow"}))
+    assert onboarding.doctor(("dsh",))
+    plugin = profile / "node_modules/@plannotator/dsh/cordis.patch.yml"
+    plugin.unlink()
+    assert onboarding.dsh_issues() == ["install @plannotator/dsh in dsh-tui"]
+    plugin.touch()
+    manifest.write_text(json.dumps({"dsh": {"profile": {"bundles": bundles[:-1]}}}))
+    assert onboarding.dsh_issues() == ["install @plannotator/dsh in dsh-tui"]

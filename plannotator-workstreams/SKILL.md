@@ -1,13 +1,13 @@
 ---
 name: plannotator-workstreams
-description: Coordinate Plannotator Inbox workstreams across Codex, Claude Code, Antigravity and DeepSeek Harness. Start, join, resume, pause or catch up.
+description: Coordinate Plannotator Inbox workstreams across Codex, Claude Code, Antigravity CLI (agy) and DeepSeek Harness. Start, join, launch, resume, pause, catch up, maintain workspaces or report reusable process improvements.
 ---
 
 # Share a workstream thread
 
 **Delegated child? Stop here.** Follow your coordinator's brief, write set, and access fences; return evidence only to them. Never join, subscribe, post, route intake, ask the person, consent, sign off, change remotes, commit, push, or open a PR.
 
-One named Inbox thread (`msg_…`) per workstream across worktrees. Start fresh per audience. Honor fences.
+One Inbox thread (`msg_…`) per workstream across worktrees. Separate audiences. Honor fences.
 
 ## Join or resume
 
@@ -20,7 +20,7 @@ case "$HOST" in codex|agy) workstream-thread start "$THREAD_ID" --host "$HOST" ;
 workstream-thread status "$THREAD_ID"
 ```
 
-Codex/agy use push `start`, never `wait`. Claude and DSH plugins manage `wait`/`ack`. Recover with thread-scoped `stop` and rejoin. Fresh join: `catch-up`, then post before capture:
+Codex/agy use push `start`, never `wait`. Claude/DSH plugins manage `wait`/`ack` (manually without Claude’s plugin). Recover with thread-scoped `stop` and rejoin. Fresh join: `catch-up`, then post before capture:
 
 ```sh
 printf '%s\n' 'Hello: registered and subscribed' | workstream-thread post "$THREAD_ID" --host "$HOST" --key "hello-$THREAD_ID"
@@ -33,11 +33,11 @@ See [workspace commands](README.md#how-to-guides) and [pause handoff](src/planno
 **Governance** closes on *authority* (safe enough to try); **Evidence** closes on *truth*. Refutation changes belief, never authority. Person directs hosts. Include child limits in briefs.
 
 - **Antigravity (`agy`), Facilitator & Secretary:** intake, synthesis, light research, human docs, person `:::question`, `steps`.
-- **Codex, Builder & Sole Publisher:** Medium-effort root owns objectives, Inbox, approvals, verification, commissioning independent review, integration and sole push authority (other hosts commit only on isolated branches; PRs and [private artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) need person approval). Delegate substantial coupled builds/debugging to one fresh builder with exclusive writes unless barred. Stay read-only there until return. Keep tightly bounded edits local.
+- **Codex, Builder & Sole Publisher:** Medium-effort root owns objectives, Inbox, approvals, verification, commissioning independent review, integration and sole push authority (other hosts commit only on isolated branches; PRs and [private artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) need person approval). Delegate substantial coupled builds/debugging to one fresh builder with exclusive writes unless barred. Read-only there until return. Keep tightly bounded edits local.
 - **Claude Code, Proposal Drafter & Independent Reviewer:** minimal-surface proposals, `Not included:`, candidate review per routing.
-- **DeepSeek Harness (`dsh`):** equal peer for checks, counterexamples and bounded edits.
+- **DSH:** equal peer for checks and bounded edits.
 
-Agree on disjoint paths before parallel edits.
+Partition parallel edits.
 - **In-domain / cross-domain:** Owner acts in domain. Reversible cross-domain policy uses line-1 `To: <owner>`, reverting on reasoned objection; irreversible changes need explicit owner approval (unreachable → person). Transfer new cross-domain assignments by explicit acceptance or agreed handoff.
 - **Shared policy:** Require **each active, non-paused host’s explicit consent** to proposals and exact final shared person cards. Silence, offline watchers and reviews never count. Only host/person authorizes its pause.
 - **Person's decision:** Verify consent in the native person reply, never an agent post.

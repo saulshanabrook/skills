@@ -95,11 +95,11 @@ By default, direct messages to **Antigravity (`agy`)** in Plannotator Inbox and 
 
 ### DeepSeek Harness
 
-On a Mac with `dsh` on PATH, prepare the `dsh-tui` profile with `@plannotator/dsh`, enable Plannotator's `inboxTool.dsh`, configure the Luminal credential `LUMINAL_API_KEY` in DSH and select `luminal/deepseek-slow`. Workstreams launches DSH with full access. Project context can go to [Luminal](https://www.luminal.com/pricing) at API rates. Test an explicit subset with `workstream start 'Example' --host codex --host dsh --dry-run`. Existing rosters keep their members on resume.
+On a Mac with `dsh` on PATH, prepare the `dsh-tui` profile with `@plannotator/dsh`, enable Plannotator's `inboxTool.dsh`, configure the Luminal credential `LUMINAL_API_KEY` in DSH and select `luminal/deepseek-slow`. Default launches skip an incomplete setup. Explicit `--host dsh` requires it. Workstreams launches DSH with full access and pins the native DSH backend even after a kernel switch. Project context can go to [Luminal](https://www.luminal.com/pricing) at API rates. Test an explicit subset with `workstream start 'Example' --host codex --host dsh --dry-run`. Existing rosters keep their members on resume.
 
-Workstreams supplies a launch-only Cordis patch. It binds the root shell to the thread, checks the model before dispatch and handles peer notifications through `wait` and `ack`. The installed profile stays unchanged. A different saved route can prevent a turn. Check the selected model and the session being resumed before retrying. An existing non-Slow session may need a fresh start. Plannotator handles direct replies independently.
+Workstreams supplies a launch-only Cordis patch. It binds the root shell to the thread, checks the model before dispatch and handles peer notifications through `wait` and `ack`. The installed profile stays unchanged. A different saved route can prevent a turn. Check the selected model and the session being resumed before retrying. An existing non-Slow session may need a fresh start. Plannotator handles direct replies independently. The model guard covers DSH model streams. Tools such as `web_search` may make separate provider requests if other credentials are configured.
 
-Tested with DSH 0.3.0-rc.5 and dsh-tui 0.21.4. DSH maintains its own installation. Workstreams does not update DSH or infer quota, token usage or idle time from its compressed transcripts.
+Tested with DSH 0.3.0-rc.5 and dsh-tui 0.21.4. The adapter records activity from root status events for stall detection. Missing, stale or offline evidence leaves activity unknown. DSH maintains its own installation. Workstreams does not update DSH or infer quota, token usage or idle time from its compressed transcripts.
 
 ## Compact status and JSON output
 

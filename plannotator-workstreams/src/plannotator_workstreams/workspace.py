@@ -300,6 +300,12 @@ def selected_members(
         hosts = list(sessions) or [host for host in team.HOSTS if registered[host]]
         if not hosts:
             raise ValueError("Join a session before resuming or pausing")
+    if args.action in ("start", "resume") and "dsh" in hosts and (issues := onboarding.dsh_issues()):
+        reason = ", ".join(issues) + "."
+        if args.host or sessions:
+            raise ValueError(f"Cannot launch dsh. Please {reason}")
+        print(f"Skipping dsh. Please {reason}", file=sys.stderr)
+        hosts.remove("dsh")
     if sessions.keys() - set(hosts):
         raise ValueError("A --session was supplied for a host outside the selection")
     members = {}
@@ -541,7 +547,14 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
         elif thread is not None and sid is not None:
             member = team.roster_dir(thread) / host / sid
             project_arg = shlex.quote(str(project_path))
-            if host != "dsh" and not (member / "enabled").exists():
+            paused = not (member / "enabled").is_file()
+            if paused and host == "dsh":
+                print(
+                    f"DSH delivery remains paused. To reconnect in the pane where DSH_SESSION_ID equals {sid}, run"
+                    f"\n  workstream-thread join {thread} --host dsh --project {project_arg}",
+                    file=sys.stderr,
+                )
+            elif paused:
                 prompt = (
                     f"Use plannotator-workstreams to rejoin Inbox thread {thread} in {project_arg}. "
                     "Restore this session's subscription and catch up from its saved cursor."
@@ -570,6 +583,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             cli = shutil.which("workstream-thread") or Path(sys.executable).with_name("workstream-thread")
             env = [
                 "env",
+                "DSH_TUI_BACKEND=dsh",
                 "DSH_PERMISSION_MODE=danger-full-access",
                 f"WORKSTREAM_DSH_THREAD={thread}",
                 f"WORKSTREAM_DSH_SESSION={sid or ''}",

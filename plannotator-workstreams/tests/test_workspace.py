@@ -31,6 +31,7 @@ class WorkspaceTest(unittest.TestCase):
         self.add_thread(self.thread, self.title)
         self.patch(workspace.team, "journal_for", return_value=self.journal)
         self.inbox_check = self.patch(workspace.onboarding, "require_inbox")
+        self.dsh_issues = self.patch(workspace.onboarding, "dsh_issues", return_value=[])
         self.patch(workspace.shutil, "which", side_effect=lambda host: f"/bin/{host}")
         self.patch(workspace, "is_session_live", return_value=False)
         self.patch(workspace, "launch_directory", side_effect=lambda reg: Path(reg["cwd"]) if reg.get("cwd") else None)
@@ -952,6 +953,7 @@ class WorkspaceTest(unittest.TestCase):
         args = shlex.split(panes[-1][1])
         self.assertEqual(args[-6:-1], ["/bin/dsh", "--profile", "dsh-tui", "--patch", str(overlay)])
         self.assertIn(f"WORKSTREAM_DSH_THREAD={self.thread}", args)
+        self.assertIn("DSH_TUI_BACKEND=dsh", args)
         self.assertIn("DSH_PERMISSION_MODE=danger-full-access", args)
         self.assertIn("WORKSTREAM_DSH_CLI=/bin/workstream-thread", args)
         self.assertIn("--host dsh", args[-1])
@@ -970,10 +972,33 @@ class WorkspaceTest(unittest.TestCase):
         sid = self.register("dsh", self.root)
         enabled = roster / "dsh" / sid / "enabled"
         enabled.unlink()
-        ((_, command),) = self.plan("resume")
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            ((_, command),) = self.plan("resume")
+        self.assertIn("remains paused", output.getvalue())
+        self.assertIn(f"workstream-thread join {self.thread} --host dsh --project {self.root}", output.getvalue())
         self.assertEqual(shlex.split(command)[-2:], ["--resume", sid])
         self.assertIn(f"WORKSTREAM_DSH_SESSION={sid}", command)
         self.assertFalse(enabled.exists())
+
+    def test_unready_dsh_skips_default_launch_but_explicit_selection_fails(self):
+        self.dsh_issues.return_value = ["select luminal/deepseek-slow"]
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.plan("start"), self.plan("start", host=["codex", "claude", "agy"]))
+        self.assertEqual(err.getvalue().splitlines(), ["Skipping dsh. Please select luminal/deepseek-slow."])
+        with self.assertRaisesRegex(ValueError, "Cannot launch dsh.*luminal"):
+            self.plan("start", host=["codex", "dsh"])
+        self.register("codex", self.root)
+        sid = self.register("dsh", self.root)
+        self.dsh_issues.return_value = ["install dsh or add it to PATH"]
+        workspace.shutil.which.side_effect = lambda host: None if host == "dsh" else f"/bin/{host}"
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.plan("resume"), self.plan("resume", host=["codex"]))
+        self.assertIn("Skipping dsh. Please install dsh", err.getvalue())
+        with self.assertRaisesRegex(ValueError, "Cannot launch dsh.*PATH"):
+            self.plan("resume", session=[f"dsh={sid}"])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace.pause_command(self.thread, options=workspace.PaneOptions(project=self.root, dry_run=True))
+        self.assertIn(f"--host dsh --session {sid}", output.getvalue())
 
     def test_dsh_absent_is_silent_and_resume_uses_only_the_registered_roster(self):
         workspace.shutil.which.side_effect = lambda host: None if host == "dsh" else f"/bin/{host}"

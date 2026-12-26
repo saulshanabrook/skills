@@ -12,6 +12,40 @@ SKILL = "plannotator-workstreams"
 CLAUDE_PLUGIN = f"{SKILL}@workstreams-local"
 
 
+def dsh_issues() -> list[str]:
+    """Check local bundle and TUI metadata without starting DSH or reading credentials."""
+    profile = Path(os.getenv("DSH_HOME") or "~/.dsh").expanduser() / "profiles/dsh-tui"
+    issues = []
+    if not shutil.which("dsh"):
+        issues.append("install dsh or add it to PATH")
+    try:
+        bundles = json.loads((profile / "package.json").read_text())["dsh"]["profile"]["bundles"]
+        if not isinstance(bundles, list):
+            bundles = []
+    except OSError, ValueError, KeyError, TypeError:
+        bundles = []
+    installed = {
+        package
+        for package in ("@deepseek-harness-tui/dsh-tui", "@plannotator/dsh")
+        if package in bundles and (profile / "node_modules" / package / "cordis.patch.yml").is_file()
+    }
+    if (
+        "@deepseek-ai/dsh-base" not in bundles
+        or "@deepseek-harness-tui/dsh-tui" not in installed
+        or not (profile / "cordis.yml").is_file()
+    ):
+        issues.append("set up the dsh-tui profile")
+    if "@plannotator/dsh" not in installed:
+        issues.append("install @plannotator/dsh in dsh-tui")
+    try:
+        route = json.loads((Path.home() / ".dsh-tui/model.json").read_text())
+    except OSError, ValueError:
+        route = None
+    if not isinstance(route, dict) or (route.get("provider"), route.get("model")) != ("luminal", "deepseek-slow"):
+        issues.append("select luminal/deepseek-slow in dsh-tui with /model")
+    return issues
+
+
 def require_inbox(*, allow_stopped: bool = False) -> None:
     try:
         status = json.loads(subprocess.check_output(["plannotator", "inbox", "status", "--json"], timeout=5, text=True))
@@ -107,13 +141,12 @@ def doctor(hosts: tuple[str, ...]) -> bool:
         else:
             failed.append(f"{host} Inbox MCP")
             print(f"Unverified  {host} Inbox MCP. Run plannotator inbox --open to connect it.")
-    if "dsh" in hosts and shutil.which("dsh"):
-        profile = Path(os.getenv("DSH_HOME") or "~/.dsh").expanduser() / "profiles/dsh-tui"
-        if (profile / "cordis.yml").is_file():
-            print("OK  DSH dsh-tui profile")
-        else:
+    if "dsh" in hosts:
+        if issues := dsh_issues():
             failed.append("dsh-tui")
-            print(f"Missing  DSH profile at {profile}. Set up dsh-tui before launching dsh.")
+            print("Unverified  DSH. " + ", ".join(issues) + ".")
+        else:
+            print("OK  DSH dsh-tui profile, @plannotator/dsh and luminal/deepseek-slow")
     if "claude" in hosts and shutil.which("claude"):
         try:
             plugins = json.loads(subprocess.check_output(["claude", "plugin", "list", "--json"], timeout=5))

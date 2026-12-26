@@ -733,6 +733,25 @@ class SharedThreadTest(unittest.TestCase):
         row = next(item for item in rows if item["session"] == sid)
         self.assertEqual(row["watcher"], "session-managed")
         self.assertIsNone(row["native"])
+        activity = team.roster_dir(self.thread) / "dsh" / sid / "activity.json"
+        now = datetime.now(UTC)
+        record = dict(pid=123, status="idle", at=now.isoformat(), seen=now.isoformat())
+        with patch("plannotator_workstreams.workstream_health.dsh_mount_pid", return_value=123) as mount:
+            for state, expected in (
+                (record, "idle_completion"),
+                (record | {"status": "working"}, "working"),
+                (record | {"pid": 987}, None),
+                (record | {"seen": "2001-01-01T00:00:00Z", "at": "2001-01-01T00:00:00Z"}, None),
+            ):
+                activity.write_text(json.dumps(state))
+                native = next(x for x in runtime_and_usage(thread, now) if x["session"] == sid)["native"]
+                if expected:
+                    self.assertTrue(native[expected])
+                else:
+                    self.assertIsNone(native)
+            activity.write_text(json.dumps(record))
+            mount.return_value = None
+            self.assertIsNone(next(x for x in runtime_and_usage(thread, now) if x["session"] == sid)["native"])
         usage = native_usage.usage_snapshot(thread, as_of=datetime.now(UTC))
         node = next(node for node in usage["nodes"] if node["session"] == sid)
         self.assertEqual(node["coverage"], "unknown")

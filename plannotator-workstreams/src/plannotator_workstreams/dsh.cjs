@@ -2,7 +2,7 @@
 // from the journal wait. A normal DSH background job wakes even on empty exit.
 const { execFile } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
-const { existsSync, watch } = require("node:fs");
+const { existsSync, watch, writeFileSync, renameSync, rmSync } = require("node:fs");
 const { homedir } = require("node:os");
 const { join, dirname } = require("node:path");
 
@@ -10,7 +10,7 @@ exports.name = "plannotator-workstreams";
 
 function isRoot(agent) {
   const h = agent?.session?.header;
-  return h && h.id === agent.id && !h.parentSession && !h.delegationDepth &&
+  return h && h.id === agent.id && !h.delegationDepth &&
     h.origin !== "subagent" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(h.id);
 }
 
@@ -21,18 +21,44 @@ function subscribe(agent, thread, warn) {
   const enabled = join(dir, "enabled");
   const env = { ...process.env, WORKSTREAM_DSH_PID: String(process.pid), DSH_SESSION_ID: sid, DSH_WORKSTREAM_ROOT: sid };
   const cli = env.WORKSTREAM_DSH_CLI || "workstream-thread";
-  let observer, child, pending, closed = false;
+  let observer, child, pending, retry, closed = false, delay = 500;
+  const activity = join(dir, "activity.json");
+  let status, at;
+  function report() {
+    if (closed || !existsSync(dir)) return;
+    const next = agent.status === "idle" ? "idle" : "working";
+    const seen = new Date().toISOString();
+    if (next !== status) at = seen;
+    status = next;
+    const tmp = activity + "." + process.pid;
+    try {
+      writeFileSync(tmp, JSON.stringify({ pid: process.pid, status, at, seen }), { mode: 0o600 });
+      renameSync(tmp, activity);
+    } catch {
+      warn("Cannot record DSH activity.");
+    }
+  }
+  const heartbeat = setInterval(report, 15000);
+  heartbeat.unref();
 
   function stop() {
+    if (closed) return;
     closed = true;
+    clearTimeout(retry);
+    clearInterval(heartbeat);
+    try { rmSync(activity, { force: true }); } catch { /* expires after one minute */ }
     observer?.close();
     child?.kill();
     process.off("exit", stop);
   }
 
   function fail(message) {
-    stop();
-    warn(message);
+    warn(message + " Retrying.");
+    retry = setTimeout(() => {
+      retry = undefined;
+      arm();
+    }, delay);
+    delay = Math.min(delay * 2, 30000);
   }
 
   function pump() {
@@ -44,6 +70,7 @@ function subscribe(agent, thread, warn) {
         content: [{ type: "text", text: pending.text }],
       });
     } catch {
+      pending.sent = false;
       fail("DSH rejected the peer wake. The cursor is still pending.");
     }
   }
@@ -67,14 +94,16 @@ function subscribe(agent, thread, warn) {
           return fail("Invalid Workstreams wait receipt.");
         }
       }
+      delay = 500;
       arm();
     });
   }
 
   function arm() {
-    if (closed || child) return;
+    if (closed || child || retry) return;
     if (!existsSync(join(dir, "registration.json"))) return;
-    if (pending) pump();
+    if (pending?.claimed) run("ack", "--token", pending.token);
+    else if (pending) pump();
     else if (existsSync(enabled)) run("wait");
   }
 
@@ -82,20 +111,40 @@ function subscribe(agent, thread, warn) {
   // before launch, even when the session and its registration are both new.
   const roster = dirname(dirname(dir));
   observer = watch(roster, { recursive: true }, (_, file) => {
-    if (!file || join(roster, file) === enabled || join(roster, file) === join(dir, "registration.json")) arm();
+    if (!file || join(roster, file) === enabled || join(roster, file) === join(dir, "registration.json")) {
+      if (!status) report();
+      arm();
+    }
   });
-  observer.on("error", () => fail("Cannot monitor Workstreams pause state."));
+  observer.on("error", () => warn("Cannot monitor Workstreams pause state. Reopen this session."));
   process.once("exit", stop);
+  report();
   arm();
   return {
-    stop, pump,
+    stop,
+    changed() {
+      report();
+      if (pending?.discarded && agent.status === "idle") {
+        pending.discarded = pending.sent = false;
+        pending.id = randomUUID();
+      }
+      arm();
+    },
+    inserted(message) {
+      if (pending?.discarded && pending.id === message?.id) pending.discarded = false;
+    },
     discard(message) {
-      if (pending?.sent && pending.id === message?.id && !child)
-        warn("Peer wake discarded. Requeue it or reopen this session to recover the pending batch.");
+      if (pending?.sent && !pending.claimed && pending.id === message?.id) {
+        pending.discarded = true;
+        warn("Peer wake discarded. Pending until the next idle transition.");
+      }
     },
     claim(message) {
-      if (!closed && !child && pending?.sent && pending.id === message?.id)
-        run("ack", "--token", pending.token);
+      if (!closed && pending?.sent && pending.id === message?.id) {
+        pending.claimed = true;
+        pending.discarded = false;
+        arm();
+      }
     },
   };
 }
@@ -130,11 +179,14 @@ exports.apply = function apply(ctx) {
     });
     seat = subscribe(agent, thread, message => ctx.logger.warn(message));
   });
-  ctx.on("agent/status", ({ agent, status }) => {
-    if (agent === root && status === "idle") seat?.pump();
+  ctx.on("agent/status", ({ agent }) => {
+    if (agent === root) seat?.changed();
   });
   ctx.on("agent/inbox/claimed", ({ agent, message }) => {
     if (agent === root) seat?.claim(message);
+  });
+  ctx.on("agent/inbox/inserted", ({ agent, message }) => {
+    if (agent === root) seat?.inserted(message);
   });
   ctx.on("agent/inbox/discarded", ({ agent, message }) => {
     if (agent === root) seat?.discard(message);

@@ -39,6 +39,7 @@ test "$DSH_WORKSTREAM_ROOT" = root
 test "$DSH_SESSION_ID" = root
 test "$WORKSTREAM_DSH_PID" = ${process.pid}
 echo "$@" >> log
+if [ ! -e "$1-once" ]; then touch "$1-once"; exit 1; fi
 if [ "$1" = wait ]; then
   if [ ! -e sent ]; then
     touch sent
@@ -65,8 +66,8 @@ fi
   await assert.rejects(dispatch({...route, provider:'other'}))
   assert.equal(calls, 0)
   assert.deepEqual(await dispatch(route), [1])
-  const agent = {id:'root',session:{header:{id:'root'}},status:'busy',followup: m => messages.push(m)}
-  const child = {...agent,session:{header:{id:'root', parentSession:'parent'}}}
+  const agent = {id:'root',session:{header:{id:'root',parentSession:'rewound'}},status:'busy',followup: m => messages.push(m)}
+  const child = {...agent,session:{header:{id:'root', parentSession:'parent',origin:'subagent',delegationDepth:1}}}
   const create = a => hooks['agent/created']({agent:a})
   create(child)
   create({id:'wrong',session:{header:{id:'wrong'}}})
@@ -80,6 +81,9 @@ fi
   assert.equal(existsSync(log), false)
   writeFileSync(enabled, '')
   await until(() => existsSync(join(state,'sent')))
+  assert.match(warnings.shift(), /wait failed/)
+  const activity = join(member,'activity.json')
+  assert.equal(JSON.parse(readFileSync(activity)).status, 'working')
   rmSync(enabled)
   agent.status = 'idle'
   hooks['agent/status']({agent,status:'idle'})
@@ -90,12 +94,22 @@ fi
   const claim = hooks['agent/inbox/claimed']
   hooks['agent/inbox/discarded']({agent,message:messages[0]})
   assert.match(warnings.pop(), /discarded/)
+  hooks['agent/inbox/inserted']({agent,message:messages[0]})
+  hooks['agent/status']({agent,status:'idle'})
+  assert.equal(messages.length, 1)
+  hooks['agent/inbox/discarded']({agent,message:messages[0]})
+  assert.match(warnings.pop(), /discarded/)
   claim({agent:child,message:messages[0]})
   claim({agent,message:{id:'unrelated'}})
   await delay(80)
   assert.doesNotMatch(readFileSync(log,'utf8'), /ack/)
+  hooks['agent/status']({agent,status:'idle'})
+  assert.equal(JSON.parse(readFileSync(activity)).status, 'idle')
+  assert.equal(messages.length, 2)
   claim({agent,message:messages[0]})
-  await until(() => readFileSync(log,'utf8').includes('--token batch'))
+  claim({agent,message:messages[1]})
+  await until(() => (readFileSync(log,'utf8').match(/--token batch/g) || []).length === 2)
+  assert.match(warnings.shift(), /ack failed/)
   hooks['agent/disposed']({agent})
   const reopened = {...agent}
   rmSync(enabled)
@@ -103,6 +117,7 @@ fi
   assert.deepEqual(shell.resolve({agent}), {})
   assert.equal(shell.resolve({agent:reopened}).DSH_WORKSTREAM_ROOT, 'root')
   hooks['agent/disposed']({agent:reopened})
-  assert.equal(messages.length, 1)
+  assert.equal(existsSync(activity), false)
+  assert.equal(messages.length, 2)
   assert.deepEqual(warnings, [])
 })
