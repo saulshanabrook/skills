@@ -7,6 +7,7 @@ from plannotator_workstreams import onboarding
 
 @pytest.fixture
 def inbox(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     status = {"state": "running", "running": True, "port": 12345}
     server = {}
 
@@ -46,7 +47,6 @@ def test_setup_reuses_skill_link_and_refuses_to_replace_existing_skill(tmp_path,
 
 def test_doctor_checks_listening_inbox_without_starting_it(tmp_path, monkeypatch, capsys, inbox):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(onboarding.shutil, "which", lambda name: name)
     status, server = inbox
     status.update(state="stopped", running=False)
@@ -60,8 +60,17 @@ def test_doctor_checks_listening_inbox_without_starting_it(tmp_path, monkeypatch
     linked = tmp_path / ".agents" / "skills" / onboarding.SKILL
     linked.mkdir(parents=True)
     (linked / "SKILL.md").touch()
+    for host, state in (("codex", "stopped"), ("agy", "stale"), ("codex", "running")):
+        session = onboarding.team.workstreams_state_dir() / "msg_test" / host / state
+        session.mkdir(parents=True)
+        (session / "enabled").touch()
+    monkeypatch.setattr(onboarding.team, "watcher_status", lambda session: session.name)
     assert onboarding.doctor(("codex",))
-    assert "Inbox is running" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Inbox is running" in output
+    assert "Advisory  Watcher not running for codex in msg_test." in output
+    assert "Advisory  Watcher stale for agy in msg_test." in output
+    assert output.count("Restart only from that agent session.") == 2
 
 
 @pytest.mark.parametrize("port", [False, True, 0, 65536, "12345", None])

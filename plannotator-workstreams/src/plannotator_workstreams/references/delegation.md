@@ -23,6 +23,7 @@ Delegation: leaf=Deep model=<alias-or-id> effort=high child=<exact-native-ID>; r
 
 - Use `tier=<setting>` on Antigravity; `leaf=` is `Mechanical`, `Bounded`, `Deep`, or `Frontier`.
 - **`child=` MUST be the exact native ID** (no slashes/nicknames) for `workstream-thread audit`. If dispatch returns only a symbolic path/nickname, report in prose first and post canonical `Delegation:` once native ID is known.
+- Ask each DSH child to return its own exact `DSH_SESSION_ID` to the coordinator. Use that UUID verbatim for `child=`. If missing or not a canonical UUID, report the dispatch in prose. Never invent an ID or substitute the root session.
 - When Claude Code withholds a child ID, use `child=host-redacted` with explicit `leaf=`, `model=`, `effort=`, `reason=`. Leave missing native settings unverified; keep withheld IDs out of Inbox.
 - For Claude scratch cleanup, use literal paths or Python `pathlib`/`shutil`; shell variable + glob `rm` stalls background children on an interactive safety prompt even in bypass mode.
 - Use `Delegation skipped: <assignment, prior evidence or limit, work outstanding>` only for equivalent prior evidence on that candidate or a capacity/permission limit. Honor no-delegation instructions and capacity limits. A coordinator's own probe never fills an independent role. If required independent review is unavailable, disclose the gap and hold publication.

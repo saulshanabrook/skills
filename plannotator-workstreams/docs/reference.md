@@ -202,6 +202,7 @@ Only a top-level host joins; start a fresh session for a different audience beca
 
 Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` → `join` → `start` → `status` → `catch-up` → hello sequence (see [catch-up bookmarks](#catch-up-bookmarks) for bookmark state). Additional manual and recovery cases:
 
+- **Recent context on a fresh join.** Run `workstream-thread history "$THREAD_ID" --project "$PROJECT" --tail N` to preview the newest `N` messages without moving the bookmark. Use `catch-up` for unread messages and add `--mark-read` only when ready to advance the bookmark.
 - **Creating a missing thread:** Call `send_message` with `thread`, `project_path`, and a stable `idempotency_key` (use the workspace symlink if the canonical project path is rejected; CLI fallback: `plannotator inbox call ACTION -`).
 - **Auto-detection fallback:** Add `--session UUID --log PATH` to `workstream-thread join` only if auto-detection fails.
 - **Closed panes.** Detached watchers exit after confirming the native session is offline. Registration, delivery settings and pending batches survive. Run `workstream resume` to reopen the sessions.

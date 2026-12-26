@@ -2356,6 +2356,20 @@ class SharedThreadTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Multiple.*--project"):
                 self.cli("lint")
 
+    def test_lint_unreadable_journal_suggests_narrowing_the_search_before_reading_a_draft(self):
+        with (
+            patch.object(team, "project_journals", return_value=[(self.root.resolve(), self.journal)]),
+            patch.object(team, "journal_messages", side_effect=PermissionError("Permission denied")),
+            patch.object(sys, "stdin") as draft,
+            patch.object(team, "post_lint") as lint,
+        ):
+            with self.assertRaisesRegex(ValueError, "Permission denied.*--project DIR"):
+                self.cli("lint")
+            with self.assertRaisesRegex(PermissionError, "Permission denied"):
+                self.cli("lint", "--project", str(self.root))
+        draft.read.assert_not_called()
+        lint.assert_not_called()
+
     def test_lint_checks_all_project_ids_for_one_explicit_root(self):
         alias = self.root / "alias"
         alias.symlink_to(self.root, target_is_directory=True)

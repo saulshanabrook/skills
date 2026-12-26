@@ -189,5 +189,8 @@ def doctor(hosts: tuple[str, ...]) -> bool:
         session = member.parent
         host = session.parent.name
         if host in team.STALL_WATCH_HOSTS and (state := team.watcher_status(session)) != "running":
-            print(f"{state.title()}  {host} watcher for {session.parent.parent.name}. Restart from that agent session.")
+            notice = "Watcher stale" if state == "stale" else "Watcher not running"
+            print(
+                f"Advisory  {notice} for {host} in {session.parent.parent.name}. Restart only from that agent session."
+            )
     return not failed

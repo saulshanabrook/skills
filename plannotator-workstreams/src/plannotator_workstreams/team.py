@@ -1408,6 +1408,10 @@ def lint_journal(thread: str, project: Path | None) -> Path:
                 roots = [msg for _, msg in journal_messages(path, thread) if msg["id"] == thread]
             except FileNotFoundError:
                 continue
+            except PermissionError as exc:
+                if project is not None:
+                    raise
+                raise ValueError(f"{exc}. Limit the search to your project with --project DIR.") from None
             except KeyError, TypeError, ValueError:
                 raise ValueError("Invalid Inbox journal. Select a project with --project DIR.") from None
             if not roots or any(msg.get("ghost_of") for msg in roots):
