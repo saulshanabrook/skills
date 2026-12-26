@@ -238,3 +238,56 @@ def test_multipart_utf8_stable_during_append(inbox, char):
     assert "".join(content) == team.full_history_row(2, message)
     assert "Gap: 1 unread (1 person)" in more and "new arrival" in more
     assert json.loads(bookmark.read_text()) == {"cursor": 2, "gap": [0, 1]}
+
+
+@pytest.mark.parametrize(
+    "asks",
+    [
+        "Asks: claude (Review); codex (Hold the merge)",
+        "Asks: codex and claude (Hold the merge)",
+        "Asks: codex/agy (Hold the merge)",
+        "Asks: everyone (Hold the merge)",
+        "**Asks:** codex (Hold the merge)",
+        "- **Asks**: codex (Hold the merge)",
+        "Asks: claude (Review),\n  codex (Hold the merge)",
+        "Asks: claude (Review)\n- codex (Hold the merge)",
+        "Asks:\n\n- codex (Hold the merge)",
+        "Asks: claude (Review)\n\n- codex (Hold the merge)",
+    ],
+)
+def test_unclear_asks_after_prose_open_in_full(inbox, asks):
+    append, run, _, _ = inbox
+    body = "To: claude\n" + "Long context. " * 20 + "\n" + asks
+    append(1, body, {"kind": "agent", "session": str(uuid4())})
+    assert body in run()
+
+
+def test_clear_asks_for_known_others_stay_compact(inbox):
+    append, run, _, _ = inbox
+    body = "To: claude\nAsks: claude (Review), @agy (Plan, discuss), person (Choose)\n\n" + "Prose. " * 40
+    post = append(1, body, {"kind": "agent", "session": str(uuid4())})
+    assert team.compact_history_row(1, post) == run().splitlines()[0]
+
+
+def test_blank_attachment_post_shows_marker_only_in_catch_up(inbox):
+    append, run, _, _ = inbox
+    message = append(1, None, attachments=[{"name": "report.txt"}])
+    append(2, "body", attachments=[{"name": "example.txt"}])
+    assert "[attachments]" not in team.full_history_row(1, message)
+    assert run().count("[attachments]") == 1
+
+
+def test_lone_surrogate_preserves_surrounding_text(inbox):
+    append, run, _, _ = inbox
+    append(1, "before\ud800after")
+    assert "before�after" in run()
+
+
+def test_corrupt_bookmark_names_path(inbox):
+    append, run, bookmark, _ = inbox
+    append(1, "first")
+    bookmark.parent.mkdir(parents=True)
+    bookmark.write_text("{")
+    with pytest.raises(ValueError) as exc:
+        run()
+    assert str(bookmark) in str(exc.value)

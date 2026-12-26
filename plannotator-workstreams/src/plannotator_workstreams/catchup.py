@@ -10,6 +10,7 @@ from pathlib import Path
 from . import team
 
 PAGE_BYTES = 8000
+ASK_MARKER = re.compile(r"(?<![a-z0-9])asks[*_` \t]*(?::|$)", re.IGNORECASE)
 type Row = tuple[int, team.InboxMessage]
 
 
@@ -31,18 +32,32 @@ def compact_for(message: team.InboxMessage, host: str, session: str) -> bool:
     headers, decision, closure, _, _ = team.record_headers(content)
     if decision or closure or "aim" in headers or "supersedes" in headers:
         return False
-    for line in team.unfenced_lines(content, skip_cards=True):
-        if not line:
+    ask_line = None
+    for index, line in enumerate(team.unfenced_lines(content, skip_cards=True)):
+        if not line or not line.strip():
             continue
         if team.ADDRESS_CANDIDATE.match(line):
-            return False  # A second address makes the audience ambiguous.
-        if line.lstrip().casefold().startswith("asks:"):
-            asks = line.partition(":")[2]
-            if team.ASK_LINT.sub("", asks).strip(" ,\t") or any(
-                match[1].strip().removeprefix("@").casefold() in aliases | {"all"}
-                for match in team.ASK_LINT.finditer(asks)
-            ):
+            return False  # Conflicting address.
+        if ask_line is not None and (index == ask_line + 1 or not line[0].isalnum() or team.ASK_LINT.match(line)):
+            return False  # Possible wrapped list, including Markdown after a blank line.
+        ask_line = None
+        if ASK_MARKER.search(line):
+            # Lint accepts arbitrary recipient names. Only a complete, unambiguous
+            # list of known recipients can establish that an ask is for others.
+            if not line.startswith("Asks: "):
                 return False
+            asks = line.removeprefix("Asks: ").rstrip()
+            others = team.POST_LINT_RECIPIENTS - aliases - {"all"}
+            end = 0
+            for match in team.ASK_LINT.finditer(asks):
+                if asks[end : match.start()].strip() != ("," if end else ""):
+                    return False
+                if match[1].strip().removeprefix("@").casefold() not in others:
+                    return False
+                end = match.end()
+            if not end or end != len(asks):
+                return False
+            ask_line = index
     return True
 
 
@@ -55,7 +70,10 @@ class Bookmark:
     def read(cls, path: Path) -> Bookmark:
         if not path.exists():
             return cls()
-        data = json.loads(path.read_text())
+        try:
+            data = json.loads(path.read_text())
+        except ValueError as exc:
+            raise ValueError(f"Invalid catch-up bookmark: {path}") from exc
         if type(data) is int:  # Releases through 2.0.36 stored just the cursor.
             data = {"cursor": data, "gap": None}
         if isinstance(data, dict) and type(cursor := data.get("cursor")) is int and cursor >= 0:
@@ -98,8 +116,13 @@ def page(rows: list[Row], host: str, session: str, budget: int, part: int = 1) -
     cursors = []
     remaining = budget
     for seq, message in rows:
-        render = team.compact_history_row if compact_for(message, host, session) else team.full_history_row
-        text = render(seq, message)
+        if compact_for(message, host, session):
+            text = team.compact_history_row(seq, message)
+        else:
+            text = team.full_history_row(seq, message)
+            if message.get("attachments") and not (message.get("body") or "").strip():
+                text += "[attachments]"
+        text = re.sub(r"[\ud800-\udfff]", "�", text)
         encoded = text.encode()
         if len(encoded) > remaining:
             if chunks:
