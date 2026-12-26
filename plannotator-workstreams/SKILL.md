@@ -5,7 +5,7 @@ description: Coordinate Plannotator Inbox workstreams across Codex, Claude Code,
 
 # Share a workstream thread
 
-**Delegated child? Stop here.** Follow your coordinator's brief, write set, and access fences; return evidence only to them. Never join, subscribe, post, route intake, ask the person, consent, sign off, change remotes, commit, push, or open a PR.
+**Delegated child?** Follow your coordinator's brief, write set, and access fences; return evidence only to them. Thread reads: briefed `history` only. Never join, subscribe, post, route intake, ask the person, consent, sign off, change remotes, commit, push, or open a PR.
 
 One Inbox thread (`msg_…`) per workstream across worktrees. Separate audiences. Honor fences.
 

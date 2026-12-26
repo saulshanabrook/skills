@@ -214,7 +214,7 @@ Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` â
 ## `workstream-thread` commands
 
 - **Post and lint:**
-  - `workstream-thread lint --body-file message.md` checks record syntax before sending. Supply a thread ID to check delivery and card links against saved records too.
+  - `workstream-thread lint --body-file message.md` checks record syntax before sending. Supply a thread ID to check delivery and card links against saved records too. Lint checks registered projects first, then searches other local Inbox projects. Use `--project DIR` to restrict the search to one project.
   - `workstream-thread post THREAD --host HOST --key LOGICAL_KEY` reads from stdin or `--body-file message.md`, supports `--reply-to MSG_ID` and `--quiet`, and warns about card-topic conflicts. It rejects syntax errors and `Shipped` or `Partial` reports whose `Implements` cites a topic slot with a known current decision. Use the decision ID instead. Pass `--force` to send the exact body intentionally.
 - **Post a blind piece:** `workstream-thread piece THREAD --host HOST --topic MSG_ID/Tn --round DRIVER_MSG_ID --frozen RETURN_FILE --body-file SUMMARY_FILE` posts the summary and freezes the raw return. It also accepts a complete summary on stdin. See [the blind round workflow](../src/plannotator_workstreams/references/intake.md#one-time-boxed-round).
 - **Read-only history:** `workstream-thread history THREAD --project "$PROJECT"` supports `--compact`, `--json`, `--after "$LAST_ID"`, `--limit N` (oldest `N`), and `--tail N` (newest `N`).
@@ -231,7 +231,7 @@ Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` â
 
 ## Catch-up bookmarks
 
-Plain `workstream-thread catch-up` leaves the bookmark unchanged. For a read without [watcher recovery](#manual-join-and-watcher-recovery), use `workstream-thread history`. Passing `--mark-read` creates `bookmarks/` in the [Workstreams state directory](#global-workstreams-settings) and advances the saved cursor in a hashed `<sha256>.json` file for the project, thread, host, and native session (see `workstream-thread catch-up --help`). If a sandbox blocks that path, request access or omit `--mark-read` (or use `workstream-thread history` / `read_thread`).
+`workstream-thread catch-up THREAD --host HOST` shows unread messages and leaves the bookmark unchanged. To read without a host or [watcher recovery](#manual-join-and-watcher-recovery), use `workstream-thread history THREAD`. Passing `--mark-read` creates `bookmarks/` in the [Workstreams state directory](#global-workstreams-settings) and advances the saved cursor in a hashed `<sha256>.json` file for the project, thread, host, and native session (see `workstream-thread catch-up --help`). If a sandbox blocks that path, request access or omit `--mark-read` (or use `workstream-thread history` / `read_thread`).
 
 ---
 

@@ -320,10 +320,9 @@ class ProjectJournalMissing(ValueError):
     """The Inbox has no journal for this project root."""
 
 
-def journal_for(project: Path, *, data_dir: str | Path | None = None) -> Path:
+def project_journals(data_dir: str | Path | None = None) -> Iterator[tuple[Path, Path]]:
     if data_dir is None:
         data_dir = subprocess.check_output(["plannotator", "data-dir"], text=True).strip()
-    project_root = project.resolve()
     projects = Path(data_dir) / "inbox/projects"
     for p in projects.glob("*/project.json"):
         # Plannotator appends snapshots on rename. A torn tail can split a UTF-8 character.
@@ -339,9 +338,15 @@ def journal_for(project: Path, *, data_dir: str | Path | None = None) -> Path:
             record = entry.get("record", entry)
             if not isinstance(record, dict) or not isinstance(root := record.get("root"), str) or not root:
                 continue
-            if Path(root).resolve() == project_root:
-                return p.parent / "messages.jsonl"
+            yield Path(root).resolve(), p.parent / "messages.jsonl"
             break
+
+
+def journal_for(project: Path, *, data_dir: str | Path | None = None) -> Path:
+    project_root = project.resolve()
+    for root, journal in project_journals(data_dir):
+        if root == project_root:
+            return journal
     raise ProjectJournalMissing(f"No Inbox project journal for {project}. Create the thread or use --project DIR.")
 
 
@@ -519,6 +524,8 @@ def ghost_summary(report: Mapping[str, Any]) -> str | None:
 
 
 def history_command(args: argparse.Namespace) -> None:
+    if args.action == "catch-up" and not args.host:
+        usage_error("catch-up requires --host for your bookmark. Use workstream-thread history without a host.")
     project = args.project.expanduser()
     if args.action == "threads" and not project.is_dir():
         raise ValueError(f"Project directory does not exist: {project}")
@@ -549,8 +556,6 @@ def history_command(args: argparse.Namespace) -> None:
     if args.thread and args.thread not in rows:
         raise ValueError("Thread not found in this project")
     if args.action == "catch-up":
-        if not args.host:
-            raise ValueError("Supply --host for a personal reading bookmark")
         sid = session_id(args.host, args.session or os.environ.get(HOSTS[args.host]) or "")
         if args.host == "agy" and args.thread:
             recover_agy_watcher(args.thread, sid, journal)
@@ -1377,6 +1382,44 @@ def post_lint(
         links.update(implements)
         contextual_post_lint(*context, implements, links, headers.get("applies", ()), diagnostics, hints)
     return list(dict.fromkeys(diagnostics))
+
+
+def lint_journal(thread: str, project: Path | None) -> Path:
+    """Prefer verified registrations, then look for a unique local main thread."""
+    from .handoffs import registrations
+
+    if project is not None:
+        selected = project.expanduser().resolve(strict=True)
+        candidates = [{journal for root, journal in project_journals() if root == selected}]
+    else:
+        journals = {journal.resolve(): root for root, journal in project_journals()}
+        # Verify only hinted journals instead of rereading the roster for every Inbox project.
+        hints = set()
+        for file in roster_dir(thread).glob("*/*/registration.json"):
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                hints.add(Path(json.loads(file.read_text())["journal"]).resolve())
+        registered = {path for path in hints & journals.keys() if registrations(thread, path, project=journals[path])}
+        candidates = [registered, journals.keys() - registered]
+
+    for paths in candidates:
+        match = None
+        for path in paths:
+            try:
+                roots = [msg for _, msg in journal_messages(path, thread) if msg["id"] == thread]
+            except FileNotFoundError:
+                continue
+            except KeyError, TypeError, ValueError:
+                raise ValueError("Invalid Inbox journal. Select a project with --project DIR.") from None
+            if not roots or any(msg.get("ghost_of") for msg in roots):
+                continue
+            if match is not None:
+                if project is not None:
+                    raise ValueError("Multiple Inbox journals contain this thread for the selected --project.")
+                raise ValueError("Multiple Inbox projects contain this thread. Select one with --project DIR.")
+            match = path
+        if match is not None:
+            return match
+    raise ValueError("Main thread not found. Check the thread ID and project.")
 
 
 def contextual_post_lint(
@@ -2697,7 +2740,7 @@ class ThreadOptions:
     markdown: Annotated[bool, Parameter(help="Print a private, readable Markdown chat")] = False
     mark_read: Annotated[bool, Parameter(help="Save the last printed catch-up cursor")] = False
     all: Annotated[bool, Parameter(help="Include all project threads")] = False
-    key: Annotated[str | None, Parameter(help="Stable retry key for one logical post")] = None
+    key: Annotated[str | None, Parameter(help="Required stable retry key for one logical post")] = None
     reply_to: Annotated[str | None, Parameter(metavar="MSG_ID", help="Reply to a message in this thread")] = None
     body_file: Annotated[Path | None, Parameter(metavar="FILE", help="Read a body from FILE instead of stdin")] = None
     quiet: Annotated[bool, Parameter(help="Suppress a confirmed post receipt on stdout")] = False
@@ -2752,7 +2795,12 @@ def command_app() -> App:
             f"{SESSION_FLAGS} project topic round frozen body_file json",
             "Post a frozen piece with a summary from stdin or --body-file.",
         ),
-        ("lint", "[THREAD]", "body_file project", "Check a draft, optionally against a local thread."),
+        (
+            "lint",
+            "[THREAD]",
+            "body_file project",
+            "Check draft syntax. With THREAD, search local Inbox projects unless --project is set.",
+        ),
         ("threads", "[THREAD]", "project json", "List project threads as newline-delimited JSON."),
         (
             "history",
@@ -2776,7 +2824,8 @@ def command_app() -> App:
             "catch-up",
             "[THREAD]",
             f"{HISTORY_FLAGS} {SESSION_FLAGS} mark_read",
-            "Print unread history. A live agy session can restore its enabled watcher. Only --mark-read writes to "
+            "Print unread history. Requires --host. A live agy session can restore its enabled watcher. "
+            "Only --mark-read writes to "
             "${XDG_STATE_HOME:-$HOME/.local/state}/plannotator-workstreams/bookmarks/.",
         ),
         ("start", "THREAD", SESSION_FLAGS, "Start a detached Codex or Antigravity watcher."),
@@ -2824,8 +2873,7 @@ def main() -> None:
         if a.thread is not None:
             if not THREAD_ID.fullmatch(a.thread):
                 usage_error("Supply a valid Inbox thread ID")
-            journal = journal_for((a.project or Path.cwd()).expanduser().resolve(strict=True))
-            context = journal, a.thread
+            context = lint_journal(a.thread, a.project), a.thread
         elif a.project is not None:
             usage_error("Use --project with a thread ID")
         source = a.body_file.expanduser().open(encoding="utf-8") if a.body_file else contextlib.nullcontext(sys.stdin)
@@ -3136,6 +3184,8 @@ def main() -> None:
         else:
             print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
     elif a.action == "post":
+        if not a.key:
+            usage_error("post requires a stable --key for retries")
         reg = json.loads((member / "registration.json").read_text())
         if (reg.get("thread"), reg.get("host"), reg.get("session")) != (a.thread, host, session):
             raise ValueError("Register the selected native session in this thread before posting")
@@ -3156,8 +3206,8 @@ def main() -> None:
             address, _, body = body.partition("\n")
             address = address.removesuffix("\r")
             body = own_label.sub("", body, count=1).lstrip("\r\n")
-        if not a.key or (not body.strip() and not ADDRESS_LINE.fullmatch(source)):
-            raise ValueError("Provide a message on stdin or --body-file and a stable --key")
+        if not body.strip() and not ADDRESS_LINE.fullmatch(source):
+            raise ValueError("Provide a message on stdin or --body-file")
         # A forwarded attribution is quoted text, not the registered sender's records.
         content = indent(body, "> ") if HOST_LABEL.match(body) else stamp_delegation_pins(body)
         body = "\n\n".join(part for part in (address, content) if part)

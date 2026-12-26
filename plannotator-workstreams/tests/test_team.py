@@ -552,6 +552,18 @@ class ThreadCLIEntrypointTest(unittest.TestCase):
                         )
                     self.assertEqual((result.returncode, result.stderr), (0, b""))
 
+    def test_catch_up_requires_host_before_opening_the_journal(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "plannotator_workstreams.team", "catch-up", "msg_thread", "--mark-read"],
+            env=os.environ | {"PATH": "", "PYTHONPATH": str(Path(team.__file__).parent.parent)},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertIn("--host", result.stderr)
+        self.assertIn("workstream-thread history", result.stderr)
+
     def test_threads_fails_cleanly_for_missing_project_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "missing"
@@ -2299,6 +2311,75 @@ class SharedThreadTest(unittest.TestCase):
             },
         )
 
+    def test_lint_resolves_only_unique_main_threads_across_projects(self):
+        projects = self.root / "inbox/projects"
+        local, remote = projects / "local", projects / "remote"
+        for folder, root in ((local, Path.cwd()), (remote, self.root)):
+            folder.mkdir(parents=True)
+            (folder / "project.json").write_text(json.dumps({"root": str(root)}))
+        other = local / "messages.jsonl"
+        target = remote / "messages.jsonl"
+        self.post("msg_capture", "agy", body="T1: Choose — Decide → EXPLORE")
+        self.post("msg_decision", "agy", body="Resolves: msg_capture/T1\ndecision: Approved")
+        target.write_bytes(self.journal.read_bytes())
+        # Neither a reply carrying this ID nor a reply in a rootless thread identifies the project.
+        self.journal = other
+        self.post(self.thread, thread="msg_other")
+        self.post("msg_orphan")
+        draft = "Implements: msg_capture/T1\nPartial: Ready."
+        with patch.object(subprocess, "check_output", return_value=str(self.root)):
+            with patch.object(sys, "stdin", io.StringIO(draft)), contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit):
+                    self.cli("lint")
+                self.assertIn("recorded decision ID msg_decision", err.getvalue())
+            with self.assertRaisesRegex(ValueError, "not found"):
+                self.cli("lint", "--project", str(Path.cwd()))
+            other.write_bytes(target.read_bytes())
+            with (
+                patch.object(team, "post_lint") as lint,
+                self.assertRaisesRegex(ValueError, "Multiple.*--project"),
+            ):
+                self.cli("lint")
+            lint.assert_not_called()
+            with patch.object(sys, "stdin", io.StringIO("Hello")):
+                self.assertEqual(self.cli("lint", "--project", str(self.root)), "")
+            # A verified registration avoids unrelated journals. Two verified registrations are ambiguous.
+            member = team.roster_dir(self.thread) / "agy" / self.ids["agy"] / "registration.json"
+            registration = json.loads(member.read_text()) | {"project": str(self.root), "journal": str(target)}
+            member.write_text(json.dumps(registration))
+            other.write_bytes(b"invalid journal\n")
+            with patch.object(sys, "stdin", io.StringIO("Hello")):
+                self.assertEqual(self.cli("lint"), "")
+            other.write_bytes(target.read_bytes())
+            peer = team.roster_dir(self.thread) / "codex" / self.ids["codex"] / "registration.json"
+            peer.write_text(json.dumps(json.loads(peer.read_text()) | {"journal": str(other)}))
+            with self.assertRaisesRegex(ValueError, "Multiple.*--project"):
+                self.cli("lint")
+
+    def test_lint_checks_all_project_ids_for_one_explicit_root(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        for name, root in (("first", self.root), ("second", alias)):
+            folder = self.root / "inbox/projects" / name
+            folder.mkdir(parents=True)
+            (folder / "project.json").write_text(json.dumps({"id": name, "root": str(root)}))
+            (folder / "messages.jsonl").write_bytes(self.journal.read_bytes())
+        with patch.object(subprocess, "check_output", return_value=str(self.root)):
+            with patch.object(sys, "stdin", io.StringIO("Hello")), self.assertRaisesRegex(ValueError, "Multiple"):
+                self.cli("lint", "--project", str(alias))
+            (self.root / "inbox/projects/first/messages.jsonl").write_bytes(b"")
+            with patch.object(sys, "stdin", io.StringIO("Hello")):
+                self.assertEqual(self.cli("lint", "--project", str(self.root)), "")
+
+    def test_lint_rejects_a_ghost_even_after_a_root_revision(self):
+        self.post(self.thread, ghost_of="msg_parent")
+        self.post(self.thread)
+        with (
+            patch.object(team, "project_journals", return_value=[(self.root.resolve(), self.journal)]),
+            self.assertRaisesRegex(ValueError, "not found"),
+        ):
+            self.cli("lint", "--project", str(self.root))
+
     def test_contextual_lint_points_delivery_to_current_decision_and_preserves_direct_fix(self):
         self.post(
             "msg_capture",
@@ -2316,13 +2397,13 @@ class SharedThreadTest(unittest.TestCase):
         for draft in (partial, shipped):
             with (
                 self.subTest(action="lint", draft=draft),
-                patch.object(team, "journal_for", return_value=self.journal),
+                patch.object(team, "project_journals", return_value=[(self.root.resolve(), self.journal)]),
                 patch.object(sys, "stdin", io.StringIO(draft)),
                 patch.object(subprocess, "run") as send,
                 contextlib.redirect_stderr(io.StringIO()) as err,
                 self.assertRaises(SystemExit) as raised,
             ):
-                self.cli("lint")
+                self.cli("lint", "--project", str(self.root))
             self.assertEqual(raised.exception.code, 1)
             self.assertEqual(err.getvalue().strip(), f"workstream-thread lint: {diagnostic}")
             send.assert_not_called()
@@ -2386,14 +2467,14 @@ class SharedThreadTest(unittest.TestCase):
         corrected = draft.replace("msg_capture/T2", "msg_capture/T1, msg_capture/T2")
         warning = "Applies cites msg_ask/q-first, which belongs to msg_capture/T1. Include msg_capture/T1 in Topic."
         with (
-            patch.object(team, "journal_for", return_value=self.journal) as lookup,
+            patch.object(team, "project_journals", return_value=[(self.root.resolve(), self.journal)]) as lookup,
             patch.object(sys, "stdin", io.StringIO(draft)),
             patch.object(subprocess, "run") as send,
             contextlib.redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit) as raised,
         ):
             self.cli("lint", "--project", str(self.root))
-        lookup.assert_called_once_with(self.root.resolve())
+        lookup.assert_called_once_with()
         send.assert_not_called()
         self.assertEqual(raised.exception.code, 1)
         self.assertEqual(err.getvalue().strip(), f"workstream-thread lint: {warning}")
@@ -2507,13 +2588,27 @@ class SharedThreadTest(unittest.TestCase):
         self.assertEqual((completed.returncode, completed.stdout), (1, ""))
         self.assertIn("returned non-zero exit status 29", completed.stderr)
 
+    def test_post_requires_a_key_before_reading_the_body(self):
+        with (
+            patch.object(sys, "stdin") as source,
+            patch.object(subprocess, "run") as send,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            self.cli("post", "--host", "agy", "--session", self.ids["agy"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--key", err.getvalue())
+        self.assertNotIn("stdin", err.getvalue())
+        source.read.assert_not_called()
+        send.assert_not_called()
+
     def test_post_rejects_empty_labelled_body(self):
-        for body in ("**agy:**", "To: all\n**AGY:**", "**agy:**\nTo: all"):
+        for body in ("", " \n\t", "**agy:**", "To: all\n**AGY:**", "**agy:**\nTo: all"):
             with (
                 self.subTest(body=body),
                 patch.object(sys, "stdin", io.StringIO(body)),
                 patch.object(subprocess, "run") as send,
-                self.assertRaisesRegex(ValueError, "message on stdin"),
+                self.assertRaisesRegex(ValueError, "message on stdin or --body-file$"),
             ):
                 self.cli("post", "--host", "agy", "--session", self.ids["agy"], "--key", "empty")
             send.assert_not_called()
