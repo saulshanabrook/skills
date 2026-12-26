@@ -91,7 +91,6 @@ jobs:
           #!/bin/sh
           case "$*" in
             data-dir) printf '%s\n' "$PLANNOTATOR_DATA_DIR" ;;
-            'inbox ghost --help') echo 'plannotator inbox ghost --thread <id> [--to "<name>"] "<text>"' ;;
             'inbox status --json') echo '{"state":"never_started","running":false,"port":null}' ;;
             *) exit 1 ;;
           esac
