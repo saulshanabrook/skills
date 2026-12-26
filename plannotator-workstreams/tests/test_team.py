@@ -1349,6 +1349,7 @@ class SharedThreadTest(unittest.TestCase):
         for host in team.HOSTS:
             with self.subTest(host=host), patch.object(team, "skill_root", return_value=root):
                 thread = f"msg_skill{host}"
+                self.enterContext(patch.dict(os.environ, WORKSTREAM_DSH_THREAD=thread))
                 member = team.roster_dir(thread) / host / self.ids[host]
                 skill.write_text("initial")
                 self.post(thread, thread=thread)
