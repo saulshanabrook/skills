@@ -17,10 +17,6 @@ def run(*args: str) -> str:
     return subprocess.run(args, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def show(sha: str, path: str) -> str:
-    return run("git", "show", f"{sha}:{path}")
-
-
 def field(formula: str, name: str) -> str:
     match = re.search(rf'^  {name} "([^"]+)"$', formula, re.MULTILINE)
     return match[1] if match else ""
@@ -28,22 +24,22 @@ def field(formula: str, name: str) -> str:
 
 def main(source: str, release: str) -> int:
     run("git", "fetch", "-q", "origin", "main")
-    formula = show(release, FORMULA)
+    formula = run("git", "show", f"{release}:{FORMULA}")
     version = field(formula, "version")
     tag = f"workstreams-v{version}"
     url = f"https://github.com/{REPO}/archive/refs/tags/{tag}.tar.gz"
     remote = run("git", "ls-remote", "--tags", "origin", f"{tag}*").splitlines()
     tags = {ref: sha for sha, ref in (line.split("\t") for line in remote)}
-    lock = tomllib.loads(show(source, f"{PACKAGE}/uv.lock"))["package"]
+    lock = tomllib.loads(run("git", "show", f"{source}:{PACKAGE}/uv.lock"))["package"]
     fields = "headSha,conclusion"
     runs = run("gh", "run", "list", "-R", REPO, "-w", "workstreams.yml", "-e", "push", "-L", "50", "--json", fields)
     green = {row["headSha"] for row in json.loads(runs) if row["conclusion"] == "success"}
     with urlopen(url, timeout=60) as response:
         digest = hashlib.sha256(response.read()).hexdigest()
     versions = {
-        tomllib.loads(show(source, f"{PACKAGE}/pyproject.toml"))["project"]["version"],
+        tomllib.loads(run("git", "show", f"{source}:{PACKAGE}/pyproject.toml"))["project"]["version"],
         next(row["version"] for row in lock if row["name"] == PACKAGE),
-        json.loads(show(source, f"{PACKAGE}/.claude-plugin/plugin.json"))["version"],
+        json.loads(run("git", "show", f"{source}:{PACKAGE}/.claude-plugin/plugin.json"))["version"],
     }
     ancestor = ["git", "merge-base", "--is-ancestor", release, "origin/main"]
     on_main = subprocess.run(ancestor, check=False).returncode == 0
