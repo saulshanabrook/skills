@@ -14,7 +14,7 @@ function isRoot(agent) {
     h.origin !== "subagent" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(h.id);
 }
 
-function subscribe(agent, thread, warn) {
+function subscribe(agent, thread, busyChildren, warn) {
   const sid = agent.id;
   const dir = join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"),
     "plannotator-workstreams", thread, "dsh", sid);
@@ -26,7 +26,7 @@ function subscribe(agent, thread, warn) {
   let status, at;
   function report() {
     if (closed || !existsSync(dir)) return;
-    const next = agent.status === "idle" ? "idle" : "working";
+    const next = agent.status === "idle" && !busyChildren.size ? "idle" : "working";
     const seen = new Date().toISOString();
     if (next !== status) at = seen;
     status = next;
@@ -121,7 +121,7 @@ function subscribe(agent, thread, warn) {
   report();
   arm();
   return {
-    stop,
+    stop, report,
     changed() {
       report();
       if (pending?.discarded && agent.status === "idle") {
@@ -153,6 +153,13 @@ exports.apply = function apply(ctx) {
   const { WORKSTREAM_DSH_THREAD: thread, WORKSTREAM_DSH_SESSION: expected } = process.env;
   if (!/^msg_[A-Z0-9]{26}$/.test(thread)) throw Error("Missing Workstreams thread");
   let root, seat, bound = expected;
+  const busyChildren = new Set();
+  function trackChild(agent, status) {
+    if (agent.session?.header?.origin !== "subagent") return;
+    if (status === "idle") busyChildren.delete(agent);
+    else busyChildren.add(agent);
+    seat?.report();
+  }
   // Covers title calls and spawned agents as well as foreground turns.
   ctx.on("llm/stream", (options, next) => {
     if (options.provider !== "luminal" || options.model !== "deepseek-slow")
@@ -165,6 +172,7 @@ exports.apply = function apply(ctx) {
   });
 
   ctx.on("agent/created", ({ agent }) => {
+    trackChild(agent, agent.status);
     if (root || !isRoot(agent) || (bound && bound !== agent.id)) return;
     const first = !seat;
     root = agent;
@@ -177,10 +185,11 @@ exports.apply = function apply(ctx) {
       resolve: ({ agent: caller }) => caller === root && isRoot(caller)
         ? { DSH_WORKSTREAM_ROOT: caller.id } : {},
     });
-    seat = subscribe(agent, thread, message => ctx.logger.warn(message));
+    seat = subscribe(agent, thread, busyChildren, message => ctx.logger.warn(message));
   });
-  ctx.on("agent/status", ({ agent }) => {
+  ctx.on("agent/status", ({ agent, status }) => {
     if (agent === root) seat?.changed();
+    else trackChild(agent, status);
   });
   ctx.on("agent/inbox/claimed", ({ agent, message }) => {
     if (agent === root) seat?.claim(message);
@@ -192,6 +201,7 @@ exports.apply = function apply(ctx) {
     if (agent === root) seat?.discard(message);
   });
   ctx.on("agent/disposed", ({ agent }) => {
+    if (busyChildren.delete(agent)) seat?.report();
     if (agent === root) {
       seat.stop();
       root = undefined;

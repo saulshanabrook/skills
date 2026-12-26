@@ -15,6 +15,8 @@ async function until(predicate) {
 }
 
 test('DSH Slow guard, root registration, pause, idle delivery and exact claim', async t => {
+  // A dsh-tui overlay row would replace the profile's entire config, including resume.
+  assert.doesNotMatch(readFileSync(new URL('../src/plannotator_workstreams/dsh.patch.yml', import.meta.url), 'utf8'), /id: dsh-tui/)
   const state = mkdtempSync(join(tmpdir(), 'dsh-test-'))
   const thread = 'msg_01MARRWMP8RMM5HBYHNCJS1J92'
   const roster = join(state, 'plannotator-workstreams', thread)
@@ -89,6 +91,17 @@ fi
   hooks['agent/status']({agent,status:'idle'})
   await delay(80)
   assert.equal(messages.length, 0)
+  assert.equal(JSON.parse(readFileSync(activity)).status, 'working')
+  const second = {...child, id:'second'}
+  create(second)
+  hooks['agent/status']({agent:child,status:'idle'})
+  assert.equal(JSON.parse(readFileSync(activity)).status, 'working')
+  hooks['agent/disposed']({agent:second})
+  assert.equal(JSON.parse(readFileSync(activity)).status, 'idle')
+  hooks['agent/status']({agent:child,status:'busy'})
+  assert.equal(JSON.parse(readFileSync(activity)).status, 'working')
+  hooks['agent/status']({agent:child,status:'idle'})
+  assert.equal(JSON.parse(readFileSync(activity)).status, 'idle')
   writeFileSync(enabled, '')
   await until(() => messages.length)
   const claim = hooks['agent/inbox/claimed']

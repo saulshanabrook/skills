@@ -1,8 +1,4 @@
 # Process-local overlay. Keep the provider fixed even if the profile lists Fast too.
-- id: dsh-tui
-  name: '@deepseek-harness-tui/dsh-tui'
-  config:
-    backend: dsh
 - id: llm-pi-ai
   name: '@deepseek-ai/dsh-llm-pi-ai'
   config:
