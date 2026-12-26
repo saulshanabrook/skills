@@ -7,7 +7,6 @@ import sqlite3
 from collections import Counter, deque
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
-from itertools import islice
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -174,15 +173,44 @@ def protobuf_field(data: bytes | int | None, *path: int) -> bytes | int | None:
     return data
 
 
-def agy_requested_tiers(
-    home: Path, parent: str, cutoff: datetime, after: datetime | None
-) -> dict[str, set[str | None]]:
-    """Join allowlisted requested tiers to child UUIDs from agy's native launch steps."""
-    result: dict[str, set[str | None]] = {}
+def agy_generation(metadata: bytes, parent: str) -> tuple[bytes, int] | None:
+    """Match planner and tool steps by their native trajectory and generation within this cascade."""
+    trajectory = protobuf_field(metadata, 20, 1)
+    generation = protobuf_field(metadata, 20, 3)
+    if (
+        isinstance(trajectory, bytes)
+        and trajectory
+        and isinstance(generation, int)
+        and protobuf_field(metadata, 20, 4) == parent.encode("ascii")
+    ):
+        return trajectory, generation
+    return None
+
+
+def agy_launches(
+    home: Path, parent: str, cutoff: datetime, after: datetime | None, planners: dict[int, str | None]
+) -> dict[str, list[tuple[str | None, str | None]]]:
+    """Join allowlisted requested tiers and dispatch-time parent models to native child UUIDs."""
+    result: dict[str, list[tuple[str | None, str | None]]] = {}
     try:
         with native_database(home / "conversations" / f"{parent}.db") as db:
             if db.execute("SELECT cascade_id FROM trajectory_meta").fetchall() != [(parent,)]:
                 return {}
+            # A mixed-model session has no single parent setting. Only a
+            # unique native planner step with an in-window launch can attest it.
+            generations: dict[tuple[bytes, int], int | None] = {}
+            if planners:
+                for index, metadata in db.execute(
+                    "SELECT idx, metadata FROM steps WHERE step_type=15 AND step_format=0"
+                ):
+                    if index not in planners:
+                        continue
+                    try:
+                        key = agy_generation(metadata, parent)
+                        if key is not None and protobuf_field(metadata, 20, 2) == index:
+                            generations[key] = index if key not in generations else None
+                    except READ_ERRORS:
+                        continue
             # The transcript JSONL exports resolved models and tool arguments, but omits
             # the structured child identity. The native tool step stores both.
             for metadata, payload in db.execute(
@@ -227,7 +255,17 @@ def agy_requested_tiers(
                         tier = None
                 except READ_ERRORS:
                     tier = None
-                result.setdefault(owner.session, set()).add(tier)
+                model = None
+                if tier == "inherit" and generations:
+                    try:
+                        key = agy_generation(metadata, parent)
+                        launch = protobuf_field(metadata, 20, 2)
+                        planner = generations.get(key) if key is not None else None
+                        if planner is not None and isinstance(launch, int) and planner < launch:
+                            model = planners[planner]
+                    except READ_ERRORS:
+                        pass
+                result.setdefault(owner.session, []).append((tier, model))
     except READ_ERRORS:
         return {}
     return result
@@ -242,6 +280,7 @@ def read_node(
     historical: bool,
     *,
     completions: dict[str, ClaudeCompletion] | None = None,
+    agy_planners: dict[int, str | None] | None = None,
 ) -> NativeReadEvidence | None:
     """Stream one file. Preserve only request keys, counters, and allowlisted metadata."""
     host, sid, parent = node["host"], node["session"], node["parent_id"]
@@ -260,7 +299,7 @@ def read_node(
         observed_models.add(model if isinstance(model, str) and MODELS[host].fullmatch(model) else None)
         observed_efforts.add(effort if effort in allowed_efforts else None)
 
-    baseline = end = birth_baseline = None
+    baseline = end = None
     header_at = terminal_at = completed_at = latest_event = None
     active_turn = root_turn = None
     terminal_history_valid = True
@@ -465,12 +504,23 @@ def read_node(
                             else None
                         )
                         planner_calls[key] = count, when, index + 1
+                        if (
+                            agy_planners is not None
+                            and count
+                            and any(c["name"] == "invoke_subagent" for c in calls)
+                            and isinstance(model := r.get("model"), str)
+                            and MODELS["agy"].fullmatch(model)
+                        ):
+                            agy_planners[key] = model
                 elif selected:
                     # An undated revision can replace a dated planner snapshot,
                     # but cannot substantiate a count at the observation cutoff.
                     planner_calls[key] = None, None, index + 1
                 if selected:
                     observe_settings(r.get("model"))
+                if agy_planners is not None and (key in samples or key in previous_samples):
+                    # Do not resolve a revised planner step from only one snapshot.
+                    agy_planners[key] = None
             else:
                 # Any later row ends the zero-usage proof. A metering row
                 # alone does not reopen the completed native turn.
@@ -559,18 +609,9 @@ def read_node(
                     ):
                         bad = True
                         meter_reasons.add("ambiguous_counter_boundary")
-                if (
-                    parent
-                    and after is not None
-                    and header_at is not None
-                    and after < header_at <= cutoff
-                    and previous_counter_at is None
-                    and when is not None
-                    and when >= header_at
-                    and fields
-                    and all(value == 0 for value in fields.values())
-                ):
-                    birth_baseline = when, fields
+                if parent and header_at is not None and when is not None and when < header_at:
+                    bad = True
+                    meter_reasons.add("counter_discontinuity")
                 previous_counter_at = when
                 previous_counters.update(fields)
                 if selected:
@@ -656,8 +697,11 @@ def read_node(
         ):
             inactive_fields = set.intersection(*(set(s) for s in previous_samples.values()))
     if host == "codex" and after is not None and not inactive_fields:
-        baseline = baseline or birth_baseline
-        if baseline is None or end is None:
+        # The verified spawn header starts this child's own cumulative
+        # counters at zero. Its first native sample can follow the first turn.
+        if parent and header_at is not None and after < header_at <= cutoff and end is not None:
+            meter_first = header_at
+        elif baseline is None or end is None:
             bad = True
             node["reasons"].append("missing_counter_endpoint")
         else:
@@ -698,6 +742,11 @@ def read_node(
     return samples.keys() | previous_samples.keys(), requested_models, requested_efforts
 
 
+def has_window_activity(node: dict[str, Any]) -> bool:
+    """A dated transcript row or a completion witnessed by the parent is in the window."""
+    return node.get("source_lines") is not None or node.get("subagent_tokens_source") is not None
+
+
 def project_root(
     host: str,
     sid: str,
@@ -719,11 +768,12 @@ def project_root(
     required = {rid}
     reasons = set()
     completions = {}
+    agy_planners: dict[str, dict[int, str | None]] = {}
 
     def include_child(node: dict[str, Any]) -> bool:
-        # A proved zero can wait for a spare slot. Its descendants may still
-        # be active, in which case they need the ancestor in the report.
-        if node["metered_records"] != 0 or node["subagent_tokens_source"] is not None:
+        # Traverse inactive ancestors and check old request ownership, but
+        # reserve display slots only for dated activity and its lineage.
+        if after is None or has_window_activity(node):
             chain = [node["id"]]
             parent_id = node["parent_id"]
             while parent_id not in required:
@@ -737,11 +787,9 @@ def project_root(
         return True
 
     def selected_nodes() -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
-        spare = NODE_LIMIT - len(required)
-        visible = required | set(islice((node_id for node_id in nodes if node_id not in required), spare))
         return (
-            [node for node_id, node in nodes.items() if node_id in visible],
-            [node for node_id, node in nodes.items() if node_id not in visible],
+            [node for node_id, node in nodes.items() if node_id in required],
+            [node for node_id, node in nodes.items() if node_id not in required],
             reasons,
         )
 
@@ -755,8 +803,10 @@ def project_root(
                 after,
                 historical,
                 completions=completions if host == "claude" and node is root else None,
+                agy_planners=agy_planners.setdefault(node["id"], {}) if host == "agy" else None,
             )
         except READ_ERRORS:
+            agy_planners.pop(node["id"], None)
             node.update(new_node(host, node["session"], rid, node["parent_id"]))
             node["reasons"].append("unreadable_native_log")
             return None
@@ -837,7 +887,7 @@ def project_root(
                 pending = deque([root])
                 while pending:
                     parent = pending.popleft()
-                    agy_tiers = None
+                    launches = None
                     if host == "agy":
                         children = db.execute(
                             """
@@ -890,11 +940,16 @@ def project_root(
                         if include:
                             if include_child(node):
                                 if host == "agy":
-                                    if agy_tiers is None:
-                                        agy_tiers = agy_requested_tiers(home, parent["session"], cutoff, after)
-                                    tiers = agy_tiers.get(owner.session, set())
+                                    if launches is None:
+                                        launches = agy_launches(
+                                            home, parent["session"], cutoff, after, agy_planners.get(parent["id"], {})
+                                        )
+                                    records = launches.get(owner.session, [])
+                                    tiers = {tier for tier, _ in records}
                                     if len(tiers) == 1 and None not in tiers:
                                         node["requested_settings"]["tier"] = next(iter(tiers))
+                                        if len(records) == 1 and records[0][1] is not None:
+                                            node["launch_parent_model"] = records[0][1]
                                     elif len(tiers) > 1:
                                         node["requested_settings"]["ambiguous"] = True
                                 seen.add(child)
@@ -963,7 +1018,9 @@ def codex_direct_child_evidence(
                 continue
             node = new_node("codex", child, root, root)
             try:
-                if read_node(node, path, sid, cutoff, after, historical) is not None:
+                if read_node(node, path, sid, cutoff, after, historical) is not None and (
+                    after is None or has_window_activity(node)
+                ):
                     matches[root, child] = node
             except READ_ERRORS:
                 continue
@@ -1060,17 +1117,25 @@ def usage_snapshot(
         # These node counters exclude native subtree and completion counters.
         root_output = child_output = share = known_child = unmetered = total_children = share_min = None
         roots = [(row["tokens"] or {}).get("output_tokens") for row in rows if row["parent_id"] is None]
-        if host not in incomplete_hosts and roots and all(output is not None for output in roots):
-            children = [(row["tokens"] or {}).get("output_tokens") for row in rows if row["parent_id"] is not None]
-            root_output = sum(output for output in roots if output is not None)
+        children = [
+            (row["tokens"] or {}).get("output_tokens")
+            for row in rows
+            if row["parent_id"] is not None and (after is None or has_window_activity(row))
+        ]
+        metered_roots = bool(roots) and None not in roots
+        if host not in incomplete_hosts and (metered_roots or any(output is not None for output in children)):
             known_child = sum(output for output in children if output is not None)
             unmetered = children.count(None)
             total_children = len(children)
-            observed = root_output + known_child
-            share_min = known_child / observed if observed else None
-            if not unmetered:
-                child_output = known_child
-                share = share_min
+            if metered_roots:
+                root_output = sum(output for output in roots if output is not None)
+                observed = root_output + known_child
+                share_min = known_child / observed if observed else None
+                # An undated gap still blocks an exact total, even when all
+                # children with dated activity have counters.
+                if not unmetered and all(row["tokens"] is not None for row in rows):
+                    child_output = known_child
+                    share = share_min
         output_delegation[host] = {
             "scope": "witnessed_native_inventory",
             "root_output_tokens": root_output,

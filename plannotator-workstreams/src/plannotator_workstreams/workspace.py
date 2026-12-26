@@ -1207,21 +1207,29 @@ def feedback_command(
     *,
     project: ProjectOption = None,
     note: Annotated[
-        str, Parameter(help="Sanitized Workstreams feedback that applies across repos. Omit project internals.")
-    ] = "",
+        str | None, Parameter(help="Sanitized Workstreams feedback that applies across repos. Omit project internals.")
+    ] = None,
+    note_file: Annotated[Path | None, Parameter(metavar="FILE", help="Read a UTF-8 note instead of --note")] = None,
+    attach: Annotated[
+        tuple[Path, ...], Parameter(metavar="FILE", help="Attach a report to Inbox only (repeatable)")
+    ] = (),
     send: Annotated[bool, Parameter(help="Send a GitHub draft after verified native approval")] = False,
     approval: Annotated[str | None, Parameter(help="Native Inbox question ID (message ID/card key)")] = None,
 ) -> None:
     """Offer or send closeout feedback according to its configured destination."""
     if send != (approval is not None):
         usage_error("Use --send and --approval together.")
+    if note is not None and note_file is not None:
+        usage_error("Choose --note or --note-file.")
     target = feedback.setting()
     if target == "off":
         return
     thread, _, project_root = resolve_thread(
         thread, project.expanduser() if project else Path.cwd(), registered=project is None
     )
-    feedback.feedback(thread, project_root, note, approval=approval, target=target)
+    if note_file is not None:
+        note = note_file.expanduser().read_text(encoding="utf-8")
+    feedback.feedback(thread, project_root, note or "", approval=approval, target=target, attach=attach)
 
 
 @app.command(name="monitor")

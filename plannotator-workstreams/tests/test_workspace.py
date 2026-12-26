@@ -1088,7 +1088,7 @@ class WorkspaceTest(unittest.TestCase):
                     self.assertNotIn("(codex)", output.getvalue())
         read.assert_called_once_with(data_dir, self.thread, self.root)
         monitor.assert_called_once_with(data_dir, self.thread, self.root, interval=60, samples=1)
-        feedback.assert_called_once_with(self.thread, self.root, "", approval=None, target="github")
+        feedback.assert_called_once_with(self.thread, self.root, "", approval=None, target="github", attach=())
 
     def test_project_inference_lists_ambiguity_and_does_not_create_a_thread(self):
         self.journal.write_text("")

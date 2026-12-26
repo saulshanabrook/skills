@@ -45,9 +45,9 @@ Documentation checked 2026-12-21. Fallbacks: Mechanical → `gpt-6.2-sol` medium
 
 Default the coordinating root to `medium`. It handles Inbox and approvals, verifies and integrates returns, commissions independent review and owns publication. For bounded objectives spanning turns, use goal tools when available. Otherwise track progress in the thread. Honor the person's chosen settings throughout. Never reset a running root automatically.
 
-For substantial coupled implementation or debugging, Codex assigns one fresh builder child exclusive write access to the agreed paths. This needs no separate delegation approval. Honor explicit delegation restrictions and host or capacity limits. Choose its model and effort by the task's leaf. Keep trivial or tightly bounded edits local and commission independent review for nontrivial `FIX` work. Use `ultra` only with explicit delegation authority because it can delegate automatically.
+For substantial coupled implementation or debugging, Codex assigns one fresh builder child exclusive write access to the agreed paths. This needs no separate delegation approval. Honor explicit delegation restrictions and host or capacity limits. Choose its model and effort by the task's leaf. Use `ultra` only with explicit delegation authority because it can delegate automatically.
 
-Give Astra executable checks that can fail. Keep scripts first and noisy logs in children. Effort labels do not imply equal budgets. On Cognition FrontierCode 2.0 at high, 6.3 Astra used 11.1k output tokens vs 24.5k for 6.2 Astra.
+Give Astra executable checks that can fail. Keep scripts first and noisy logs in children. The audit recognizes Codex `effort=max` above `xhigh` and below `ultra`. Effort labels do not imply equal budgets. On Cognition FrontierCode 2.0 at high, 6.3 Astra used 11.1k output tokens vs 24.5k for 6.2 Astra.
 
 Reserve `gpt-6.3-astra` at `persistent` for explicit escalation in a fresh child on a scoped task with long, repeated build/test/fix cycles and an automated check that can falsify the result. Keep it out of coordinator sessions and unchecked design work. The audit treats this adaptive single-turn effort as incomparable with fixed efforts.
 

@@ -483,8 +483,6 @@ def split_ghost(
                 parent_seen = True
                 if post.get("ghost_of"):
                     invalid.add(thread)
-            if until is not None and mid == until:
-                break
         else:
             if mid == tid and post.get("ghost_of") == thread:
                 roots.add(tid)
@@ -492,6 +490,8 @@ def split_ghost(
                 invalid.add(tid)
             if tid in roots and tid not in invalid:
                 side.append((seq, post))
+        if until is not None and mid == until:
+            break
     if not parent_seen or thread in invalid or len(roots) > 1 or roots & invalid:
         if optional:
             if roots and parent_seen:
@@ -532,10 +532,10 @@ def history_command(args: argparse.Namespace) -> None:
     journal = journal_for(project.resolve(strict=True))
     combined = False
     if args.action == "history" and args.thread:
-        rows, _ = ghost_history(journal_messages(journal), args.thread, optional=True)
+        rows, _ = ghost_history(journal_messages(journal), args.thread, until=args.until, optional=True)
         combined = any(post["thread_id"] != args.thread for _, post in rows.values())
     else:
-        rows = project_history(journal, args.thread)
+        rows = project_history(journal, args.thread, until=args.until)
     if not args.thread:
         ghosts = {mid for mid, (_, m) in rows.items() if mid == m["thread_id"] and m.get("ghost_of")}
         if ghosts:
@@ -555,6 +555,8 @@ def history_command(args: argparse.Namespace) -> None:
         raise ValueError("Supply a thread ID, or --all for every thread in this project")
     if args.thread and args.thread not in rows:
         raise ValueError("Thread not found in this project")
+    if args.until is not None and (not THREAD_ID.fullmatch(args.until) or args.until not in rows):
+        raise ValueError("Unknown --until message ID in the requested history")
     if args.action == "catch-up":
         sid = session_id(args.host, args.session or os.environ.get(HOSTS[args.host]) or "")
         if args.host == "agy" and args.thread:
@@ -572,6 +574,8 @@ def history_command(args: argparse.Namespace) -> None:
             after = rows[args.after][0]
         else:
             raise ValueError("Unknown --after message ID in the requested history")
+    if args.until is not None and after > rows[args.until][0]:
+        raise ValueError("--after must not come after --until")
     matching: Iterable[tuple[int, InboxMessage]] = ((seq, m) for seq, m in rows.values() if seq > after)
     if args.tail is not None:
         matching = deque(matching, maxlen=min(args.tail, len(rows)))
@@ -2061,8 +2065,19 @@ def decision_entries(thread: InboxThread, *, ordinals: dict[str, int] | None = N
     return result
 
 
-def inbox_receipt_message_id(stdout: str, thread: str) -> str | None:
-    """Return the message ID only when Inbox confirms an append to this thread."""
+def attachment_paths(files: Iterable[Path]) -> list[str]:
+    """Resolve against the caller's directory before switching Inbox projects."""
+    paths = []
+    for file in files:
+        path = file.expanduser().resolve(strict=True)
+        if not path.is_file():
+            raise ValueError(f"Expected a regular file for --attach: {file}")
+        paths.append(str(path))
+    return paths
+
+
+def inbox_receipt(stdout: str, thread: str) -> dict[str, Any] | None:
+    """Return the receipt only when Inbox confirms an append to this thread."""
     try:
         receipt = json.loads(stdout)
     except json.JSONDecodeError:
@@ -2071,7 +2086,7 @@ def inbox_receipt_message_id(stdout: str, thread: str) -> str | None:
         return None
     message_id = receipt.get("message_id")
     if isinstance(message_id, str) and THREAD_ID.fullmatch(message_id):
-        return message_id
+        return receipt
     return None
 
 
@@ -2747,6 +2762,7 @@ class ThreadOptions:
     key: Annotated[str | None, Parameter(help="Required stable retry key for one logical post")] = None
     reply_to: Annotated[str | None, Parameter(metavar="MSG_ID", help="Reply to a message in this thread")] = None
     body_file: Annotated[Path | None, Parameter(metavar="FILE", help="Read a body from FILE instead of stdin")] = None
+    attach: Annotated[tuple[Path, ...], Parameter(metavar="FILE", help="Attach a local file (repeatable)")] = ()
     quiet: Annotated[bool, Parameter(help="Suppress a confirmed post receipt on stdout")] = False
     force: Annotated[bool, Parameter(help="Send without the pre-send lint check")] = False
     host: Host | None = None
@@ -2792,7 +2808,7 @@ def command_app() -> App:
     for name, thread, flags, help_text in (
         ("join", "THREAD", f"{SESSION_FLAGS} project log", "Register a native session."),
         ("subscriptions", "", SESSION_FLAGS, "List subscribed thread IDs as JSON."),
-        ("post", "THREAD", f"{SESSION_FLAGS} key reply_to body_file quiet force", POST_BODY_HELP),
+        ("post", "THREAD", f"{SESSION_FLAGS} key reply_to body_file attach quiet force", POST_BODY_HELP),
         (
             "piece",
             "THREAD",
@@ -2809,7 +2825,7 @@ def command_app() -> App:
         (
             "history",
             "[THREAD]",
-            f"{HISTORY_FLAGS} compact markdown tail",
+            f"{HISTORY_FLAGS} until compact markdown tail",
             "Print thread or project history. A parent thread includes labelled Ghost discussion.",
         ),
         ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
@@ -3229,12 +3245,14 @@ def main() -> None:
                         for line in [*diagnostics, "Fix the diagnostics or use --force to send anyway."]
                     )
                 )
-        payload = {
+        payload: dict[str, str | list[str]] = {
             "project_path": reg["project"],
             "reply_to": reply_to,
             "body": body,
             "idempotency_key": f"team/{session}/{a.key}",
         }
+        if a.attach:
+            payload["attachments"] = attachment_paths(a.attach)
         sent = subprocess.run(
             ["plannotator", "inbox", "call", "--session", f"{INBOX_HOSTS[host]}:{session}", "send_message", "-"],
             input=json.dumps(payload),
@@ -3243,7 +3261,8 @@ def main() -> None:
             cwd=reg["project"],
             stdout=subprocess.PIPE,
         )
-        if inbox_receipt_message_id(sent.stdout, a.thread) is None:
+        receipt = inbox_receipt(sent.stdout, a.thread)
+        if receipt is None:
             cli_error(
                 f"Unconfirmed post to {a.thread} in {reg['project']}. "
                 "Check thread history before retrying with the same --key."
@@ -3251,7 +3270,7 @@ def main() -> None:
         if host == "agy" and journal:
             recover_agy_watcher(a.thread, session, Path(journal))
         if not a.quiet:
-            sys.stdout.write(sent.stdout)
+            print(json.dumps(receipt, allow_nan=False))
     elif a.action == "stop":
         (member / "enabled").unlink(missing_ok=True)
     elif a.action == "ack":

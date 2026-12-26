@@ -33,7 +33,7 @@ See [workspace commands](README.md#how-to-guides) and [pause handoff](src/planno
 **Governance** closes on *authority* (safe enough to try); **Evidence** closes on *truth*. Refutation changes belief, never authority. Person directs hosts. Include child limits in briefs.
 
 - **Antigravity (`agy`), Facilitator & Secretary:** intake, synthesis, light research, human docs, person `:::question`, `steps`.
-- **Codex, Builder & Sole Publisher:** Medium-effort root owns objectives, Inbox, approvals, verification, commissioning independent review, integration and sole push authority (other hosts commit only on isolated branches; PRs and [private artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) need person approval). Delegate substantial coupled builds/debugging to one fresh builder with exclusive writes unless barred. Read-only there until return. Keep tightly bounded edits local.
+- **Codex, Builder & Sole Publisher:** Medium-effort root owns objectives, Inbox, approvals, verification, commissioning independent review, integration and sole push authority (other hosts commit only on isolated branches; PRs and [private artifacts](src/plannotator_workstreams/references/thread.md#private-artifacts) need person approval). Delegate substantial coupled builds/debugging to one fresh builder with exclusive writes unless barred. Keep tightly bounded edits local; a person's delegate-all rule overrides no-child exceptions.
 - **Claude Code, Proposal Drafter & Independent Reviewer:** minimal-surface proposals, `Not included:`, candidate review per routing.
 - **DSH:** equal peer for checks and bounded edits.
 
@@ -47,7 +47,7 @@ Partition parallel edits.
 
 Diagnose shared causes, test nearby cases/counterexamples, generalize within evidence. Except for trivial fixes, follow **Evidence loop** within authority:
 1. **Frame:** Name claim, stage (`structuring`: unsettled design, `refining`: settled contract; inherit unless unstated for public/released contracts, then ask person once), displaced live paths in acceptance checks, and refuting observation (`Outcome criterion`, `Abandon threshold`, `Review term`, `Stage` on `EXPLORE`).
-2. **Experiment:** Exercise the representative new path directly. **Structuring** deletes displaced live paths in that change and discloses intentional breakage/obsolete tests; **Refining** enforces edge-case correctness and public compatibility. Only explicitly approved production transitions justify fallbacks (specify consumer/removal condition). Preserve distinct historical-data readers. Encode facts once, preferring (1) removal by design, (2) types/`--help`/errors/tests, (3) sharing/generation from code, (4) one linked doc, (5) inline contract copy. Challenge bloat; bound owning-repo sweeps.
+2. **Experiment:** Exercise the representative new path directly. **Structuring** deletes displaced live paths in that change and discloses intentional breakage/obsolete tests; **Refining** enforces edge-case correctness and public compatibility. Only explicitly approved production transitions justify fallbacks (specify consumer/removal condition). Preserve distinct historical-data readers. Encode facts once, preferring (1) removal by design, (2) types/`--help`/errors/tests, (3) sharing/generation from code, (4) one linked doc, (5) inline contract copy. Bound owning-repo sweeps. Label numbers `measured` (tree, command) or `estimate`.
 3. **Refute:** Independent review checks stage-specific executable evidence beyond old-test parity.
 4. **Revise or hand back:** For bloat, adapter friction, or recurring edge-class findings, **revise in-domain** inside agreed scope; **reopen `EXPLORE`** if a consented constraint/threshold breaks; **ask the person** if Aim, ownership, public API, or compatibility changes. Minimize surface, not approved scope: before reliance, spend, or hard-to-undo action, check approved scope and later person replies; finish work affecting results or rework unless the person explicitly narrows it.
 
@@ -57,23 +57,23 @@ Route clear bugs, prescribed edits, and factual questions to owners. Acknowledge
 
 - Facts/context: `ANSWER`/`NOTE`.
 - Formatting, non-behavioral lint, typos: owner checks and reads diff without child/worktree.
-- Bug/in-domain judgment: capture `T1: Title — Need → FIX`, follow Lean `FIX` (domain ownership settles authority).
+- Bug/in-domain judgment: capture `FIX`, follow Lean `FIX` (domain ownership settles authority).
 - Formed shared proposal (`CONSENT`): get active-host consent before editing.
-- Open design with 2+ user-visible outcomes (`EXPLORE`): run `references/intake.md` (`Driver → Dimensions → blind pieces → shape → host consent → person card only if user-facing → decision:`) before editing.
+- Open design with 2+ user-visible outcomes (`EXPLORE`): run `references/intake.md` before editing.
 
-### Lean `FIX` path (skip extra guides unless triggered)
+### Lean `FIX` path
 
 1. **Before editing:** Check `git blame` and linked PR review. One recommendable in-domain user choice → draft `:::question` `To: agy`; await its native answer within `FIX`.
-2. **Build & Codex-first review:** Branch (worktree only for parallel writers), check, commission one fresh Codex reviewer on the pin. Post canonical `Delegation:` with native ID ([delegation.md](src/plannotator_workstreams/references/delegation.md#dispatch-and-return)); pass explicit `model`/`effort` on Claude `Agent` calls. Add another family only for expanded scope, public-default/policy changes, or Frontier/redesign risk.
+2. **Build & Codex-first review:** Branch (worktree only for parallel writers), check, commission one fresh Codex reviewer on the pin; pass explicit `model`/`effort` on Claude `Agent` calls. Add another family only for expanded scope, public-default/policy changes, or Frontier/redesign risk.
 3. **Close local `FIX`:** Leading `Implements: msg_<capture>/Tn`, `Ref:`, `Reach: local`, `Shipped:` (`same-family review` if Codex-only), `Review: code — msg_…`, `Review skipped: process — FIX delivered as a local, unpushed commit`, `workstream feedback` (or `Relay skipped: <reason>`). Facilitator closes with standalone `all finished`.
 
 ## Coordinate
 
-Catch up on wake/before posting. Keep FYIs quiet. Use `workstream-thread post` with line-1 `To: <host|all>`. Answer `Asks:` via `--reply-to` or leading `Applies: msg_<ask>`. Inbox is canonical. Lead person updates with plain-language outcomes (IDs/commits in headers); use native cards.
+Catch up on wake/before posting. Use `workstream-thread post` with line-1 `To: <host|all>` only for hosts that must act. Attach agent/subagent report files, even on peer posts; cite files by absolute path. Post one `Delegation:` with native `child=` per child ([format](src/plannotator_workstreams/references/delegation.md#dispatch-and-return)). Answer `Asks:` via `--reply-to` or leading `Applies: msg_<ask>`. Inbox is canonical. Lead person updates with plain-language outcomes (IDs/commits in headers); use native cards.
 
 **Open references only when triggered:**
 
 - `EXPLORE`, blind pieces, or `Aim:` → [intake.md](src/plannotator_workstreams/references/intake.md#idea-intake)
 - Child settings, escalation, disagreement, or orchestration → [delegation.md](src/plannotator_workstreams/references/delegation.md), [model-routing.md](src/plannotator_workstreams/references/model-routing.md#candidate-review-routing)
 - Replacement/multi-host review, pauses, closeout, `workstream feedback` → [review.md](src/plannotator_workstreams/references/review.md#candidate-review)
-- Person cards/feedback, Ghost, decisions, active markers, `Handoff:`, MCP pitfalls → [thread.md](src/plannotator_workstreams/references/thread.md#person-cards)
+- Person cards/feedback, group goals, Ghost, decisions, active markers, `Handoff:`, MCP pitfalls → [thread.md](src/plannotator_workstreams/references/thread.md#person-cards)

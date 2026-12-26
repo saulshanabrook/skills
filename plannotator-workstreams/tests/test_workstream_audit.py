@@ -47,6 +47,7 @@ def node(session, *, child=False, host="codex"):
         "parent_id": f"{host}:{ROOT}" if child else None,
         "tokens": {"input_tokens": 0},
         "coverage": "observed",
+        "source_lines": [1, 1],
         "settings": {"model": "gpt-6.2-sol", "effort": "high"},
     }
 
@@ -148,6 +149,65 @@ class WorkstreamAuditTest(unittest.TestCase):
         self.assertEqual(links["unmatched_native_children"], [f"agy:{CHILD}"])
         for private in ("private", "PRIVATE_FILE", "tracked title", "msg_later"):
             self.assertNotIn(private, json.dumps(result))
+
+    def test_audit_scopes_topics_and_handoffs_by_activity_with_prefix_state(self):
+        self.thread["messages"] = [
+            post("msg_cap", 1, "T1: First — Need → FIX\nT2: Second — Need → FIX"),
+            post("msg_old", 2, "Handoff: old accept a stale obligation"),
+            post("msg_start", 2, "Handoff: active accept a delivery"),
+            post("msg_update", 3, "Topic: msg_cap/T2\nHandoff: active deliver\nDone."),
+            post("msg_future", 4, "Topic: msg_cap/T1\nA later update."),
+        ]
+        with patch.object(audit, "usage_snapshot", return_value=self.usage):
+            result = audit.report(self.thread, after="msg_start", until="msg_update", as_of=OBSERVED, audit=True)
+            empty = audit.report(self.thread, after="msg_update", until="msg_update", as_of=OBSERVED, audit=True)
+        self.assertEqual([row["id"] for row in result["topics"]], ["msg_cap/T2"])
+        self.assertEqual(
+            [(row["id"], row["state"], row["source"]) for row in result["handoffs"]],
+            [("active", "delivered", "msg_start")],
+        )
+        self.assertEqual(empty["topics"], [])
+        self.assertEqual(empty["handoffs"], [])
+
+    def test_window_unmatched_excludes_inactive_ancestors_but_keeps_completion_only_children(self):
+        ancestor = node(CHILD, child=True) | {"source_lines": None}
+        child = node(LATER, child=True) | {"parent_id": ancestor["id"]}
+        completion = node("a123456", host="claude", child=True) | {
+            "source_lines": None,
+            "subagent_tokens_source": {"at": "2026-12-01T04:00:00Z"},
+        }
+        usage = self.usage | {"nodes": [node(ROOT), ancestor, child, completion]}
+        with patch.object(audit, "usage_snapshot", return_value=usage):
+            result = audit.report(self.thread, after="msg_dispatch", until="msg_later", as_of=OBSERVED, audit=True)
+            full = audit.report(self.thread, until="msg_first", as_of=OBSERVED, audit=True)
+        self.assertEqual(result["delegation"]["unmatched_native_children"], [completion["id"], child["id"]])
+        self.assertIn(ancestor["id"], full["delegation"]["unmatched_native_children"])
+
+    def test_audit_reports_metered_claude_children_despite_incomplete_root(self):
+        with tempfile.TemporaryDirectory() as path:
+            home = Path(path)
+            roster = home / "roster"
+            root = home / "projects/proj" / f"{ROOT}.jsonl"
+            entry = roster / "claude" / ROOT / "registration.json"
+            entry.parent.mkdir(parents=True)
+            entry.write_text(json.dumps({"host": "claude", "session": ROOT, "thread": THREAD, "log": str(root)}))
+            children = root.parent / ROOT / "subagents"
+            children.mkdir(parents=True)
+            row = {"type": "assistant", "sessionId": ROOT, "timestamp": "2026-12-01T03:00:00Z"}
+            root.write_text(json.dumps(row) + "\n")
+            for agent in ("a000000", "a000001", "a000002"):
+                message = {"id": agent, "usage": {"input_tokens": 1, "output_tokens": 12}}
+                record = dict(row, isSidechain=True, agentId=agent, message=message)
+                if agent == "a000000":
+                    record["timestamp"] = "2026-12-01T02:00:00Z"
+                (children / f"agent-{agent}.jsonl").write_text(json.dumps(record) + "\n")
+            with patch.object(team, "roster_dir", return_value=roster):
+                result = audit.report(self.thread, after="msg_first", until="msg_dispatch", as_of=OBSERVED, audit=True)
+        self.assertEqual(
+            result["delegation"]["unmatched_native_children"], [f"claude:{ROOT}:a000001", f"claude:{ROOT}:a000002"]
+        )
+        self.assertIn("incomplete_transcript", result["usage"]["nodes"][0]["reasons"])
+        self.assertIn("| claude | unknown | 24 known (2 children) | unknown |", audit.report_markdown(result))
 
     def test_audit_and_lint_share_the_structured_delegation_format(self):
         body = (
@@ -779,6 +839,13 @@ class WorkstreamAuditTest(unittest.TestCase):
         ]
         for row in nodes:
             row.update(observed_span_seconds=None, reasons=[])
+        partial = {
+            "root_output_tokens": 2,
+            "child_output_tokens": None,
+            "child_output_share": None,
+            "known_child_output_tokens": 1,
+            "child_output_share_min": 1 / 3,
+        }
         table = audit.report_markdown(
             {
                 "as_of": "now",
@@ -791,15 +858,8 @@ class WorkstreamAuditTest(unittest.TestCase):
                         "agy": {"root_output_tokens": 15, "child_output_tokens": 0, "child_output_share": 0.0},
                         "claude": {"root_output_tokens": 3, "child_output_tokens": 2, "child_output_share": 0.4},
                         "codex": {"root_output_tokens": None, "child_output_tokens": None, "child_output_share": None},
-                        "partial": {
-                            "root_output_tokens": 2,
-                            "child_output_tokens": None,
-                            "child_output_share": None,
-                            "known_child_output_tokens": 1,
-                            "unmetered_children": 1,
-                            "total_children": 2,
-                            "child_output_share_min": 1 / 3,
-                        },
+                        "gap": partial | {"unmetered_children": 0, "total_children": 1},
+                        "partial": partial | {"unmetered_children": 1, "total_children": 2},
                     }
                 },
             }
@@ -810,6 +870,7 @@ class WorkstreamAuditTest(unittest.TestCase):
         self.assertIn("| agy | 15 | 0 | 0.0% |", table)
         self.assertIn("| claude | 3 | 2 | 40.0% |", table)
         self.assertIn("| codex | unknown | unknown | unknown |", table)
+        self.assertIn("| gap | 2 | 1 known (1 child) | >= 33.3% |", table)
         self.assertIn("| partial | 2 | 1 known | >= 33.3% (1/2 children unmetered) |", table)
         self.assertIn("Observed compactions: 3", table)
         self.assertIn("Observed compactions: unknown", table)

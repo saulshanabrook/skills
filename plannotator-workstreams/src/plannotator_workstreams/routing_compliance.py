@@ -217,12 +217,16 @@ def classify_route(
         tier = requested.get("tier") or node.get("requested_tier") or requested.get("model")
         if tier not in primary:
             return result("unknown", "unverified_native_tier")
-        if tier == "inherit" and (
-            not isinstance(parent_settings, dict)
-            or parent_settings.get("model") != "gemini-4-neon-high"
-            or observed.get("model") != "gemini-4-neon-high"
-        ):
-            return result("unknown", "unverified_neon_high_inheritance")
+        if tier == "inherit":
+            parent_model = parent_settings.get("model") if isinstance(parent_settings, dict) else None
+            launch_model = node.get("launch_parent_model")
+            parent_models = [model for model in (parent_model, launch_model) if model is not None]
+            if (
+                not parent_models
+                or any(model != "gemini-4-neon-high" for model in parent_models)
+                or observed.get("model") != "gemini-4-neon-high"
+            ):
+                return result("unknown", "unverified_neon_high_inheritance")
         for value in (requested.get("tier"), node.get("requested_tier"), requested.get("model")):
             if value is not None and value != tier:
                 return result("unknown", "conflicting_settings")

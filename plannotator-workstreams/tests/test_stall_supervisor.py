@@ -727,6 +727,12 @@ def test_last_real_message_and_coordinator_control_the_stop(stop_kind):
     }
     assert activity([stop, new_relay], both)["state"] == "settled"
     assert activity([stop, new_relay | {"body": "To: agy\n" + new_relay["body"]}], both)["state"] == "settled"
+    from_source = new_relay | {
+        "body": "To: agy\n" + new_relay["body"] + "\n\nFor follow-up, reply in the source thread `msg_source`.",
+        "author": ack["author"],
+        "attachments": [{"name": "report.md"}],
+    }
+    assert activity([stop, from_source], both)["state"] == "settled"
     assert activity([stop, new_relay | {"idempotency_key": "ordinary"}], both)["source"] == "msg_feedback"
     assert activity([stop, relay | {"body": "Please take a look."}], both)["source"] == "msg_feedback"
     assert activity([stop, ack], both)["source"] == "msg_ack"

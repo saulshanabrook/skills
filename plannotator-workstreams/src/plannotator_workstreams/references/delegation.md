@@ -2,7 +2,7 @@
 
 *Read before dispatching or integrating a child.*
 
-[Authority rules](../../../SKILL.md#authority) apply at every host. Within approved work, Codex assigns substantial coupled implementation or debugging to one fresh builder child with exclusive write access to the assigned paths. Codex makes this assignment without asking the person for separate approval. Delegation is barred if a person or host instruction prohibits it or a capacity limit prevents it. The root stays read-only there until the builder returns. Keep trivial or tightly bounded implementation local. Nontrivial fixes still require independent review. The root cannot review its own work independently. Add children only for disjoint writes or independent checks.
+[Authority rules](../../../SKILL.md#authority) apply at every host. Within approved work, Codex assigns substantial coupled implementation or debugging to one fresh builder child with exclusive write access to the assigned paths. Codex makes this assignment without asking the person for separate approval. Delegation is barred if a person or host instruction prohibits it or a capacity limit prevents it. The root stays read-only there until the builder returns. Nontrivial fixes still require independent review. The root cannot review its own work independently. Add children only for disjoint writes or independent checks.
 
 Transferring context costs time. Give each child its role, bounded question, minimum primary inputs, exact writable paths (or read-only access), acceptance checks, stopping condition and evidence to return. Include the `SKILL.md` child limits. Posting, consent, commits and pushes stay with authorized hosts. A builder cannot supply independent review of its own work. Use fresh context for independent assignments and [model-routing.md](model-routing.md) for host parameters.
 
@@ -31,7 +31,7 @@ Delegation: leaf=Deep model=<alias-or-id> effort=high child=<exact-native-ID>; r
 
 ## Preserve the child's evidence
 
-Freeze raw, unedited child returns before summarizing. Save substantive design, review, audit, or disagreement returns to [private stream storage](thread.md#private-artifacts) (or native session + event range) with path + SHA-256 in the topic-linked post. Withhold fenced citations until release; freeze all first reports before cross-exposure.
+Freeze raw, unedited child returns before summarizing. Save substantive design, review, audit, or disagreement returns to [private stream storage](thread.md#private-artifacts) and attach the file with its SHA-256 to the topic-linked post (or cite native session + event range). Withhold fenced citations and attachments until release; freeze all first reports before cross-exposure. Before deleting scratch, open the saved copy of every patch, digest, check result and binary that is cited or still needed.
 
 ## Check a builder return
 

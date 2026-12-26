@@ -13,7 +13,8 @@ from textwrap import indent
 from urllib.parse import urlencode, urlparse
 
 from . import team
-from .native_session import require_dsh_root, session_id
+from .handoffs import native_owner, registrations
+from .native_session import require_dsh_root
 from .question_archive import CARD_KEY
 
 REPO = "saulshanabrook/skills"
@@ -41,8 +42,8 @@ def validate_setting(value: object) -> str:
 def draft(note: str) -> tuple[str, str]:
     """Include environment labels and an explicit note. Never read logs or thread bodies for feedback."""
     note = note.strip()
-    if len(note) > 1200 or ">" in note or "<" in note or any(ord(char) < 32 and char != "\n" for char in note):
-        raise ValueError("Use a plain-text feedback note of at most 1,200 characters.")
+    if ">" in note or "<" in note or any(ord(char) < 32 and char != "\n" for char in note):
+        raise ValueError("Use a plain-text feedback note without <, > or control characters.")
     if re.search(r"(?m)^ *:::", note):
         raise ValueError("Remove Inbox card markers from the feedback note.")
     if re.search(r"(?<!\w)@[\w-]", note):
@@ -56,12 +57,13 @@ def draft(note: str) -> tuple[str, str]:
     return text, digest
 
 
-def github_card(text: str, digest: str) -> str:
+def github_card(text: str, digest: str, *, attached: bool = False) -> str:
     # Show literal text so the preview can't hide links or load remote images.
     preview = indent(text, "    ")
+    scope = "Attachments stay in Inbox. GitHub receives only the title and text above.\n\n" if attached else ""
     return (
         f"Feedback for {REPO}\n\n**{TITLE}**\n\n{preview}\n\nSHA-256 `{digest}`\n\n"
-        ":::question\nSend this exact feedback draft to GitHub?\n"
+        f"{scope}:::question\nSend this exact feedback draft to GitHub?\n"
         f"- {APPROVE}\n- Edit first\n- Do not send\nRecommended: Do not send\n:::"
     )
 
@@ -117,42 +119,64 @@ def require_approval(journal: Path, thread: str, approval: str, expected: str, d
     raise ValueError("No verified native approval to send this exact feedback draft.")
 
 
-def post(thread: str, project: Path, body: str, key: str, *, sessionless: bool = False) -> None:
-    payload: dict[str, str | None] = {
+def post(thread: str, project: Path, body: str, key: str, *, source: tuple[str, Path], attachments: list[str]) -> None:
+    source_id, root = source
+    registered = registrations(source_id, team.journal_for(root), project=root.resolve())
+    senders = [
+        owner
+        for host, variable in team.HOSTS.items()
+        if (owner := native_owner(host, os.environ.get(variable))) and registered.get(owner.session) == owner
+    ]
+    if len(senders) != 1:
+        raise ValueError("Run feedback from one registered native session of the source workstream.")
+    sender = senders[0]
+    if sender.host == "dsh":
+        require_dsh_root(sender.session, source_id)
+    payload: dict[str, str | list[str]] = {
         "project_path": str(project),
         "reply_to": thread,
         "body": body,
         "idempotency_key": key,
     }
-    if sessionless:
-        receipt = team.send_launcher_message(payload, timeout=10)
-    else:
-        host = next((name for name, key in team.HOSTS.items() if os.environ.get(key)), None)
-        if host is None:
-            raise ValueError("Run workstream feedback from the coordinator's native agent session.")
-        session = os.environ[team.HOSTS[host]]
-        if host == "dsh":
-            require_dsh_root(session_id(host, session))
-        result = subprocess.run(
-            ["plannotator", "inbox", "call", "--session", f"{team.INBOX_HOSTS[host]}:{session}", "send_message", "-"],
-            input=json.dumps(payload),
-            capture_output=True,
-            check=True,
-            text=True,
-            timeout=10,
-        )
-        receipt = json.loads(result.stdout)
-    if receipt.get("thread_id") != thread or not team.THREAD_ID.fullmatch(receipt.get("message_id", "")):
+    if attachments:
+        payload["attachments"] = attachments
+    session = f"{team.INBOX_HOSTS[sender.host]}:{sender.session}"
+    result = subprocess.run(
+        ["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
+        input=json.dumps(payload),
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=10,
+    )
+    receipt = team.inbox_receipt(result.stdout, thread)
+    if receipt is None:
         raise ValueError("Feedback draft post was unconfirmed. Check the Inbox before retrying.")
     print(receipt["message_id"])
 
 
-def feedback(thread: str, project: Path, note: str, *, approval: str | None, target: str | None = None) -> None:
+def feedback(
+    thread: str,
+    project: Path,
+    note: str,
+    *,
+    approval: str | None,
+    target: str | None = None,
+    attach: tuple[Path, ...] = (),
+) -> None:
     target = setting() if target is None else target
     if target == "off":
         return
-    text, digest = draft(note)
-    key = f"workstream-feedback/{thread}/{digest}"
+    text, issue_digest = draft(note)
+    attachments = team.attachment_paths(attach)
+    digest = issue_digest
+    if attachments:
+        # Bind retries and approval to the ordered reports without publishing them to GitHub.
+        reports = []
+        for path in attachments:
+            with Path(path).open("rb") as stream:
+                reports.append((Path(path).name, hashlib.file_digest(stream, "sha256").hexdigest()))
+        digest = hashlib.sha256(json.dumps([issue_digest, reports]).encode()).hexdigest()
     if target.startswith("thread:"):
         if approval is not None:
             raise ValueError("Configured Inbox feedback posts a note at closeout without a send step.")
@@ -175,15 +199,24 @@ def feedback(thread: str, project: Path, note: str, *, approval: str | None, tar
         ):
             heading += f" — {title}"
         body = "To: agy\n" + heading + "\n\n" + indent(text, "    ")
-        post(destination, Path(destination_thread["project"]["root"]), body, relay_key, sessionless=True)
+        body += f"\n\nFor follow-up, reply in the source thread `{thread}`."
+        post(
+            destination,
+            Path(destination_thread["project"]["root"]),
+            body,
+            relay_key,
+            source=(thread, project),
+            attachments=attachments,
+        )
         return
-    body = github_card(text, digest)
+    body = github_card(text, digest, attached=bool(attachments))
     if approval is None:
-        post(thread, project, body, key)
+        key = f"workstream-feedback/{thread}/{digest}"
+        post(thread, project, body, key, source=(thread, project), attachments=attachments)
         return
     require_approval(team.journal_for(project), thread, approval, body, digest)
     # GitHub issue creation has no retry key. Preserve an uncertain attempt for manual reconciliation.
-    attempt = team.roster_dir(thread) / "feedback" / f"{digest}.json"
+    attempt = team.roster_dir(thread) / "feedback" / f"{issue_digest}.json"
     attempt.parent.mkdir(parents=True, exist_ok=True)
     with team.lock(attempt.with_suffix(".lock")):
         if attempt.exists():
@@ -200,7 +233,10 @@ def feedback(thread: str, project: Path, note: str, *, approval: str | None, tar
             ).returncode
         ):
             query = urlencode({"title": TITLE, "body": text})
-            print(f"https://github.com/{REPO}/issues/new?{query}")
+            url = f"https://github.com/{REPO}/issues/new?{query}"
+            if len(url) > 2000:
+                raise ValueError("Draft too long for a URL. Authenticate gh and retry with the same approval.")
+            print(url)
             return
         team.save(attempt, "attempted")
         result = subprocess.run(

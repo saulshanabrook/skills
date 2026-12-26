@@ -2162,7 +2162,7 @@ class SharedThreadTest(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()) as err,
             ):
                 output = self.cli("post", "--host", "agy", "--session", session, "--key", "addressed")
-                self.assertEqual(output, receipt)
+                self.assertEqual(output, json.dumps(json.loads(receipt)))
                 self.assertEqual(err.getvalue(), "")
                 send.assert_called_once()
                 self.assertIn(f"antigravity:{session}", send.call_args.args[0])
@@ -2220,6 +2220,32 @@ class SharedThreadTest(unittest.TestCase):
                 self.cli("post", "--host", "codex", "--session", session, "--key", "dispatch", *flags)
                 self.assertEqual(json.loads(send.call_args.kwargs["input"])["body"], stored)
                 self.assertEqual(err.getvalue(), "")
+
+    def test_post_attaches_files_and_writes_one_complete_receipt_line(self):
+        first = self.root / "report one.md"
+        second = self.root / "report-two.txt"
+        first.write_text("One")
+        second.write_text("Two")
+        flags = ["post", self.thread, "--host", "codex", "--session", self.ids["codex"], "--key", "reports"]
+        receipt = {"message_id": "msg_reply", "thread_id": self.thread, "cursor": 4, "url": "local"}
+        with (
+            patch.object(sys, "stdin", io.StringIO("To: agy\nReports")),
+            patch.object(subprocess, "run", return_value=Mock(stdout=json.dumps(receipt, indent=2))) as send,
+            contextlib.chdir(self.root),
+        ):
+            output = self.history_output(*flags, "--attach", first.name, "--attach", str(second))
+        self.assertEqual(output, json.dumps(receipt) + "\n")
+        send.assert_called_once()
+        self.assertEqual(
+            json.loads(send.call_args.kwargs["input"])["attachments"], [str(first.resolve()), str(second.resolve())]
+        )
+        with (
+            patch.object(sys, "stdin", io.StringIO("Reports")),
+            patch.object(subprocess, "run") as send,
+            self.assertRaisesRegex(ValueError, "regular file"),
+        ):
+            self.history_output(*flags, "--attach", str(self.root))
+        send.assert_not_called()
 
     def test_post_to_person_from_file_suppresses_only_confirmed_receipt(self):
         self.post("msg_prior")
@@ -2635,6 +2661,7 @@ class SharedThreadTest(unittest.TestCase):
             '{"message_id":"msg_sent","thread_id":"msg_other"}',
             '{"message_id":24,"thread_id":"msg_first"}',
             '{"message_id":"malformed","thread_id":"msg_first"}',
+            '{"message_id":"msg_sent","thread_id":"msg_first"}\n{}',
         ):
             with (
                 self.subTest(result=result),

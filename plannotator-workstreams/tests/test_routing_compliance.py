@@ -208,6 +208,15 @@ class RoutingComplianceTest(unittest.TestCase):
     def test_agy_frontier_inheritance_requires_native_parent_and_child_model(self):
         neon = {"model": "gemini-4-neon-high"}
         node = {"requested_settings": {"tier": "inherit"}, "settings": neon}
+        for launch, parent, verdict in (
+            ("gemini-4-neon-high", {}, "primary"),
+            ("gemini-4-neon-medium", neon, "unknown"),
+            ("gemini-4-neon-high", {"model": "gemini-4-neon-medium"}, "unknown"),
+        ):
+            route = classify_route(
+                "agy", "frontier", node | {"launch_parent_model": launch}, table_pin=TABLE_PIN, parent_settings=parent
+            )
+            self.assertEqual(route["verdict"], verdict)
         self.assertEqual(
             classify_route("agy", "frontier", node, table_pin=TABLE_PIN, parent_settings=neon)["verdict"],
             "primary",

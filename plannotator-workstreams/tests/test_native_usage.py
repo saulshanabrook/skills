@@ -427,6 +427,46 @@ class NativeUsageTests(unittest.TestCase):
             db.commit()
             self.assertTrue(self.snapshot(after=CUTOFF)["nodes"][1]["requested_settings"]["ambiguous"])
 
+            # A session changes models. The typed launch belongs to a single
+            # planner generation, even when several tool steps follow it.
+            def native_metadata(index, generation, cascade=ROOT):
+                origin = field(1, b"trajectory") + field(2, index) + field(3, generation) + field(4, cascade.encode())
+                return metadata + field(20, origin)
+
+            db.execute("DELETE FROM steps")
+            db.execute("ALTER TABLE steps ADD COLUMN idx INTEGER")
+            db.execute("INSERT INTO steps VALUES (15,0,?,?,10)", (native_metadata(10, 3), b""))
+            db.execute("INSERT INTO steps VALUES (15,0,?,?,20)", (native_metadata(20, 4), b""))
+            db.execute("INSERT INTO steps VALUES (132,0,?,?,13)", (native_metadata(13, 3), entries[0][3]))
+            db.commit()
+            planner = dict(row, created_at=LATER, step_index=10, tool_calls=[{"name": "invoke_subagent"}])
+            later = dict(planner, step_index=20, model="gemini-4-neon-xhigh")
+            self.log(root, planner, later)
+            parent, node = self.snapshot(after=CUTOFF)["nodes"]
+            self.assertEqual(parent["settings"], {})
+            self.assertEqual(node["launch_parent_model"], "gemini-4-neon-high")
+            self.assertEqual(
+                classify_route("agy", "frontier", node, table_pin=TABLE_PIN, parent_settings={})["verdict"], "primary"
+            )
+            for origin, model in (
+                (native_metadata(13, 4), None),  # points to a later planner
+                (native_metadata(13, 3, CHILD), None),  # foreign cascade
+                (native_metadata(13, 7), None),  # no matching generation
+                (native_metadata(21, 4), "gemini-4-neon-xhigh"),
+            ):
+                db.execute("UPDATE steps SET metadata=? WHERE step_type=132", (origin,))
+                db.commit()
+                node = self.snapshot(after=CUTOFF)["nodes"][1]
+                self.assertEqual(node.get("launch_parent_model"), model)
+                self.assertEqual(
+                    classify_route("agy", "frontier", node, table_pin=TABLE_PIN, parent_settings={})["verdict"],
+                    "unknown",
+                )
+            db.execute("UPDATE steps SET metadata=? WHERE step_type=132", (native_metadata(23, 3),))
+            db.execute("UPDATE steps SET metadata=? WHERE idx=20", (native_metadata(20, 3),))
+            db.commit()
+            self.assertNotIn("launch_parent_model", self.snapshot(after=CUTOFF)["nodes"][1])
+
     def test_stale_report_and_overlapping_claude_request(self):
         root = self.home / "projects/proj" / (ROOT + ".jsonl")
         self.register("claude", root)
@@ -786,7 +826,7 @@ class NativeUsageTests(unittest.TestCase):
             },
         )
 
-    def test_output_delegation_does_not_count_only_displayed_children(self):
+    def test_output_delegation_excludes_old_children_but_checks_request_ownership(self):
         root = self.home / "projects/proj" / f"{ROOT}.jsonl"
         self.register("claude", root)
         children = root.parent / ROOT / "subagents"
@@ -813,7 +853,29 @@ class NativeUsageTests(unittest.TestCase):
         self.assertEqual(len(capped["nodes"]), 3)
         self.assertEqual(capped["totals"]["output_delegation"], full["totals"]["output_delegation"])
         breakdown = capped["totals"]["output_delegation"]["claude"]
-        self.assertEqual((breakdown["unmetered_children"], breakdown["total_children"]), (2, 3))
+        self.assertEqual((breakdown["unmetered_children"], breakdown["total_children"]), (1, 2))
+        self.assertIn("overlapping_request_ids", capped["nodes"][1]["reasons"])
+
+    def test_incomplete_root_reports_known_children_without_a_share(self):
+        root = self.home / "projects/proj" / f"{ROOT}.jsonl"
+        self.register("claude", root)
+        self.log(root, {"type": "assistant", "timestamp": AT, "sessionId": ROOT})
+        request = {
+            "type": "assistant",
+            "timestamp": LATER,
+            "sessionId": ROOT,
+            "agentId": "a000001",
+            "isSidechain": True,
+            "message": {"id": "child", "usage": {"input_tokens": 3, "output_tokens": 7}},
+        }
+        self.log(root.parent / ROOT / "subagents/agent-a000001.jsonl", request)
+        report = self.snapshot(after=CUTOFF)
+        self.assertIn("incomplete_transcript", report["nodes"][0]["reasons"])
+        breakdown = report["totals"]["output_delegation"]["claude"]
+        self.assertEqual(breakdown["known_child_output_tokens"], 7)
+        self.assertEqual((breakdown["total_children"], breakdown["unmetered_children"]), (1, 0))
+        for field in ("root_output_tokens", "child_output_tokens", "child_output_share", "child_output_share_min"):
+            self.assertIsNone(breakdown[field])
 
     def test_codex_compactions_are_witnessed_per_selected_session(self):
         marker = {"type": "compacted", "timestamp": LATER, "payload": {"message": "PRIVATE"}}
@@ -837,7 +899,7 @@ class NativeUsageTests(unittest.TestCase):
             db.execute("INSERT INTO threads VALUES (?,?)", (CHILD, str(child)))
             db.execute("INSERT INTO thread_spawn_edges VALUES (?,?)", (ROOT, CHILD))
         start, end = datetime.fromisoformat(AT), datetime.fromisoformat(LATER)
-        parent, kid = self.snapshot(after=start, until=end)["nodes"]
+        (parent,) = self.snapshot(after=start, until=end)["nodes"]
         self.assertEqual(parent["compactions"], 1)
         self.assertEqual(
             parent["compactions_source"],
@@ -850,8 +912,6 @@ class NativeUsageTests(unittest.TestCase):
                 "basis": "native_markers",
             },
         )
-        self.assertIsNone(kid["compactions"])
-        self.assertIsNone(kid["compactions_source"])
         empty_window = self.snapshot(after=end, until=end)["nodes"][0]
         self.assertIsNone(empty_window["compactions"])
         self.assertEqual([node["compactions"] for node in self.snapshot()["nodes"]], [3, 1])
@@ -1270,14 +1330,27 @@ class NativeUsageTests(unittest.TestCase):
         left = self.snapshot(after=start, until=mid)
         right = self.snapshot(after=mid, until=NOW)
         whole = self.snapshot(after=start, until=NOW)
-        for report, expected in ((left, [5, 0, 6]), (right, [8, 0, 0]), (whole, [13, 0, 6])):
+        for report, expected in ((left, [5, 6]), (right, [8]), (whole, [13, 6])):
             self.assertEqual([node["tokens"]["input_tokens"] for node in report["nodes"]], expected)
             self.assertEqual(report["totals"]["tokens"]["codex"]["input_tokens"], sum(expected))
             self.assertEqual(report["coverage"], "complete")
         path = root.with_name("rollout-" + GRANDCHILD + ".jsonl")
-        self.log(path, *child_rows(GRANDCHILD, born, 2, 6))
-        self.assertIn("missing_counter_endpoint", self.snapshot(after=start)["nodes"][2]["reasons"])
-        self.assertIsNone(self.snapshot(after=start)["totals"]["tokens"]["codex"])
+        header, first, last, stop = child_rows(GRANDCHILD, born, 2, 6)
+        for records in ((last,), (first, last)):
+            self.log(path, header, *records)
+            report = self.snapshot(after=start)
+            self.assertEqual(report["nodes"][1]["meter_bounds"], {"from": born, "through": mid.isoformat()})
+            self.assertEqual(report["totals"]["tokens"]["codex"]["input_tokens"], 19)
+        for records, reason in (
+            ((header,), "missing_counter_endpoint"),
+            ((dict(header, timestamp=AT), last), "missing_counter_endpoint"),
+            ((header, dict(first, timestamp=old_time), last), "counter_discontinuity"),
+            ((header, dict(first, timestamp=AT), last), "counter_discontinuity"),
+        ):
+            self.log(path, *records)
+            report = self.snapshot(after=start)
+            self.assertIn(reason, report["nodes"][1]["reasons"])
+            self.assertIsNone(report["totals"]["tokens"]["codex"])
         self.log(path, *children[GRANDCHILD])
         path = root.with_name("rollout-" + CHILD + ".jsonl")
         header, first, last, stop = children[CHILD]
@@ -1294,7 +1367,9 @@ class NativeUsageTests(unittest.TestCase):
             ),
         ):
             self.log(path, *rows)
-            self.assertIsNone(self.snapshot(after=start)["nodes"][1]["tokens"])
+            report = self.snapshot(after=start)
+            self.assertIsNone(report["totals"]["tokens"]["codex"])
+            self.assertEqual(report["coverage"], "incomplete")
 
     def test_after_cap_prioritizes_active_children_and_their_ancestors(self):
         root = self.codex_log(self.counter(AT, 4, 1), self.counter(LATER, 9, 3))
@@ -1340,7 +1415,7 @@ class NativeUsageTests(unittest.TestCase):
         self.assertEqual(missing["reasons"], ["node_limit"])
         self.assertIsNone(missing["totals"]["tokens"]["codex"])
 
-    def test_after_cap_keeps_uncertain_claude_children_and_detects_omitted_overlap(self):
+    def test_after_cap_skips_old_counterless_children_and_detects_omitted_overlap(self):
         root = self.home / "projects/proj" / (ROOT + ".jsonl")
         self.register("claude", root)
         row = {
@@ -1360,11 +1435,16 @@ class NativeUsageTests(unittest.TestCase):
             subagents / f"agent-{uncertain}.jsonl",
             dict(row, timestamp=AT, agentId=uncertain, isSidechain=True, message={"id": "child"}),
         )
+        self.log(
+            subagents / "agent-a000003.jsonl",
+            dict(row, agentId="a000003", isSidechain=True, message=dict(row["message"], id="active")),
+        )
         with patch.object(usage, "NODE_LIMIT", 2):
             report = self.snapshot(after=CUTOFF)
-        self.assertEqual([node["session"] for node in report["nodes"]], [ROOT, uncertain])
+        self.assertEqual([node["session"] for node in report["nodes"]], [ROOT, "a000003"])
         self.assertEqual(report["nodes"][0]["reasons"], ["overlapping_request_ids"])
-        self.assertIn("no_verified_counters", report["nodes"][1]["reasons"])
+        self.assertEqual(report["nodes"][1]["tokens"]["output_tokens"], 2)
+        self.assertNotIn("node_limit", report["reasons"])
         self.assertEqual(report["coverage"], "incomplete")
         self.assertIsNone(report["totals"]["tokens"]["claude"])
 
@@ -1396,16 +1476,14 @@ class NativeUsageTests(unittest.TestCase):
             db.execute("INSERT INTO conversation_parents VALUES (?,?)", (CHILD, ROOT))
         nodes = self.snapshot(after=CUTOFF)["nodes"]
         self.assertEqual(nodes[0]["settings"], {"model": "gemini-4-neon-medium"})
-        for node in nodes:
-            if node["parent_id"]:
-                self.assertEqual(node["tokens"], {"input_tokens": 0, "output_tokens": 0})
-                self.assertEqual(node["metered_records"], 0)
+        self.assertEqual([node["host"] for node in nodes], ["agy", "claude"])
+        self.assertEqual(self.snapshot(after=CUTOFF)["coverage"], "complete")
         del step["output_tokens"]
         self.log(agy_path, step)
         self.log(claude_path, child, dict(child, timestamp=None))
-        for node in self.snapshot(after=CUTOFF)["nodes"]:
-            if node["parent_id"]:
-                self.assertIsNone(node["tokens"])
+        report = self.snapshot(after=CUTOFF)
+        self.assertEqual([node["host"] for node in report["nodes"]], ["agy", "claude"])
+        self.assertEqual(report["totals"]["tokens"], {"agy": None, "claude": None})
 
     def test_bound_validation(self):
         for kwargs in ({"after": NOW.replace(tzinfo=None)}, {"until": "bad"}, {"after": NOW, "until": CUTOFF}):

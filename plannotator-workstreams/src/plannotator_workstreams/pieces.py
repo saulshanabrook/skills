@@ -256,8 +256,8 @@ def send(project: Path, thread: str, sender: Owner, key: str, body: str) -> str:
             capture_output=True,
             timeout=5,
         )
-        if (message_id := team.inbox_receipt_message_id(sent.stdout, thread)) is not None:
-            return message_id
+        if (receipt := team.inbox_receipt(sent.stdout, thread)) is not None:
+            return receipt["message_id"]
     except OSError, subprocess.SubprocessError, ValueError:
         pass
     raise UnconfirmedAppend("Inbox did not confirm the append. Retry with the same frozen return and summary.")

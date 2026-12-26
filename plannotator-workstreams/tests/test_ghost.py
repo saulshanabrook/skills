@@ -64,6 +64,33 @@ def test_history_keeps_native_identity_dupes_and_bounds(inbox):
     assert text.index("FYI") < text.index("Main cutoff")
 
 
+def test_history_cutoff_fences_first_append_and_ghost_edits(inbox):
+    journal, run = inbox
+    journal.write_bytes((FIXTURES / "ghost.jsonl").read_bytes())
+    main, reply, root, ghost = [json.loads(line)["record"] for line in journal.read_text().splitlines()]
+    history = ("history", main["id"])
+    with journal.open("a") as stream:
+        for seq, post in enumerate((main, ghost, reply | {"id": "msg_end"}), 6):
+            stream.write(json.dumps({"seq": seq, "kind": "message", "record": post | {"body": "Later"}}) + "\n")
+    assert "Later" in run(*history, "--until", "msg_end")
+    for args in (history, ("history", "--all")):
+        text = run(*args, "--until", reply["id"], "--json")
+        assert [json.loads(line)["cursor"] for line in text.splitlines()] == [2, 3]
+        assert "Later" not in text
+    for mode in ("--compact", "--markdown", "--json"):
+        text = run(*history, "--after", reply["id"], "--until", ghost["id"], mode)
+        assert "ghost" in text and "Later" not in text
+    for args in (
+        (*history, "--until", root["id"]),
+        (*history, "--until", "msg_missing"),
+        (*history, "--until", "msg_end", "--after", "11"),
+        (*history, "--until", main["id"], "--after", reply["id"]),
+        ("history", "--all", "--until", ghost["id"]),
+    ):
+        with pytest.raises(ValueError, match="--until|--after"):
+            run(*args)
+
+
 def test_companion_is_not_a_workstream(inbox):
     journal, _ = inbox
     journal.write_bytes((FIXTURES / "ghost.jsonl").read_bytes())

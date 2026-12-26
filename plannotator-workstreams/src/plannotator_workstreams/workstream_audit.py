@@ -12,7 +12,7 @@ from typing import Any
 from . import team
 from .handoffs import HANDOFF_ID, Owner, message_owner, native_owner, project_handoffs, registered_by_session
 from .native_idle import stamp
-from .native_usage import codex_direct_child_evidence, select_child_usage, usage_snapshot
+from .native_usage import codex_direct_child_evidence, has_window_activity, select_child_usage, usage_snapshot
 from .routing_compliance import HOST_REDACTED_CHILD, LEAVES, RouteClassification, classify_route, parse_delegation
 from .workstream_health import health_question_records, health_snapshot, runtime_and_usage
 from .workstream_model import QUESTION_STATES
@@ -217,6 +217,7 @@ def delegation_records(
     owners: Mapping[str, Owner],
     nodes: Iterable[dict[str, Any]],
     *,
+    windowed: bool = False,
     recover: Callable[[Iterable[tuple[str, str]]], dict[tuple[str, str], dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Match explicitly linked children inside the author's registered native tree."""
@@ -310,7 +311,10 @@ def delegation_records(
     return {
         "records": links,
         "unmatched_native_children": sorted(
-            node["id"] for group in children.values() for node in group if node["id"] not in matched
+            node["id"]
+            for group in children.values()
+            for node in group
+            if node["id"] not in matched and (not windowed or has_window_activity(node))
         ),
     }
 
@@ -403,7 +407,7 @@ def report(
         if inventory_capped
         else None
     )
-    delegation = delegation_records(selected, owners, usage["nodes"], recover=recover)
+    delegation = delegation_records(selected, owners, usage["nodes"], windowed=lower is not None, recover=recover)
     if inventory_capped:
         delegation["native_inventory_complete"] = False
     if audit and topic is not None:
@@ -458,6 +462,7 @@ def report(
         )
     selected_ids = {post["id"] for post in selected}
     handoffs = project_handoffs(prefix["messages"], registered_sessions=owners)
+    # Replay the prefix for state, but count only topics and handoffs touched in the interval.
     evidence = {
         "version": 1,
         "thread_id": thread["thread_id"],
@@ -484,6 +489,7 @@ def report(
                 ],
             }
             for entry in topics
+            if lower is None or not selected_ids.isdisjoint(topic_sources(entry))
         ],
         "handoffs": [
             {
@@ -494,7 +500,9 @@ def report(
                 "source": value.obligation_source,
             }
             for key, value in sorted(handoffs.items())
-            if HANDOFF_ID.fullmatch(key) and (topic is None or value.obligation_source in selected_ids)
+            if HANDOFF_ID.fullmatch(key)
+            and (topic is None or value.obligation_source in selected_ids)
+            and (lower is None or not selected_ids.isdisjoint(value.source_ids))
         ],
         "parser_warnings": [
             {"source": source, "warning": warning}
@@ -592,16 +600,20 @@ def report_markdown(report: dict[str, Any]) -> str:
             child = counts["child_output_tokens"]
             share = counts["child_output_share"]
             root = root if root is not None else "unknown"
-            child = child if child is not None else "unknown"
             share = f"{share:.1%}" if share is not None else "unknown"
-            if unmetered := counts.get("unmetered_children"):
+            if child is None and (total := counts.get("total_children")):
                 known = counts["known_child_output_tokens"]
                 child = f"{known} known"
                 if counts["child_output_share_min"] is not None:
                     # Round the lower bound down so the printed inequality holds.
                     tenths = known * 1000 // (root + known)
                     share = f">= {tenths / 10:.1f}%"
-                share += f" ({unmetered}/{counts['total_children']} children unmetered)"
+                if unmetered := counts["unmetered_children"]:
+                    share += f" ({unmetered}/{total} children unmetered)"
+                else:
+                    child += f" ({total} {'child' if total == 1 else 'children'})"
+            elif child is None:
+                child = "unknown"
             lines.append(f"| {host} | {root} | {child} | {share} |")
     lines.extend(
         (
