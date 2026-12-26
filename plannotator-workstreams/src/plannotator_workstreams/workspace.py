@@ -584,6 +584,8 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             env = [
                 "env",
                 "DSH_TUI_BACKEND=dsh",
+                "DSH_TUI_BACKEND_HANDOFF=dsh",
+                "PLANNOTATOR_INBOX_TOOL=1",
                 "DSH_PERMISSION_MODE=danger-full-access",
                 f"WORKSTREAM_DSH_THREAD={thread}",
                 f"WORKSTREAM_DSH_SESSION={sid or ''}",

@@ -37,6 +37,20 @@ def dsh_issues() -> list[str]:
         issues.append("set up the dsh-tui profile")
     if "@plannotator/dsh" not in installed:
         issues.append("install @plannotator/dsh in dsh-tui")
+    # Plannotator resolves the environment before the per-host or shared switch.
+    switch = os.getenv("PLANNOTATOR_INBOX_TOOL", "").strip().lower()
+    enabled = switch in {"1", "true", "on"}
+    if not enabled and switch not in {"0", "false", "off", "disabled"}:
+        config = Path(os.getenv("PLANNOTATOR_DATA_DIR") or "~/.plannotator").expanduser() / "config.json"
+        try:
+            value = json.loads(config.read_text())["inboxTool"]
+            if isinstance(value, dict):
+                value = value.get("dsh")
+            enabled = value is True or isinstance(value, str) and value.strip().lower() in {"1", "true"}
+        except OSError, ValueError, TypeError, KeyError:
+            enabled = False
+    if not enabled:
+        issues.append("enable inboxTool.dsh in Plannotator")
     try:
         route = json.loads((Path.home() / ".dsh-tui/model.json").read_text())
     except OSError, ValueError:

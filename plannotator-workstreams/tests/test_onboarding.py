@@ -105,6 +105,18 @@ def test_dsh_doctor_requires_installed_profile_bundles_and_saved_slow_route(tmp_
         output = capsys.readouterr().out
         assert "select luminal/deepseek-slow" in output and "private data" not in output
     route.write_text(json.dumps({"provider": "luminal", "model": "deepseek-slow"}))
+    monkeypatch.setenv("PLANNOTATOR_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("PLANNOTATOR_INBOX_TOOL", raising=False)
+    config = tmp_path / "config.json"
+    for switch in (False, {"dsh": False}, {"codex": True}, "on", None):
+        config.write_text(json.dumps({"inboxTool": switch}))
+        assert onboarding.dsh_issues() == ["enable inboxTool.dsh in Plannotator"]
+    monkeypatch.setenv("PLANNOTATOR_INBOX_TOOL", "on")
+    assert not onboarding.dsh_issues()
+    config.write_text(json.dumps({"inboxTool": {"dsh": True}}))
+    monkeypatch.setenv("PLANNOTATOR_INBOX_TOOL", "off")
+    assert not onboarding.doctor(("dsh",))
+    monkeypatch.delenv("PLANNOTATOR_INBOX_TOOL")
     assert onboarding.doctor(("dsh",))
     plugin = profile / "node_modules/@plannotator/dsh/cordis.patch.yml"
     plugin.unlink()

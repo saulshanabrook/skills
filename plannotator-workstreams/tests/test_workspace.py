@@ -954,6 +954,8 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(args[-6:-1], ["/bin/dsh", "--profile", "dsh-tui", "--patch", str(overlay)])
         self.assertIn(f"WORKSTREAM_DSH_THREAD={self.thread}", args)
         self.assertIn("DSH_TUI_BACKEND=dsh", args)
+        self.assertIn("DSH_TUI_BACKEND_HANDOFF=dsh", args)
+        self.assertIn("PLANNOTATOR_INBOX_TOOL=1", args)
         self.assertIn("DSH_PERMISSION_MODE=danger-full-access", args)
         self.assertIn("WORKSTREAM_DSH_CLI=/bin/workstream-thread", args)
         self.assertIn("--host dsh", args[-1])
