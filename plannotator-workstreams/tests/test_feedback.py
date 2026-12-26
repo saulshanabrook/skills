@@ -213,6 +213,26 @@ def test_long_file_and_reports_use_source_registration(tmp_path, monkeypatch, ca
     send.assert_not_called()
 
 
+@pytest.mark.parametrize("reason", ["invalid_attachment: file refused", ""])
+def test_feedback_refusal_preserves_reason_without_dumping_payload(tmp_path, monkeypatch, capsys, reason):
+    session = "11111111-1111-4111-8111-111111111111"
+    monkeypatch.setenv("CODEX_THREAD_ID", session)
+    monkeypatch.setattr(feedback.team, "journal_for", lambda project: tmp_path / "messages.jsonl")
+    monkeypatch.setattr(
+        feedback, "registrations", Mock(return_value={session: feedback.native_owner("codex", session)})
+    )
+    stderr = f"{reason}\nprivate details" if reason else ""
+    send = Mock(return_value=subprocess.CompletedProcess([], 1, "private output", stderr))
+    monkeypatch.setattr(subprocess, "run", send)
+    with pytest.raises(ValueError) as exc:
+        feedback.post(THREAD, tmp_path, "private input", "key", source=(THREAD, tmp_path), attachments=["private.md"])
+    assert (reason or "exit status 1") in str(exc.value)
+    assert "Check the Inbox before retrying" in str(exc.value)
+    assert "private" not in str(exc.value)
+    assert not capsys.readouterr().out
+    send.assert_called_once()
+
+
 def test_approved_long_github_draft_never_leaks_reports_or_emits_an_oversized_url(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(feedback.team, "journal_for", lambda project: tmp_path / "journal")

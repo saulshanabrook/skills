@@ -145,10 +145,12 @@ def post(thread: str, project: Path, body: str, key: str, *, source: tuple[str, 
         ["plannotator", "inbox", "call", "--session", session, "send_message", "-"],
         input=json.dumps(payload),
         capture_output=True,
-        check=True,
         text=True,
         timeout=10,
     )
+    if result.returncode:
+        reason = (result.stderr or "").strip().partition("\n")[0] or f"exit status {result.returncode}"
+        raise ValueError(f"Could not send feedback ({reason}). Check the Inbox before retrying.")
     receipt = team.inbox_receipt(result.stdout, thread)
     if receipt is None:
         raise ValueError("Feedback draft post was unconfirmed. Check the Inbox before retrying.")
