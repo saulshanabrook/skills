@@ -30,7 +30,7 @@ class WorkspaceTest(unittest.TestCase):
         self.journal = self.root / "messages.jsonl"
         self.add_thread(self.thread, self.title)
         self.patch(workspace.team, "journal_for", return_value=self.journal)
-        self.ghost = self.patch(workspace.onboarding, "require_ghost")
+        self.inbox_check = self.patch(workspace.onboarding, "require_inbox")
         self.patch(workspace.shutil, "which", side_effect=lambda host: f"/bin/{host}")
         self.patch(workspace, "is_session_live", return_value=False)
         self.patch(workspace, "launch_directory", side_effect=lambda reg: Path(reg["cwd"]) if reg.get("cwd") else None)
@@ -92,16 +92,16 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(launch.call_count, 2)
         process.assert_not_called()
 
-    def test_ghost_check_precedes_live_start_only(self):
-        self.ghost.side_effect = ValueError("Missing Ghost")
+    def test_inbox_check_precedes_live_start_only(self):
+        self.inbox_check.side_effect = ValueError("Missing Inbox")
         selected = self.thread, self.title, {}, self.root
         with patch.object(workspace, "selected_members", return_value=selected) as select:
-            with self.assertRaisesRegex(ValueError, "Missing Ghost"):
+            with self.assertRaisesRegex(ValueError, "Missing Inbox"):
                 self.plan("start")
             select.assert_not_called()
             self.plan("start", dry_run=True)
             self.plan("resume")
-        self.ghost.assert_called_once_with()
+        self.inbox_check.assert_called_once_with()
 
     def test_ghost_pilot_only_marks_new_multi_host_launch(self):
         self.patch(workspace.ghost, "PILOT", True)

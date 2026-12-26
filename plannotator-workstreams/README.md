@@ -36,7 +36,7 @@ workstream setup
 plannotator inbox --open
 ```
 
-- Workstreams requires Ghost support in both the Plannotator CLI and the running Inbox (tested with 0.29.29). Setup checks the CLI and defers the server check if the Inbox is stopped. Doctor and live `workstream start` verify both with read-only checks. If the server check fails, update Plannotator and restart the Inbox.
+- Setup checks Plannotator Inbox status and allows a stopped Inbox. Run `plannotator inbox --open` before `workstream doctor` or a live `workstream start`. Ordinary workstreams do not require Ghost support.
 - `workstream setup` symlinks `plannotator-workstreams` into `~/.agents/skills/` for Codex and Antigravity and installs the Claude Code plugin (`plannotator-workstreams@workstreams-local`).
 - `plannotator inbox --open` starts the local Inbox server and connects MCP for Codex and Antigravity. If you use Claude Code, install Plannotator's Claude plugin once: `claude plugin install plannotator --marketplace backnotprop/plannotator --scope user`.
 
