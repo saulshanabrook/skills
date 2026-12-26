@@ -554,7 +554,7 @@ class ThreadCLIEntrypointTest(unittest.TestCase):
 
     def test_catch_up_requires_host_before_opening_the_journal(self):
         result = subprocess.run(
-            [sys.executable, "-m", "plannotator_workstreams.team", "catch-up", "msg_thread", "--mark-read"],
+            [sys.executable, "-m", "plannotator_workstreams.team", "catch-up", "msg_thread", "--mark-read", "1"],
             env=os.environ | {"PATH": "", "PYTHONPATH": str(Path(team.__file__).parent.parent)},
             capture_output=True,
             text=True,
@@ -963,9 +963,9 @@ class SharedThreadTest(unittest.TestCase):
         self.post("broadcast", "agy", body="To: all\nA new update.")
         self.assertEqual(team.wait_batch(member)["token"], "broadcast")
         with patch.object(team, "journal_for", return_value=self.journal):
-            output = self.cli("catch-up", "--host", "codex", "--session", session, "--json")
+            output = self.cli("catch-up", "--host", "codex", "--session", session)
         self.assertEqual(
-            [json.loads(line)["message"]["id"] for line in output.splitlines()],
+            [line.split()[3] for line in output.splitlines() if " / " in line],
             [self.thread, *(f"muted-{n}" for n in range(17)), "actionable", "muted-after", "broadcast"],
         )
 
@@ -1667,16 +1667,16 @@ class SharedThreadTest(unittest.TestCase):
                 read("history", "--all", *flags)
             self.assertEqual(error.exception.code, 2)
             self.assertIn("positive --tail COUNT without --limit", err.getvalue())
-        args = ("catch-up", self.thread, "--host", "codex", "--session", self.ids["codex"], "--json", "--limit", "1")
-        preview = read(*args)
+        session = "--host", "codex", "--session", self.ids["codex"]
+        args = ("catch-up", self.thread, *session)
+        preview = self.history_output(*args)
         self.assertFalse((team.workstreams_state_dir() / "bookmarks").exists())
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-            read(*args, "--mark-read=true")
-        self.assertEqual(error.exception.code, 2)
-        self.assertEqual(read(*args, "--mark-read"), preview)
-        self.assertEqual(read(*args, "--mark-read")[0]["message"]["id"], "late")
-        self.assertEqual(read(*args), [])
-        self.assertEqual(len(read("catch-up", "--all", "--host", "codex", "--session", self.ids["codex"], "--json")), 3)
+        self.assertIn("--mark-read 3", preview)
+        self.assertEqual(self.history_output(*args), preview)
+        self.assertEqual(self.history_output(*args, "--mark-read", "3"), "0 unread left (0 person)\n")
+        self.assertNotIn("late", self.history_output(*args))
+        project = self.history_output("catch-up", "--all", *session)
+        self.assertEqual(project.count(" / "), 3)
         self.assertEqual(len(read("history", self.thread, "--json")), 2)
         self.assertEqual((root / "cursor.json").read_bytes(), cursor_before)
         with self.assertRaises(ValueError):
@@ -1701,8 +1701,9 @@ class SharedThreadTest(unittest.TestCase):
         self.assertNotIn("msg_reply", tail)
         self.assertEqual(len(row.splitlines()), 1)
         self.assertLess(len(row), 240)
-        for field in ("[2]", "msg_reply", "codex", "2026-12-01T12:00:00Z", f"reply to {self.thread}", "Summary", "…"):
+        for field in ("[2]", "msg_reply", "codex", "2026-12-01T12:00:00Z", "To: person", "Summary", "…"):
             self.assertIn(field, row)
+        self.assertNotIn("reply to", row)
         self.assertNotIn("\u001b", row)
         self.assertNotIn("private", row)
         self.assertIn("private second line", full)
@@ -2245,6 +2246,13 @@ class SharedThreadTest(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "regular file"),
         ):
             self.history_output(*flags, "--attach", str(self.root))
+        send.assert_not_called()
+        with (
+            patch.object(sys, "stdin", io.StringIO("Reports")),
+            patch.object(subprocess, "run") as send,
+            self.assertRaisesRegex(ValueError, "--attach: missing report.md"),
+        ):
+            self.history_output(*flags, "--attach", str(first), "--attach", "missing report.md")
         send.assert_not_called()
 
     def test_post_to_person_from_file_suppresses_only_confirmed_receipt(self):

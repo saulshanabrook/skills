@@ -1206,6 +1206,8 @@ class WorkspaceTest(unittest.TestCase):
                         self.assertNotIn("workstream-thread", text)
                         continue
                     self.assertIn(f"{workspace.team.HOSTS[host]} equals {sid}", text)
+                    self.assertIn("then run the footer's command to save each page", text)
+                    self.assertNotIn("--mark-read", text)
                     commands = shlex.split(text.splitlines()[-1])
                     self.assertEqual("join" in commands, state == "paused")
                     self.assertEqual("start" in commands, host in ("codex", "agy"))
@@ -1562,6 +1564,55 @@ class WorkspaceTest(unittest.TestCase):
                         for diagnostic in diagnostics:
                             self.assertIn(diagnostic, output.getvalue())
                     local.assert_called_with(self.thread, self.root)
+
+    def test_status_shows_three_recent_person_lines_in_first_append_order(self):
+        person = {
+            "thread_id": self.thread,
+            "author": {"kind": "person", "name": "Sam"},
+            "created_at": "2026-11-28T01:00:00Z",
+        }
+        first = person | {"id": self.thread, "body": "Old context"}
+        second = person | {"id": "msg_second", "body": "Original"}
+        agent = person | {"id": "msg_agent", "author": {"kind": "agent"}, "body": "Update"}
+        third = person | {"id": "msg_third", "body": "Check this", "reply_to": agent["id"]}
+        fourth = person | {"id": "msg_fourth", "body": "First line\n" + "é" * 200}
+        edited = second | {"body": "Revised"}
+        supervisor = person | {"id": "msg_stall", "idempotency_key": workspace.team.STALL_KEY_PREFIX + "test"}
+        future = person | {"id": "msg_future", "body": "After the window"}
+        appends = [first, second, agent, third, fourth, edited, supervisor, future]
+        self.journal.write_text(
+            "".join(
+                json.dumps({"kind": "message", "seq": seq, "record": post}) + "\n"
+                for seq, post in enumerate(appends, 11)
+            )
+        )
+        record = {
+            "thread_id": self.thread,
+            "project": {"root": str(self.root)},
+            "messages": [first, edited, agent, third, fourth, supervisor],
+            "_inbox_cursor": 17,
+        }
+        self.patch(workspace.subprocess, "check_output", return_value=f"{self.root}\n")
+        self.patch(workspace.team, "read_window_decisions", return_value=record)
+        for verified in (True, False):
+            if not verified:
+                record.pop("_inbox_cursor")
+            expected = [
+                workspace.team.compact_history_row(seq if verified else "?", post)
+                for seq, post in [(12, edited), (14, third), (15, fourth)]
+            ]
+            for flags in ([], ["--json"]):
+                with (
+                    self.subTest(verified=verified, flags=flags),
+                    patch.object(sys, "argv", ["workstream", "status", self.thread, *flags]),
+                    contextlib.redirect_stdout(io.StringIO()) as output,
+                ):
+                    workspace.main()
+                if flags:
+                    self.assertEqual(json.loads(output.getvalue())["recent_person_posts"], expected)
+                else:
+                    lines = output.getvalue().splitlines()
+                    self.assertEqual([line for line in lines if line.startswith("[")], expected)
 
     def test_status_uses_cursor_bounded_edits_and_native_questions(self):
         capture = {

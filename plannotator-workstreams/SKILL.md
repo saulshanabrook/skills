@@ -17,10 +17,10 @@ Set `PROJECT="$PWD"`, `THREAD_ID` (`msg_…`), and `HOST` (`codex`, `claude`, `a
 workstream-thread threads --project "$PROJECT"
 workstream-thread join "$THREAD_ID" --project "$PROJECT" --host "$HOST"
 case "$HOST" in codex|agy) workstream-thread start "$THREAD_ID" --host "$HOST" ;; esac
-workstream-thread status "$THREAD_ID"
+workstream status "$THREAD_ID"
 ```
 
-Codex/agy use push `start`, never `wait`. Claude/DSH plugins manage `wait`/`ack` (manually without Claude’s plugin). Recover with thread-scoped `stop` and rejoin. Fresh join: `catch-up`, then post before capture:
+Codex/agy use push `start`, never `wait`. Claude/DSH plugins manage `wait`/`ack` (manually without Claude’s plugin). Recover with thread-scoped `stop` and rejoin. Fresh join/compaction: `status`, `catch-up`. Post before capture:
 
 ```sh
 printf '%s\n' 'Hello: registered and subscribed' | workstream-thread post "$THREAD_ID" --host "$HOST" --key "hello-$THREAD_ID"

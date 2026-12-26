@@ -415,7 +415,10 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                 if host in team.STALL_WATCH_HOSTS:
                     commands.append(f"workstream-thread start {thread} --host {host}")
                 commands.append(f"workstream-thread catch-up {thread} --host {host} --project {project_arg}")
-                message += f" To reconnect, run in the pane where {team.HOSTS[host]} equals {sid}:\n  "
+                message += (
+                    f" To reconnect, run this in the pane where {team.HOSTS[host]} equals {sid},"
+                    " then run the footer's command to save each page:\n  "
+                )
                 message += " && ".join(commands)
             else:
                 message += " Close it before resuming."
@@ -881,7 +884,9 @@ def status_diagnostics(observation: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def status_appends(record: team.InboxThread, data_dir: Path) -> tuple[list[team.InboxMessage], int | None, int | None]:
+def status_appends(
+    record: team.InboxThread, data_dir: Path
+) -> tuple[list[team.InboxMessage], int | None, int | None, dict[str, int]]:
     """Recover capture history only when the journal matches the Inbox window."""
     messages = record["messages"]
     cursor = record.get("_inbox_cursor")
@@ -892,7 +897,12 @@ def status_appends(record: team.InboxThread, data_dir: Path) -> tuple[list[team.
             main, ghost = team.split_ghost(
                 team.journal_messages(journal, through=cursor, strict=True), record["thread_id"], optional=True
             )
-            appends = [post for _, post in main if post["id"] in visible]
+            appends = []
+            first_cursors = {}
+            for seq, post in main:
+                if post["id"] in visible:
+                    appends.append(post)
+                    first_cursors.setdefault(post["id"], seq)
             latest = {post["id"]: post for post in appends}
             if tuple(latest) == tuple(visible) and all(
                 latest[mid].get("body") == post.get("body")
@@ -908,8 +918,9 @@ def status_appends(record: team.InboxThread, data_dir: Path) -> tuple[list[team.
                     ],
                     cursor,
                     len(ghost) if ghost is not None else None,
+                    first_cursors,
                 )
-    return messages, None, None
+    return messages, None, None, {}
 
 
 def status_evidence(
@@ -985,6 +996,8 @@ def print_status(record: team.InboxThread, observation: dict[str, Any], evidence
         print(summary)
     if evidence["aim"]:
         print(f"Aim · {index_summary(evidence['aim'])}")
+    if recent := evidence["recent_person_posts"]:
+        print("Recent person posts", *recent, sep="\n")
     if sessions := observation["sessions"]:
         hosts = [
             f"{row['host']} {row['presence']}/{row['idle']}" + (" (paused)" if not row["delivery_enabled"] else "")
@@ -1296,7 +1309,7 @@ def status_command(
                 print(*status_diagnostics(observation), sep="\n", file=sys.stderr)
         raise
 
-    messages, cursor, ghost_count = status_appends(record, data_dir)
+    messages, cursor, ghost_count, first_cursors = status_appends(record, data_dir)
     if show_aim:
         entries, _ = status_evidence(messages, cards_available=True, owners={})
         if entries.aim is None:
@@ -1342,6 +1355,12 @@ def status_command(
                 "updated_at": entry.activity or entry.date,
             }
         )
+    person_posts = [
+        post
+        for post in posts.values()
+        if post["author"]["kind"] == "person"
+        and not (post.get("idempotency_key") or "").startswith(team.STALL_KEY_PREFIX)
+    ]
     payload = {
         "version": 3,
         "thread_id": thread,
@@ -1349,6 +1368,9 @@ def status_command(
         "journal_cursor": cursor,
         "through": {"count": len(messages), "source": messages[-1]["id"] if messages else None},
         "aim": entries.aim.text if entries.aim else None,
+        "recent_person_posts": [
+            team.compact_history_row(first_cursors.get(post["id"], "?"), post) for post in person_posts[-3:]
+        ],
         "observation": observation,
         "topics": topics,
         "warnings": [{"source": source, "warning": warning} for source, warning in entries.record_warnings],

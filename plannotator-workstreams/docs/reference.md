@@ -105,7 +105,7 @@ Tested with DSH 0.3.0-rc.5 and dsh-tui 0.21.4. The adapter records activity from
 
 ### Terminal summary (`workstream status`)
 
-Run `workstream status` (optionally with `THREAD`) for a compact 1-screen terminal summary of registered hosts, watcher and turn state, cached quota badges, pending blind pieces, unapplied person replies (`owed`), open handoffs, and tracked topics:
+Run `workstream status` (optionally with `THREAD`) for a compact summary of the last three person posts, registered hosts, watcher and turn state, cached quota badges, pending blind pieces, unapplied person replies (`owed`), open handoffs, and tracked topics:
 
 - Pass `workstream status --aim` to print only the current thread aim.
 - Pass `workstream status THREAD --json` for machine-readable output.
@@ -114,6 +114,7 @@ Run `workstream status` (optionally with `THREAD`) for a compact 1-screen termin
 
 Run `workstream status THREAD --json` for the bumped-schema diagnostic payload (`owed` unapplied person answers, `topics`, and fuller observations under `observation`):
 
+- `recent_person_posts` contains the same compact lines as the terminal summary, oldest first. Edits retain the original cursor. `[?]` means the local journal could not be verified against the Inbox window.
 - `owed` lists the exact unapplied native person answer message IDs, while unknown question-card coverage is surfaced explicitly rather than reported as clear.
 - Active blind-piece rounds show pending hosts, round age, and time since the last verified progress under `observation.pending_pieces`.
 - Open handoffs show the ID, owner, age since acceptance, and observed owner state. JSON adds `age_seconds` and `observed_state` to each `handoffs` entry.
@@ -202,7 +203,7 @@ Only a top-level host joins; start a fresh session for a different audience beca
 
 Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` → `join` → `start` → `status` → `catch-up` → hello sequence (see [catch-up bookmarks](#catch-up-bookmarks) for bookmark state). Additional manual and recovery cases:
 
-- **Recent context on a fresh join.** Run `workstream-thread history "$THREAD_ID" --project "$PROJECT" --tail N` to preview the newest `N` messages without moving the bookmark. Use `catch-up` for unread messages and add `--mark-read` only when ready to advance the bookmark.
+- **Recent context on a fresh join or after compaction.** Run `workstream status "$THREAD_ID"`, then `workstream-thread catch-up "$THREAD_ID" --host "$HOST" --project "$PROJECT"`. For a long backlog, find your host’s last post in `history --compact` and add `--after X` to catch-up with the cursor immediately before that post or earlier. Follow the footer to [save pages and fill the gap](#catch-up-bookmarks).
 - **Creating a missing thread:** Call `send_message` with `thread`, `project_path`, and a stable `idempotency_key` (use the workspace symlink if the canonical project path is rejected; CLI fallback: `plannotator inbox call ACTION -`).
 - **Auto-detection fallback:** Add `--session UUID --log PATH` to `workstream-thread join` only if auto-detection fails.
 - **Closed panes.** Detached watchers exit after confirming the native session is offline. Registration, delivery settings and pending batches survive. Run `workstream resume` to reopen the sessions.
@@ -232,7 +233,14 @@ Follow [join or resume](../SKILL.md#join-or-resume) for the standard `threads` �
 
 ## Catch-up bookmarks
 
-`workstream-thread catch-up THREAD --host HOST` shows unread messages and leaves the bookmark unchanged. To read without a host or [watcher recovery](#manual-join-and-watcher-recovery), use `workstream-thread history THREAD`. Passing `--mark-read` creates `bookmarks/` in the [Workstreams state directory](#global-workstreams-settings) and advances the saved cursor in a hashed `<sha256>.json` file for the project, thread, host, and native session (see `workstream-thread catch-up --help`). If a sandbox blocks that path, request access or omit `--mark-read` (or use `workstream-thread history` / `read_thread`).
+Run `workstream-thread catch-up THREAD --host HOST` in its own tool call. It previews the oldest unread posts in pages of at most 8,000 UTF-8 bytes, including the footer. Each new native session starts at zero. Resuming the same session keeps its bookmark. Project-wide `--all` has a separate bookmark.
+
+- **Read the page.** Person posts, posts addressed to you or `all`, `Asks:` for you, decisions, closures, `Aim:` and `Supersedes:` records open in full. Your session’s ordinary posts can appear as one line each. Other agents’ posts appear as lines only with a known session and a valid first-line `To:` naming only other hosts. Everything else opens in full.
+- **Open a line before relying on it.** Like `history --compact`, a line shows cursor, ID, time, author, any `To:` and non-root reply target, then up to 120 characters after the headers. For cursor 42, use `workstream-thread history THREAD --after 41 --limit 1`.
+- **Save each complete page.** The footer shows the page range and how many unread posts follow it, including the count from the person. Run its exact command with `--mark-read END` to save through that cursor and preview the next page. Never acknowledge a cut page. Without acknowledgement the page repeats. An already saved END changes nothing. An invalid END exits 2 without saving. A long post appears alone in parts. A command like `--mark-read 42.1` opens part 2. Only the final part saves the post. After interruption, restart at part 1.
+- **Catch up on recent posts first.** Preview with `--after X` using a cursor or message ID ahead of the bookmark. Acknowledging that page saves both the new bookmark and the gap through X. A later jump widens the same gap. Every footer, even on an empty page, shows the gap’s post and person counts and a command with `--after` at the gap’s start. Follow it to read up to X. Each acknowledgement advances only the gap’s start until the gap closes. Other `--after` values exit 2. Use `history --after` for arbitrary ranges.
+
+Bookmarks live in `bookmarks/<sha256>.json` under the [Workstreams state directory](#global-workstreams-settings), keyed by project, thread, host and native session. If a sandbox blocks writes, request access or preview without saving. For read-only access without a host or [watcher recovery](#manual-join-and-watcher-recovery), use `workstream-thread history THREAD`. Use `history` for `--limit` and `--json`.
 
 ---
 

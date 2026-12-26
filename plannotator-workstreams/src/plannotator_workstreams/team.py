@@ -557,23 +557,25 @@ def history_command(args: argparse.Namespace) -> None:
         raise ValueError("Thread not found in this project")
     if args.until is not None and (not THREAD_ID.fullmatch(args.until) or args.until not in rows):
         raise ValueError("Unknown --until message ID in the requested history")
-    if args.action == "catch-up":
-        sid = session_id(args.host, args.session or os.environ.get(HOSTS[args.host]) or "")
-        if args.host == "agy" and args.thread:
-            recover_agy_watcher(args.thread, sid, journal)
-        scope = json.dumps([str(args.project.resolve()), args.thread, args.host, sid])
-        folder = workstreams_state_dir() / "bookmarks"
-        bookmark = folder / (hashlib.sha256(scope.encode()).hexdigest() + ".json")
-    else:
-        bookmark = None
-    after = json.loads(bookmark.read_text()) if bookmark and bookmark.exists() else 0
-    if args.after:
-        if args.after.isdigit():
+    after = None
+    if args.after is not None:
+        if args.after.isdecimal():
             after = int(args.after)
         elif args.after in rows:
             after = rows[args.after][0]
+        elif args.action == "catch-up":
+            usage_error("Unknown --after. Use history --after for other ranges.")
         else:
             raise ValueError("Unknown --after message ID in the requested history")
+    if args.action == "catch-up":
+        from .catchup import catch_up
+
+        sid = session_id(args.host, args.session or os.environ.get(HOSTS[args.host]) or "")
+        if args.host == "agy" and args.thread:
+            recover_agy_watcher(args.thread, sid, journal)
+        catch_up(rows, project.resolve(), args.thread, args.host, sid, after, args.mark_read)
+        return
+    after = after or 0
     if args.until is not None and after > rows[args.until][0]:
         raise ValueError("--after must not come after --until")
     matching: Iterable[tuple[int, InboxMessage]] = ((seq, m) for seq, m in rows.values() if seq > after)
@@ -586,9 +588,7 @@ def history_command(args: argparse.Namespace) -> None:
         for section in ChatMarkdown().render(rows[args.thread][1], messages):
             print(section)
         return
-    count = 0
-    last = after
-    for seq, m in matching:
+    for seq, m in islice(matching, args.limit):
         is_ghost = combined and m["thread_id"] != args.thread
         prefix = "source: ghost  " if is_ghost else ""
         if args.json:
@@ -599,38 +599,32 @@ def history_command(args: argparse.Namespace) -> None:
         elif args.compact:
             print(prefix + compact_history_row(seq, m))
         else:
-            author = m["author"]
-            name = author.get("name") or author.get("kind")
-            header = f"{prefix}[{seq}] {m['thread_id']} / {m['id']}  {m.get('created_at', '')}  {name}"
-            print(f"{header}\n{m.get('body', '')}\n")
-        last = seq
-        count += 1
-        if args.limit and count >= args.limit:
-            break
-    if args.mark_read and bookmark and count:
-        sys.stdout.flush()
-        bookmark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with lock(bookmark.with_suffix(".lock")):
-            current = json.loads(bookmark.read_text()) if bookmark.exists() else 0
-            save(bookmark, max(last, current))
+            print(prefix + full_history_row(seq, m) + "\n")
 
 
-def compact_history_row(cursor: int, message: InboxMessage) -> str:
-    """Render only the fields needed to identify and skim a message."""
+def full_history_row(cursor: int, message: InboxMessage) -> str:
+    author = message["author"]
+    name = author.get("name") or author.get("kind")
+    header = f"[{cursor}] {message['thread_id']} / {message['id']}  {message.get('created_at', '')}  {name}"
+    return f"{header}\n{message.get('body') or ''}"
+
+
+def compact_history_row(cursor: int | str, message: InboxMessage) -> str:
+    """Show the first 120 characters of prose after routing and record headers."""
     author = message["author"]
     name = author.get("name") or author.get("kind") or ""
-    reply = message.get("reply_to")
+    fields = [message["id"], message.get("created_at") or "", name[:40]]
     raw = message.get("body") or ""
-    sample = raw[:512]
-    first, _, remainder = message_content(sample).lstrip().partition("\n")
-    preview = first[:120]
-    if len(first) > 120 or remainder.strip() or len(raw) > len(sample):
-        preview += "…"
-    fields = [message["thread_id"], message["id"], message.get("created_at") or "", name[:40]]
-    if isinstance(reply, str) and THREAD_ID.fullmatch(reply):
+    if address := ADDRESS_LINE.match(raw):
+        fields.append(f"To: {address[1].strip()}")
+    reply = message.get("reply_to")
+    if isinstance(reply, str) and reply != message.get("thread_id") and THREAD_ID.fullmatch(reply):
         fields.append(f"reply to {reply}")
+    content = message_content(raw)
+    _, _, _, _, details = record_headers(content)
+    preview = " ".join((details or content).split())
     if preview:
-        fields.append(preview)
+        fields.append(preview[:120] + ("…" if len(preview) > 120 else ""))
     # Keep each message on one printable line, including for terminal control characters.
     safe = "  ".join("".join(char if char.isprintable() else " " for char in field[:128]) for field in fields)
     return f"[{cursor}] {safe}"
@@ -2069,7 +2063,7 @@ def attachment_paths(files: Iterable[Path]) -> list[str]:
     """Resolve against the caller's directory before switching Inbox projects."""
     paths = []
     for file in files:
-        path = file.expanduser().resolve(strict=True)
+        path = file.expanduser().resolve()
         if not path.is_file():
             raise ValueError(f"Expected a regular file for --attach: {file}")
         paths.append(str(path))
@@ -2757,7 +2751,9 @@ class ThreadOptions:
     json: Annotated[bool, Parameter(help="Print structured JSON (newline-delimited for history)")] = False
     compact: Annotated[bool, Parameter(help="Show one short line per history message")] = False
     markdown: Annotated[bool, Parameter(help="Print a private, readable Markdown chat")] = False
-    mark_read: Annotated[bool, Parameter(help="Save the last printed catch-up cursor")] = False
+    mark_read: Annotated[
+        str | None, Parameter(metavar="END", help="Acknowledge the displayed page or part and show the next")
+    ] = None
     all: Annotated[bool, Parameter(help="Include all project threads")] = False
     key: Annotated[str | None, Parameter(help="Required stable retry key for one logical post")] = None
     reply_to: Annotated[str | None, Parameter(metavar="MSG_ID", help="Reply to a message in this thread")] = None
@@ -2777,7 +2773,7 @@ class ThreadOptions:
 
 
 SESSION_FLAGS = "host session"
-HISTORY_FLAGS = "project after limit all json"
+HISTORY_FLAGS = "project after all"
 JOURNAL_FLAGS = "project journal after until topic json"
 POST_BODY_HELP = (
     "Read a post body from stdin or --body-file FILE. For Markdown with backticks, use --body-file or <<'EOF'."
@@ -2825,7 +2821,7 @@ def command_app() -> App:
         (
             "history",
             "[THREAD]",
-            f"{HISTORY_FLAGS} until compact markdown tail",
+            f"{HISTORY_FLAGS} limit json until compact markdown tail",
             "Print thread or project history. A parent thread includes labelled Ghost discussion.",
         ),
         ("usage", "THREAD", f"{JOURNAL_FLAGS} ready child", "Report native agent usage and token coverage."),
@@ -2844,7 +2840,8 @@ def command_app() -> App:
             "catch-up",
             "[THREAD]",
             f"{HISTORY_FLAGS} {SESSION_FLAGS} mark_read",
-            "Print unread history. Requires --host. A live agy session can restore its enabled watcher. "
+            "Print one unread page. Follow its footer to save it. Requires --host. "
+            "A live agy session can restore its enabled watcher. "
             "Only --mark-read writes to "
             "${XDG_STATE_HOME:-$HOME/.local/state}/plannotator-workstreams/bookmarks/.",
         ),
@@ -2886,7 +2883,7 @@ def main() -> None:
     # Keep bookmark writes behind the same literal opt-in as the previous parser.
     end_of_options = tokens.index("--") if "--" in tokens else None
     if "mark_read" in bound.arguments and "--mark-read" not in tokens[:end_of_options]:
-        usage_error("Use --mark-read without a value to save the bookmark")
+        usage_error("Use --mark-read END as shown in the page footer")
     a = argparse.Namespace(**vars(ThreadOptions(tokens[0], **bound.arguments)))
     if a.action == "lint":
         context = None
@@ -3200,7 +3197,10 @@ def main() -> None:
             )
             (member / "enabled").touch()
         if host == "dsh":
-            print("Registered dsh. The TUI manages delivery. Read existing messages with catch-up.")
+            print(
+                "Registered dsh. The TUI manages delivery. Read existing messages with catch-up, "
+                "then run the footer's command to save each page."
+            )
         else:
             print(f"Registered {host}. Read existing messages with read_thread, then start delivery.")
     elif a.action == "post":

@@ -23,6 +23,7 @@ def test_plain_status_reports_host_presence_pause_and_auth_diagnostics(capsys):
     }
     evidence = {
         "aim": None,
+        "recent_person_posts": [],
         "card_coverage": "unknown",
         "open_questions": [],
         "owed": [],
