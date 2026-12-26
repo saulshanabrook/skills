@@ -34,6 +34,7 @@ from .native_session import launch_directory
 from .session_live import is_session_live
 from .startup_health import HELLO
 from .team import send_launcher_message
+from .updates import update_tool
 from .workstream_audit import observe
 from .workstream_health import age, health_question_records, historical_handoff_owners, launch_members
 from .workstream_monitor import monitor
@@ -1035,6 +1036,32 @@ def setup_command(
 def doctor_command(*, host: HostOptions = ()) -> None:
     """Check the local Workstreams installation and host wiring."""
     if not onboarding.doctor(host):
+        raise SystemExit(1)
+
+
+@app.command(name="update")
+def update_command(
+    *,
+    dry_run: Annotated[bool, Parameter(help="Show installed versions and commands without updating")] = False,
+) -> None:
+    """Update Codex, Claude Code, Antigravity and Plannotator in the foreground."""
+    print("Native updaters may run installers or global package managers. Inbox stays open.")
+    print("Warning: codex update may restart Codex's shared server and interrupt active or queued work.", flush=True)
+    failed = False
+    for tool in ("codex", "claude", "agy", "plannotator"):
+        try:
+            if not update_tool(tool, dry_run=dry_run):
+                failed = True
+        except BrokenPipeError:
+            raise
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"{tool}: {exc}", file=sys.stderr)
+            failed = True
+    print(
+        "Restart panes manually after updating. Run workstream pause before closing Codex panes. "
+        "After closing, workstream resume may need a few minutes. Inbox keeps running until you restart it."
+    )
+    if failed:
         raise SystemExit(1)
 
 

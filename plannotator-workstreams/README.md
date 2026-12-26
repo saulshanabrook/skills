@@ -118,6 +118,10 @@ workstream quota --host codex --host agy --json
 
 ### Update and uninstall
 
+Run `workstream update --dry-run` to preview the commands for Codex, Claude Code, Antigravity and Plannotator. Run `workstream update` to apply them. **Codex may restart its shared server and interrupt active or queued work**, even with panes open. See [Update agent CLIs and Plannotator](docs/reference.md#update-agent-clis-and-plannotator) for install checks and manual restarts.
+
+Use Homebrew to update Workstreams itself.
+
 ```sh
 brew update
 brew upgrade plannotator-workstreams

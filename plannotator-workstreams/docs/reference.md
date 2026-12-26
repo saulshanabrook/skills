@@ -35,6 +35,21 @@ Run `workstream start --help`, `workstream pause --help`, or `workstream resume 
 
 The launcher labels panes `Thread (host)` and focuses `agy` or the first launched host. It passes `--model sonnet --effort medium` only for new Claude Code sessions. Both `workstream resume` and `workstream start --session claude=UUID` leave model and effort to Claude Code. See the [model and effort guide](../src/plannotator_workstreams/references/model-routing.md).
 
+### Update agent CLIs and Plannotator
+
+`workstream update [--dry-run]` selects the first executable on `PATH` for each of `codex`, `claude`, `agy` and `plannotator`, in that order. The preview reads installed versions and checks ownership where needed. It runs no updater. Neither `start` nor `resume` runs these updates.
+
+**Open panes do not block updates.** `codex update` may restart the shared server and interrupt active or queued work, including standalone sessions. Choose a time when that is safe.
+
+Each command runs in the foreground. Most use the selected executable's `update` command, which can run installers or global package managers.
+
+- For Claude in Homebrew's Caskroom, Workstreams runs `brew upgrade --cask TOKEN` only for `claude-code` or `claude-code@latest` when the active Homebrew Caskroom and installation receipt match the selected binary. Otherwise it skips that cask.
+- For a Homebrew-managed `agy` wrapper, update manually with `brew upgrade --cask antigravity-cli`. A standalone `agy` earlier on `PATH` takes precedence.
+
+Workstreams checks the installed version again even if an updater fails. An unchanged version does not prove the latest release is installed. Missing tools, unsupported installations and failures give a nonzero exit after the other tools run.
+
+Restart panes manually when ready. [Pause before closing Codex](#launch-pause-and-resume) and allow a few minutes before resuming. Inbox keeps running its current version until you restart it.
+
 ### Global Workstreams settings
 
 `workstream config get` and `workstream config set` read and write shared settings (`orchestration.json`, `feedback.json`) across projects in `${XDG_STATE_HOME:-$HOME/.local/state}/plannotator-workstreams/` (no `--project`; see `workstream config get --help`).

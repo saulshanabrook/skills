@@ -81,6 +81,17 @@ class WorkspaceTest(unittest.TestCase):
         )
         return workspace.launch_plan(argparse.Namespace(action=action, **(options | kwargs)))
 
+    def test_launch_commands_do_not_check_or_install_updates(self):
+        self.register("codex")
+        launch = self.patch(workspace, "launch_panes")
+        self.patch(workspace, "open_start_inbox")
+        process = self.patch(subprocess, "Popen", side_effect=AssertionError("unexpected subprocess"))
+        for command in ("start", "resume"):
+            with patch.object(sys, "argv", ["workstream", command, self.thread, "--project", str(self.root)]):
+                workspace.main()
+        self.assertEqual(launch.call_count, 2)
+        process.assert_not_called()
+
     def test_ghost_check_precedes_live_start_only(self):
         self.ghost.side_effect = ValueError("Missing Ghost")
         selected = self.thread, self.title, {}, self.root
