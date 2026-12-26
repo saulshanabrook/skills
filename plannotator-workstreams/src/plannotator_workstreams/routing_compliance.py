@@ -86,7 +86,9 @@ POLICIES = {
 
 # Only recognize the Claude resolutions named by the dated policy.
 CLAUDE_MODEL = re.compile(r"claude-(?:(haiku)-5-5|(sonnet|opus)-5-[56]|(fable)-5-2)(?:-[0-9]{8})?")
+DSH_MODEL = "luminal/deepseek-slow"
 NATIVE_MODEL = {
+    "dsh": re.compile(re.escape(DSH_MODEL)),
     "codex": re.compile(r"(?:gpt-[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}|o[134](?:-[a-zA-Z0-9][a-zA-Z0-9._-]{0,79})?)"),
     "claude": re.compile(r"claude-[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}"),
 }

@@ -1104,8 +1104,9 @@ class WorkspaceTest(unittest.TestCase):
             ["workspace", "pause", self.title, "--project", str(self.root), "--session", f"claude={chosen}"],
         )
         run = self.patch(workspace.subprocess, "run")
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
             workspace.main()
+        self.assertIn("Direct Plannotator replies can still wake an open pane", output.getvalue())
         self.stall_pause.assert_called_once_with(self.thread, self.root)
         run.assert_called_once_with(
             [

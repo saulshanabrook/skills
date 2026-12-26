@@ -49,7 +49,15 @@ from .legacy_compat import (
 )
 from .native_idle import stamp
 from .native_session import DSH_SESSION, require_dsh_root, session_id
-from .routing_compliance import CLAUDE_ALIASES, EFFORTS, HOST_REDACTED_CHILD, LEAVES, TABLE_PIN, parse_delegation
+from .routing_compliance import (
+    CLAUDE_ALIASES,
+    DSH_MODEL,
+    EFFORTS,
+    HOST_REDACTED_CHILD,
+    LEAVES,
+    TABLE_PIN,
+    parse_delegation,
+)
 from .session_live import is_session_live
 
 if TYPE_CHECKING:
@@ -1069,6 +1077,13 @@ def delegation_diagnostics(line: str, host: str | None = None) -> Iterator[str]:
     if len(line) <= POST_LINT_LINE_LIMIT and (record := parse_delegation(line)) and not record.skipped:
         yield from (DELEGATION_DIAGNOSTICS[missing] for missing in record.missing)
         model_name = record.fields.get("model", "")
+        if (host == "dsh" or model_name == DSH_MODEL) and (
+            host not in (None, "dsh")
+            or model_name != DSH_MODEL
+            or "effort" in record.fields
+            or record.fields.get("leaf", "").casefold() not in ("mechanical", "bounded")
+        ):
+            yield "DSH delegation requires Mechanical or Bounded with model=luminal/deepseek-slow and no effort."
         child = record.fields.get("child")
         if child == HOST_REDACTED_CHILD:
             if host not in (None, "claude"):
@@ -3065,7 +3080,7 @@ def main() -> None:
             usage_error("Use the native session for the selected host")
         raise
     if host == "dsh" and a.action in ("join", "post", "wait", "ack"):
-        require_dsh_root(session)
+        require_dsh_root(session, a.thread)
     member = task / host / session
     if a.action == "piece":
         from .handoffs import Owner

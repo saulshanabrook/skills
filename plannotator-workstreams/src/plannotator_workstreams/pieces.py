@@ -271,7 +271,7 @@ def validate_piece_input(args: argparse.Namespace, owner: Owner) -> None:
     ):
         raise ValueError(PIECE_USAGE)
     if owner.host == "dsh":
-        require_dsh_root(owner.session)
+        require_dsh_root(owner.session, args.thread)
     if native_owner(owner.host, os.environ.get(team.HOSTS[owner.host])) != owner:
         raise ValueError("Use the native session for the selected host")
 

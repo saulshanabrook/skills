@@ -1363,7 +1363,7 @@ def pause_command(
         else:
             subprocess.run(command, check=True)
             label = f"Paused {host}"
-            detail = "Inbox notifications. Quit its terminal session when ready."
+            detail = "Workstreams wakes. Direct Plannotator replies can still wake an open pane."
             if sys.stdout.isatty():
                 Console(highlight=False).print(Text(label, style="yellow"), detail, soft_wrap=True)
             else:

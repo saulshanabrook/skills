@@ -88,6 +88,8 @@ fi
   writeFileSync(enabled, '')
   await until(() => messages.length)
   const claim = hooks['agent/inbox/claimed']
+  hooks['agent/inbox/discarded']({agent,message:messages[0]})
+  assert.match(warnings.pop(), /discarded/)
   claim({agent:child,message:messages[0]})
   claim({agent,message:{id:'unrelated'}})
   await delay(80)
@@ -95,6 +97,12 @@ fi
   claim({agent,message:messages[0]})
   await until(() => readFileSync(log,'utf8').includes('--token batch'))
   hooks['agent/disposed']({agent})
+  const reopened = {...agent}
+  rmSync(enabled)
+  create(reopened)
+  assert.deepEqual(shell.resolve({agent}), {})
+  assert.equal(shell.resolve({agent:reopened}).DSH_WORKSTREAM_ROOT, 'root')
+  hooks['agent/disposed']({agent:reopened})
   assert.equal(messages.length, 1)
   assert.deepEqual(warnings, [])
 })

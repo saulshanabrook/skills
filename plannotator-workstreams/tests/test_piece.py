@@ -180,6 +180,7 @@ def stream(tmp_path, monkeypatch):
 def test_dsh_round_requires_the_bound_root_even_with_explicit_session(stream, monkeypatch):
     stream.append(DRIVER, driver_body(contributors=(CODEX, DSH), synthesis=DSH))
     assert result(stream.launch(CODEX))["missing"] == ["dsh"]
+    monkeypatch.setenv("WORKSTREAM_DSH_THREAD", THREAD)
     monkeypatch.setenv("DSH_WORKSTREAM_ROOT", "another-root")
     assert "root DSH" in result(stream.launch(DSH), expected=1)
     assert not (stream.member(DSH) / "pieces").exists()

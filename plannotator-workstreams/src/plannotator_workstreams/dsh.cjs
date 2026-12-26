@@ -21,7 +21,7 @@ function subscribe(agent, thread, warn) {
   const enabled = join(dir, "enabled");
   const env = { ...process.env, WORKSTREAM_DSH_PID: String(process.pid), DSH_SESSION_ID: sid, DSH_WORKSTREAM_ROOT: sid };
   const cli = env.WORKSTREAM_DSH_CLI || "workstream-thread";
-  let observed, observer, child, pending, closed = false;
+  let observer, child, pending, closed = false;
 
   function stop() {
     closed = true;
@@ -73,32 +73,26 @@ function subscribe(agent, thread, warn) {
 
   function arm() {
     if (closed || child) return;
-    // The launch overlay already lives in the thread directory. Watch each
-    // missing level before checking again so a concurrent join cannot be lost.
-    const target = [dir, dirname(dir), dirname(dirname(dir))].find(existsSync);
-    if (!target) return fail("Missing Workstreams roster.");
-    if (observed !== target) {
-      observer?.close();
-      try {
-        observed = target;
-        observer = watch(target, (_, file) => {
-          if (target !== dir || !file || file === "enabled" || file === "registration.json") arm();
-        });
-        observer.on("error", () => fail("Cannot monitor Workstreams pause state."));
-      } catch {
-        return fail("Cannot watch the Workstreams registration.");
-      }
-      return arm();
-    }
     if (!existsSync(join(dir, "registration.json"))) return;
     if (pending) pump();
     else if (existsSync(enabled)) run("wait");
   }
 
+  // Register before checking present state. The overlay creates the roster
+  // before launch, even when the session and its registration are both new.
+  const roster = dirname(dirname(dir));
+  observer = watch(roster, { recursive: true }, (_, file) => {
+    if (!file || join(roster, file) === enabled || join(roster, file) === join(dir, "registration.json")) arm();
+  });
+  observer.on("error", () => fail("Cannot monitor Workstreams pause state."));
   process.once("exit", stop);
   arm();
   return {
     stop, pump,
+    discard(message) {
+      if (pending?.sent && pending.id === message?.id && !child)
+        warn("Peer wake discarded. Requeue it or reopen this session to recover the pending batch.");
+    },
     claim(message) {
       if (!closed && !child && pending?.sent && pending.id === message?.id)
         run("ack", "--token", pending.token);
@@ -109,7 +103,7 @@ function subscribe(agent, thread, warn) {
 exports.apply = function apply(ctx) {
   const { WORKSTREAM_DSH_THREAD: thread, WORKSTREAM_DSH_SESSION: expected } = process.env;
   if (!/^msg_[A-Z0-9]{26}$/.test(thread)) throw Error("Missing Workstreams thread");
-  let root, seat;
+  let root, seat, bound = expected;
   // Covers title calls and spawned agents as well as foreground turns.
   ctx.on("llm/stream", (options, next) => {
     if (options.provider !== "luminal" || options.model !== "deepseek-slow")
@@ -122,11 +116,13 @@ exports.apply = function apply(ctx) {
   });
 
   ctx.on("agent/created", ({ agent }) => {
-    if (root || !isRoot(agent) || (expected && expected !== agent.id)) return;
+    if (root || !isRoot(agent) || (bound && bound !== agent.id)) return;
+    const first = !seat;
     root = agent;
+    bound = agent.id;
     const shell = ctx.get("shellEnv");
     if (!shell) throw Error("Workstreams requires the DSH shell environment service");
-    shell.register({
+    if (first) shell.register({
       name: "workstreams",
       variables: { DSH_WORKSTREAM_ROOT: { description: "Root session for Workstreams commands" } },
       resolve: ({ agent: caller }) => caller === root && isRoot(caller)
@@ -140,8 +136,14 @@ exports.apply = function apply(ctx) {
   ctx.on("agent/inbox/claimed", ({ agent, message }) => {
     if (agent === root) seat?.claim(message);
   });
+  ctx.on("agent/inbox/discarded", ({ agent, message }) => {
+    if (agent === root) seat?.discard(message);
+  });
   ctx.on("agent/disposed", ({ agent }) => {
-    if (agent === root) seat?.stop();
+    if (agent === root) {
+      seat.stop();
+      root = undefined;
+    }
   });
   ctx.effect(() => () => seat?.stop());
 };

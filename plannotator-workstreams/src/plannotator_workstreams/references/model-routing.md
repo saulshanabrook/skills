@@ -59,7 +59,7 @@ Checked 2026-12-21 on Antigravity CLI 1.6.1. Use abstract tiers by default and r
 
 ### DeepSeek Harness (`dsh`)
 
-Use `luminal/deepseek-slow` for the root and at most two concurrent fresh `subagent` children. Delegate only Mechanical or Bounded work. Use checks, counterexamples and disjoint edits. Escalate harder work to the relevant host. DSH participates in consent and blind rounds. Its reviews supplement required independent clearance. Never use a fork for independent work. Do not use agent teams, nested delegation or an alternate backend. Report unobserved usage as unknown.
+Use `luminal/deepseek-slow` for the root and at most two concurrent fresh `subagent` children. Delegate only Mechanical or Bounded work. Use checks, counterexamples and disjoint edits. Escalate harder work to the relevant host. Report `model=luminal/deepseek-slow` and the child UUID without an effort field. DSH participates in consent and blind rounds. Its reviews supplement required independent clearance. Never use a fork for independent work. Do not use agent teams, nested delegation or an alternate backend. Report unobserved usage as unknown.
 
 ### Never request
 - Full-history fork (Codex or Claude) with model/effort overrides.

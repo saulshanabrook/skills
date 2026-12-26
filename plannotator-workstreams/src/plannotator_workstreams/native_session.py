@@ -22,7 +22,9 @@ def session_id(host: str, value: str) -> str:
     return value
 
 
-def require_dsh_root(session: str) -> None:
+def require_dsh_root(session: str, thread: str | None = None) -> None:
+    if thread is not None and thread != os.getenv("WORKSTREAM_DSH_THREAD"):
+        raise ValueError("Use the thread bound to this DSH root")
     if not session or session != os.getenv("DSH_SESSION_ID") or session != os.getenv("DSH_WORKSTREAM_ROOT"):
         raise ValueError("Use the matching root DSH session launched by Workstreams")
 

@@ -581,7 +581,12 @@ class SharedThreadTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.ids = {h: str(uuid4()) for h in team.HOSTS}
-        env = patch.dict(os.environ, DSH_SESSION_ID=self.ids["dsh"], DSH_WORKSTREAM_ROOT=self.ids["dsh"])
+        env = patch.dict(
+            os.environ,
+            DSH_SESSION_ID=self.ids["dsh"],
+            DSH_WORKSTREAM_ROOT=self.ids["dsh"],
+            WORKSTREAM_DSH_THREAD=self.thread,
+        )
         env.start()
         self.addCleanup(env.stop)
         self.logs = {}
@@ -684,6 +689,17 @@ class SharedThreadTest(unittest.TestCase):
             self.assertNotIn("pending", state)
             self.assertEqual(team.scan(self.journal, state, self.thread), [])
 
+    def test_dsh_delegation(self):
+        line = f"Delegation: leaf=Bounded model=luminal/deepseek-slow child={uuid4()}; reason=check fixture"
+        self.assertEqual(team.post_lint(line, host="dsh"), [])
+        for invalid in (
+            line.replace("slow", "fast"),
+            line.replace("Bounded", "Deep"),
+            line.replace(" child=", " effort=high child="),
+        ):
+            self.assertTrue(team.post_lint(invalid, host="dsh"))
+        self.assertTrue(team.post_lint(line, host="codex"))
+
     def test_dsh_root_identity_and_opaque_log(self):
         sid = "session-" + self.ids["dsh"]
         home = self.root / "dsh"
@@ -702,6 +718,11 @@ class SharedThreadTest(unittest.TestCase):
                 self.join("dsh")
             with self.assertRaisesRegex(ValueError, "root DSH"):
                 self.cli("post", "--host", "dsh", "--session", self.ids["dsh"])
+            with (
+                patch.dict(os.environ, WORKSTREAM_DSH_THREAD="msg_other"),
+                self.assertRaisesRegex(ValueError, "thread bound"),
+            ):
+                self.cli("join", "--host", "dsh", "--session", sid)
             with patch.dict(os.environ, DSH_WORKSTREAM_ROOT=""), self.assertRaisesRegex(ValueError, "root DSH"):
                 self.cli("join", "--host", "dsh", "--session", sid)
             with patch.object(team, "journal_for", return_value=self.journal):
