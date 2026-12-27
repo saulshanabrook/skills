@@ -28,10 +28,13 @@ Delegation: leaf=Deep model=<alias-or-id> effort=high child=<exact-native-ID>; r
 - For Claude scratch cleanup, use literal paths or Python `pathlib`/`shutil`; shell variable + glob `rm` stalls background children on an interactive safety prompt even in bypass mode.
 - Use `Delegation skipped: <assignment, prior evidence or limit, work outstanding>` only for equivalent prior evidence on that candidate or a capacity/permission limit. Honor no-delegation instructions and capacity limits. A coordinator's own probe never fills an independent role. If required independent review is unavailable, disclose the gap and hold publication.
 - Stay open for running children; avoid unrelated wakes. At integration, state pin, findings, disposition, and `workstream-thread usage`. Use only `workstream-thread usage` or `audit` output for child metering, preserving scope and `unknown`/`incomplete` qualifiers and leaving unmetered children unverified even when delegation matches. Declare routing shortfalls before witnessed native start.
+- Preserve verified partial findings after an interruption. Reassign unfinished review and wait for clearance.
 
 ## Preserve the child's evidence
 
-Freeze raw, unedited child returns before summarizing. Save substantive design, review, audit, or disagreement returns to [private stream storage](thread.md#private-artifacts) and attach the file with its SHA-256 to the main thread (or cite native session + event range). Withhold them from a child only for a benchmark holdout or when the person asks. Before deleting scratch, open the saved copy of every patch, digest, check result and binary that is cited or still needed.
+Freeze raw, unedited child returns before summarizing. Save substantive design, review, audit, or disagreement returns to [private stream storage](thread.md#private-artifacts) and attach the file to the main thread (or cite native session + event range). Withhold them from a child only for a benchmark holdout or when the person asks. Before deleting scratch, open the saved copy of every patch, digest, check result and binary that is cited or still needed.
+
+Write reports literally (direct writer or quoted heredoc). Reopen the saved copy to check inline code and references, then attach it unchanged. Rely on Inbox's recorded digest for ordinary attachments. Keep explicit hashes for reviewed previews and candidate or deliverable pins.
 
 ## Check a builder return
 

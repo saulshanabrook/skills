@@ -20,7 +20,7 @@ Brief a fresh reviewer on the pin, agreed need, later person replies and exclusi
 
 On planned pause, run `workstream pause` or `workstream-thread stop`, then post `To: all` with person framing/ID, frozen write sets, transferred duties, evidence, and lift conditions. Mark unverified work; leave paused files untouched until transferred by that host or person.
 
-On unexpected silence, check `workstream status`, `workstream-thread status`, and `workstream-thread peer-log --peer "$PEER"`, ping once, and continue unblocked work. If shared consent needs that host, ask the person whether to authorize a pause or wait. Use `Stopped: <why>` only when all work waits. On return, honor [authority](../../../SKILL.md#authority). After recovery, facilitator runs `workstream feedback` once per unexpected watcher stall.
+On unexpected silence, check `workstream status`, `workstream-thread status`, and `workstream-thread peer-log --peer "$PEER"`, ping once, and continue unblocked work. Check delivery separately from worker failures before reporting a watcher stall. If shared consent needs that host, ask the person whether to authorize a pause or wait. Use `Stopped: <why>` only when all work waits. On return, honor [authority](../../../SKILL.md#authority). After recovery, facilitator runs `workstream feedback` once per unexpected watcher stall.
 
 ## Stream reviews
 
@@ -34,10 +34,14 @@ Before a consequential handoff, verify delivery and scope (steps 1–2) and reco
    - Default `github` mode posts one preview card (recommended choice *Do not send*). Files stay in Inbox. Never open an issue directly. Only after the person natively selects *Send as shown*, repeat the unchanged command and files with `--send --approval "<msg_id>/<card_key>"`.
    - `thread:<id>` sends the reports and note directly `To: agy` with the source thread ID for follow-up. Paused watchers stay asleep and the relay does not trigger stall supervision. Cite the returned message ID at closeout.
    - Explain why the relay was skipped for praise alone, no reusable findings, or `workstream config get feedback` set to `off`.
-5. **Reconcile & hand over:** Check `workstream status --json`, reconcile `steps`, assign unfinished work once. Cite `file:line`/hit for in-domain cleanup. Finish cited known cleanup before a consequential handoff; assign follow-up work to an owner (waking them when the wave lands) only for local staging or post-handoff findings. Escalate speculative cleanup, product/policy choices, and public contract changes to the person. Send one plain-language person update per `SKILL.md`:
-   - **Status** (verified result and destination, board/steps, checks; standalone `all finished` when done)
+5. **Reconcile & hand over:** Check `workstream status --json`, reconcile `steps`, assign unfinished work once. Cite `file:line`/hit for in-domain cleanup. Finish cited known cleanup before a consequential handoff; assign follow-up work to an owner (waking them when the wave lands) only for local staging or post-handoff findings. Escalate speculative cleanup, product/policy choices, and public contract changes to the person. Use this format for the one plain-language person update per `SKILL.md`:
+   - **Status** (verified result and destination, board/steps, checks)
    - **What's needed from you** (card/ask, or "Nothing needed")
    - **Next** (owner, action, dependency; quiet peers, no polling).
+
+   Whenever a wave or incoming feedback triage settles — even if deferred or staged — `agy` sends the person the plain-language update step 5 already defines (status, what is needed from them, next), naming anything parked, its owner and the release it waits for. Send standalone `all finished` once no active work remains now, even when work is parked; never send it while another step is still running, and never qualify the marker — put the deferral in the update.
+
+   Start person-facing summaries with **`For you:`** and pass real report attachments via `send_message.key` (preserving other wanted keys; never dummy files) so they appear under **Key** in Artifacts.
 
 ## Process audit evidence
 
