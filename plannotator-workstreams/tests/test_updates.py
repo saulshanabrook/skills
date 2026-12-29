@@ -57,7 +57,7 @@ def test_path_first_and_warning_before_dispatch(binaries, tmp_path, capfd, dry_r
     ]
     warning = "codex update may restart Codex's shared server and interrupt active or queued work"
     assert out.index(warning) < out.index(str(binaries / "codex"))
-    assert "workstream pause" in out and "resume may need a few minutes" in out and "Inbox keeps running" in out
+    assert "workstream pause" in out and "Inbox keeps running" in out
     if dry_run:
         assert out.count("would run") == 4
     else:

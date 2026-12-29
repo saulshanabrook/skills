@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from plannotator_workstreams import native_session, workspace
+from plannotator_workstreams import native_session, session_live, workspace
 from plannotator_workstreams import workstream_quota as quota
 
 
@@ -1013,15 +1013,77 @@ class WorkspaceTest(unittest.TestCase):
         workspace.shutil.which.side_effect = lambda host: f"/bin/{host}"
         self.assertEqual(self.plan("resume"), self.plan("resume", host=hosts))
 
+    def test_resume_reopens_daemon_owned_codex_and_preserves_paused_delivery(self):
+        sid = self.register("codex", self.root)
+        member = workspace.team.roster_dir(self.thread) / "codex" / sid
+        marker = self.root / "thread-writer-locks" / f"{sid}.lock"
+        marker.parent.mkdir()
+        workspace.is_session_live.side_effect = session_live.is_session_live
+        self.patch(workspace.team, "watcher_status", return_value="running")
+        other = str(uuid4())
+        processes = (
+            "??       codex            /bin/codex app-server --listen unix:// --managed-daemon\n"
+            f"??       codex            /bin/codex resume {sid}\n"
+            f"ttys001  codex            /bin/codex queue --thread {sid} --resume\n"
+            f"ttys002  codex            /bin/codex resume {other} read {sid}\n"
+            f"ttys003  codex            /bin/codex exec resume {sid}\n"
+            f"ttys004  zsh              /bin/zsh -c codex resume {sid}\n"
+            f"ttys005  codex            /bin/codex resume {sid}0\n"
+        )
+        with (
+            marker.open("wb") as lock,
+            patch.dict(os.environ, CODEX_HOME=str(self.root)),
+            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, processes)),
+            contextlib.redirect_stderr(io.StringIO()) as messages,
+        ):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            ((_, command),) = self.plan("resume")
+            self.assertEqual(shlex.split(command)[-2], sid)
+            self.assertIn(f"workstream-thread start {self.thread} --host codex", command)
+            self.assertNotIn("already active", messages.getvalue())
+            (member / "enabled").unlink()
+            ((_, command),) = self.plan("resume")
+            self.assertEqual(shlex.split(command)[-1], sid)
+            self.assertFalse((member / "enabled").exists())
+            self.assertNotIn("workstream-thread", command)
+            self.assertIn(f"CODEX_THREAD_ID equals {sid}", messages.getvalue())
+            self.assertIn(
+                f"workstream-thread join {self.thread} --host codex --project {self.root} && "
+                f"workstream-thread start {self.thread} --host codex && "
+                f"workstream-thread catch-up {self.thread} --host codex --project {self.root}",
+                messages.getvalue(),
+            )
+            self.assertEqual(self.plan("start", session=[f"codex={sid}"]), [])
+
     def test_live_session_is_skipped_on_launch_and_visible_in_dry_run(self):
-        codex_id = self.register("codex", self.root)
+        sid = self.register("codex", self.root)
         self.register("claude", self.root)
         workspace.is_session_live.side_effect = lambda reg: reg["host"] == "codex"
-        messages = io.StringIO()
-        with contextlib.redirect_stderr(messages):
-            self.assertEqual([label for label, _ in self.plan("resume")], [f"{self.title} (claude)"])
-        self.assertIn(f"{codex_id} is already active", messages.getvalue())
+        processes = subprocess.CompletedProcess([], 0)
+        ps = self.patch(subprocess, "run", return_value=processes)
+        for args in [f"resume {sid}", f"resume --sandbox danger-full-access --ask-for-approval never {sid} prompt"]:
+            processes.stdout = f"ttys004  codex            /opt/homebrew/bin/codex {args}\n"
+            with contextlib.redirect_stderr(io.StringIO()) as messages:
+                self.assertEqual([label for label, _ in self.plan("resume")], [f"{self.title} (claude)"])
+            self.assertIn(f"{sid} is already active", messages.getvalue())
+        ps.reset_mock()
         self.assertEqual(len(self.plan("resume", dry_run=True)), 2)
+        ps.assert_not_called()
+        ps.side_effect = OSError
+        self.assertEqual(len(self.plan("resume")), 2)
+
+    def test_fresh_codex_pane_needs_the_same_thread_and_an_unambiguous_registration(self):
+        ((_, command),) = self.plan("start", host=["codex"], dry_run=True)
+        sid = self.register("codex", self.root)
+        workspace.is_session_live.return_value = True
+        row = "ttys004  codex            " + " ".join(shlex.split(command)[4:])
+        processes = subprocess.CompletedProcess([], 0, row.replace(self.thread, "msg_other"))
+        self.patch(subprocess, "run", return_value=processes)
+        self.assertEqual(len(self.plan("resume")), 1)
+        processes.stdout = row
+        self.assertEqual(self.plan("resume"), [])
+        self.register("codex", self.root)
+        self.assertEqual(len(self.plan("resume", session=[f"codex={sid}"])), 1)
 
     def test_resume_uses_the_first_existing_directory_after_explicit_override(self):
         native = self.root / "native"
@@ -1186,6 +1248,7 @@ class WorkspaceTest(unittest.TestCase):
         self.stall_start.assert_not_called()
 
     def test_active_resume_prints_reconnect_commands_without_enabling_or_launching(self):
+        self.patch(workspace, "codex_pane_open", return_value=True)
         workspace.is_session_live.return_value = True
         for host in workspace.team.HOSTS:
             sid = self.register(host, self.root)

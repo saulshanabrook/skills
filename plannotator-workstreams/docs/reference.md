@@ -28,8 +28,8 @@ workstream resume 'My task thread' --project "$PROJECT"
 - `workstream list` sorts active streams by latest Inbox post. Add `--all` for archived streams. A host is `live` if any enabled session is present, `offline` if all enabled sessions are closed, `unknown` if presence is uncertain, or `paused` if none is enabled.
 - `workstream status`, `pause`, and `resume` resolve names or IDs across projects.
 - `workstream pause` stops Workstreams wakes and disables stall supervision (even when pausing one host) while preserving read cursors. A participating host records the [pause handoff](../src/plannotator_workstreams/references/review.md#pauses-and-missing-hosts) and closes its pane separately. Direct Plannotator replies can still wake an open pane.
-- Run `workstream pause` before closing a Codex pane to stop Workstreams wakes. The shared server can keep the session active for a few minutes after the pane closes. While delivery remains active, a thread post can trigger a new turn with no pane open. If `workstream resume` reports the session as active just after closing it, wait a few minutes and retry.
-- `workstream resume` reopens closed sessions in their native launch directory, falling back to the saved join directory or project. Pass `--cwd HOST=DIR` to override. Codex and Antigravity get a prompt to start delivery and catch up from their saved cursor. Claude uses its plugin. Already active sessions stay open, with reconnect commands printed for paused or broken delivery.
+- Run `workstream pause` before closing a Codex pane to stop Workstreams wakes. The shared server can keep the session live and receive new turns with no pane open. You can run `workstream resume` immediately. It reopens the pane unless it detects a matching Codex terminal. If delivery is paused while the server still holds the session, follow the printed instructions to reconnect.
+- `workstream resume` reopens closed sessions in their native launch directory, falling back to the saved join directory or project. Pass `--cwd HOST=DIR` to override. Codex and Antigravity get a prompt to start delivery and catch up from their saved cursor. Claude uses its plugin. Already open panes stay open, with reconnect commands printed for paused or broken delivery.
 
 Run `workstream start --help`, `workstream pause --help`, or `workstream resume --help` for the complete option lists (`--host`, `--session`, `--cwd`, `--layout`, `--agy-model`, `--task`, `--dry-run`, and `--project`).
 
@@ -48,7 +48,7 @@ Each command runs in the foreground. Most use the selected executable's `update`
 
 Workstreams checks the installed version again even if an updater fails. An unchanged version does not prove the latest release is installed. Missing tools, unsupported installations and failures give a nonzero exit after the other tools run.
 
-Restart panes manually when ready. [Pause before closing Codex](#launch-pause-and-resume) and allow a few minutes before resuming. Inbox keeps running its current version until you restart it.
+Restart panes manually when ready. [Pause before closing Codex](#launch-pause-and-resume). Inbox keeps running its current version until you restart it.
 
 ### Global Workstreams settings
 

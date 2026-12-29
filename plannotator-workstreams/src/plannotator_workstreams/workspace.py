@@ -369,6 +369,60 @@ def prior_launcher_task(thread: str, task: str, project: Path) -> tuple[str, str
     return None
 
 
+CODEX_FLAGS = ("--sandbox", "danger-full-access", "--ask-for-approval", "never")
+JOIN_PROMPT = (
+    "Use plannotator-workstreams to join Inbox thread {thread} in {project}. "
+    "Register this session, subscribe, then post a separate first message with the exact body "
+    f"{HELLO!r} before triaging work. "
+    "The Inbox thread name is {title}."
+)
+
+
+def codex_pane_open(session: str, thread: str, project: Path, title: str) -> bool:
+    """The shared server can own the writer lock after the last terminal closes."""
+    try:
+        processes = subprocess.run(
+            ["/bin/ps", "-ww", "-U", str(os.getuid()), "-o", "tty=,ucomm=,args="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=True,
+        )
+    except OSError, subprocess.CalledProcessError:
+        return False
+    flags = " ".join(CODEX_FLAGS)
+    join = JOIN_PROMPT.format(thread=thread, project=shlex.quote(str(project)), title=title)
+    for row in processes.stdout.splitlines():
+        fields = row.split(None, 3)
+        if len(fields) != 4 or fields[0].startswith("?") or fields[1] != "codex" or Path(fields[2]).name != "codex":
+            continue
+        args = fields[3]
+        if args.startswith("resume "):
+            # Only the positional ID counts. Prompts can mention any number of other sessions.
+            if args.removeprefix("resume ").removeprefix(f"{flags} ").partition(" ")[0] == session:
+                return True
+        elif args.startswith(f"{flags} {join}"):
+            # A fresh launch has no session ID yet. Never guess between multiple registrations.
+            roster = team.roster_dir(thread) / "codex"
+            if [path.parent.name for path in roster.glob("*/registration.json")] == [session]:
+                return True
+    return False
+
+
+def reconnect_instructions(thread: str, host: str, sid: str, project: Path, *, paused: bool) -> str:
+    project_arg = shlex.quote(str(project))
+    commands = []
+    if paused:
+        commands.append(f"workstream-thread join {thread} --host {host} --project {project_arg}")
+    if host in team.STALL_WATCH_HOSTS:
+        commands.append(f"workstream-thread start {thread} --host {host}")
+    commands.append(f"workstream-thread catch-up {thread} --host {host} --project {project_arg}")
+    return (
+        f" To reconnect, run this in the pane where {team.HOSTS[host]} equals {sid},"
+        " then run the footer's command to save each page:\n  " + " && ".join(commands)
+    )
+
+
 def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple[str, str]]:
     if args.action == "start" and not args.dry_run:
         onboarding.require_inbox()
@@ -382,6 +436,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
     if directories.keys() - members.keys():
         raise ValueError("A --cwd was supplied for a host outside the launch")
     planned = []
+    reattach_codex = False
     if not project_path.is_dir():
         if args.action == "resume":
             raise ValueError(
@@ -399,28 +454,22 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                     "Check the session ID or open the session and join from its pane."
                 ) from exc
             native_session = {"host": host, "session": sid, "log": str(log)}
-        if native_session and not args.dry_run and is_session_live(native_session):
+        live = native_session and not args.dry_run and is_session_live(native_session)
+        if live and host == "codex" and args.action == "resume" and thread and sid:
+            reattach_codex = not codex_pane_open(sid, thread, project_path, title)
+        if live and not (host == "codex" and reattach_codex):
             message = f"{host} {sid} is already active."
-            commands = []
             if args.action == "resume" and registration and thread and sid:
                 member = team.roster_dir(thread) / host / sid
-                project_arg = shlex.quote(str(project_path))
-                if not (member / "enabled").is_file():
+                paused = not (member / "enabled").is_file()
+                if paused:
                     message += " Delivery is paused."
-                    commands.append(f"workstream-thread join {thread} --host {host} --project {project_arg}")
                 elif host in team.STALL_WATCH_HOSTS and (watcher := team.watcher_status(member)) != "running":
                     message += f" Push watcher {watcher}."
                 else:
                     print(message, file=sys.stderr)
                     continue
-                if host in team.STALL_WATCH_HOSTS:
-                    commands.append(f"workstream-thread start {thread} --host {host}")
-                commands.append(f"workstream-thread catch-up {thread} --host {host} --project {project_arg}")
-                message += (
-                    f" To reconnect, run this in the pane where {team.HOSTS[host]} equals {sid},"
-                    " then run the footer's command to save each page:\n  "
-                )
-                message += " && ".join(commands)
+                message += reconnect_instructions(thread, host, sid, project_path, paused=paused)
             else:
                 message += " Close it before resuming."
             print(message, file=sys.stderr)
@@ -450,7 +499,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
         if host == "codex":
             if sid:
                 command.append("resume")
-            command.extend(["--sandbox", "danger-full-access", "--ask-for-approval", "never"])
+            command.extend(CODEX_FLAGS)
         elif host == "dsh":
             command.extend(["--profile", "dsh-tui"])
         elif host == "claude":
@@ -541,13 +590,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
     for name, directory, command, host, sid, registration in planned:
         prompt = None
         if registration is None:
-            project_arg = shlex.quote(str(project_path))
-            prompt = (
-                f"Use plannotator-workstreams to join Inbox thread {thread} in {project_arg}. "
-                "Register this session, subscribe, then post a separate first message with the exact body "
-                f"{HELLO!r} before triaging work. "
-                f"The Inbox thread name is {title}."
-            )
+            prompt = JOIN_PROMPT.format(thread=thread, project=shlex.quote(str(project_path)), title=title)
         elif thread is not None and sid is not None:
             member = team.roster_dir(thread) / host / sid
             project_arg = shlex.quote(str(project_path))
@@ -556,6 +599,12 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
                 print(
                     f"DSH delivery remains paused. To reconnect in the pane where DSH_SESSION_ID equals {sid}, run"
                     f"\n  workstream-thread join {thread} --host dsh --project {project_arg}",
+                    file=sys.stderr,
+                )
+            elif paused and host == "codex" and reattach_codex:
+                print(
+                    "Codex delivery remains paused."
+                    + reconnect_instructions(thread, host, sid, project_path, paused=True),
                     file=sys.stderr,
                 )
             elif paused:
@@ -1129,7 +1178,7 @@ def update_command(
             failed = True
     print(
         "Restart panes manually after updating. Run workstream pause before closing Codex panes. "
-        "After closing, workstream resume may need a few minutes. Inbox keeps running until you restart it."
+        "Inbox keeps running until you restart it."
     )
     if failed:
         raise SystemExit(1)
