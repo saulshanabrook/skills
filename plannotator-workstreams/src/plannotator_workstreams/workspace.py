@@ -370,15 +370,10 @@ def prior_launcher_task(thread: str, task: str, project: Path) -> tuple[str, str
 
 
 CODEX_FLAGS = ("--sandbox", "danger-full-access", "--ask-for-approval", "never")
-JOIN_PROMPT = (
-    "Use plannotator-workstreams to join Inbox thread {thread} in {project}. "
-    "Register this session, subscribe, then post a separate first message with the exact body "
-    f"{HELLO!r} before triaging work. "
-    "The Inbox thread name is {title}."
-)
+JOIN_PREFIX = "Use plannotator-workstreams to join Inbox thread {thread} in "
 
 
-def codex_pane_open(session: str, thread: str, project: Path, title: str) -> bool:
+def codex_pane_open(session: str, thread: str) -> bool:
     """The shared server can own the writer lock after the last terminal closes."""
     try:
         processes = subprocess.run(
@@ -391,7 +386,7 @@ def codex_pane_open(session: str, thread: str, project: Path, title: str) -> boo
     except OSError, subprocess.CalledProcessError:
         return False
     flags = " ".join(CODEX_FLAGS)
-    join = JOIN_PROMPT.format(thread=thread, project=shlex.quote(str(project)), title=title)
+    fresh = f"{flags} {JOIN_PREFIX.format(thread=thread)}"
     for row in processes.stdout.splitlines():
         fields = row.split(None, 3)
         if len(fields) != 4 or fields[0].startswith("?") or fields[1] != "codex" or Path(fields[2]).name != "codex":
@@ -401,7 +396,7 @@ def codex_pane_open(session: str, thread: str, project: Path, title: str) -> boo
             # Only the positional ID counts. Prompts can mention any number of other sessions.
             if args.removeprefix("resume ").removeprefix(f"{flags} ").partition(" ")[0] == session:
                 return True
-        elif args.startswith(f"{flags} {join}"):
+        elif args.startswith(fresh):
             # A fresh launch has no session ID yet. Never guess between multiple registrations.
             roster = team.roster_dir(thread) / "codex"
             if [path.parent.name for path in roster.glob("*/registration.json")] == [session]:
@@ -456,7 +451,7 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
             native_session = {"host": host, "session": sid, "log": str(log)}
         live = native_session and not args.dry_run and is_session_live(native_session)
         if live and host == "codex" and args.action == "resume" and thread and sid:
-            reattach_codex = not codex_pane_open(sid, thread, project_path, title)
+            reattach_codex = not codex_pane_open(sid, thread)
         if live and not (host == "codex" and reattach_codex):
             message = f"{host} {sid} is already active."
             if args.action == "resume" and registration and thread and sid:
@@ -590,7 +585,12 @@ def launch_plan(args: argparse.Namespace, *, launch: bool = False) -> list[tuple
     for name, directory, command, host, sid, registration in planned:
         prompt = None
         if registration is None:
-            prompt = JOIN_PROMPT.format(thread=thread, project=shlex.quote(str(project_path)), title=title)
+            prompt = (
+                f"{JOIN_PREFIX.format(thread=thread)}{shlex.quote(str(project_path))}. "
+                "Register this session, subscribe, then post a separate first message with the exact body "
+                f"{HELLO!r} before triaging work. "
+                f"The Inbox thread name is {title}."
+            )
         elif thread is not None and sid is not None:
             member = team.roster_dir(thread) / host / sid
             project_arg = shlex.quote(str(project_path))

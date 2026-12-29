@@ -1077,13 +1077,28 @@ class WorkspaceTest(unittest.TestCase):
         sid = self.register("codex", self.root)
         workspace.is_session_live.return_value = True
         row = "ttys004  codex            " + " ".join(shlex.split(command)[4:])
-        processes = subprocess.CompletedProcess([], 0, row.replace(self.thread, "msg_other"))
+        processes = subprocess.CompletedProcess([], 0)
         self.patch(subprocess, "run", return_value=processes)
-        self.assertEqual(len(self.plan("resume")), 1)
+        for other in [row.replace(self.thread, self.thread + "2"), row.replace("--sandbox", "exec --sandbox")]:
+            processes.stdout = other
+            self.assertEqual(len(self.plan("resume")), 1)
         processes.stdout = row
         self.assertEqual(self.plan("resume"), [])
         self.register("codex", self.root)
         self.assertEqual(len(self.plan("resume", session=[f"codex={sid}"])), 1)
+
+    def test_fresh_codex_pane_survives_project_alias_and_title_change(self):
+        alias = self.root / "project alias"
+        alias.symlink_to(self.root)
+        ((_, command),) = self.plan("start", host=["codex"], project=alias, dry_run=True)
+        self.assertIn(str(alias), command)
+        self.register("codex", self.root)
+        workspace.is_session_live.return_value = True
+        row = "ttys004  codex            " + " ".join(shlex.split(command)[4:])
+        self.patch(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, row))
+        self.assertEqual(self.plan("resume", project=None), [])
+        self.journal.write_text(self.journal.read_text().replace(self.title, "Renamed thread"))
+        self.assertEqual(self.plan("resume", project=alias), [])
 
     def test_resume_uses_the_first_existing_directory_after_explicit_override(self):
         native = self.root / "native"
